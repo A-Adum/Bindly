@@ -1,6 +1,5 @@
-#include "ui/Pages.h"
-
 #include <algorithm>
+#include "ui/Pages.h"
 #include "config/Serialize.h"
 #include "input/KeyNames.h"
 
@@ -72,9 +71,13 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   number("settings.length", L"Maximum message length", L"Longer messages must be shortened before they can send.", settings.maxMessageLength, 1, 500, 10, L" chars");
   section(L"CONTROLLER SUPPORT");
   int padCount = ctx.hotkeys.ConnectedGamepadCount();
-  std::wstring padStatus = padCount > 0
-      ? (std::to_wstring(padCount) + L" connected (Xbox / XInput / Steam)")
-      : L"No gamepads detected (XInput auto-detects on plug-in)";
+  std::wstring padName = ctx.hotkeys.ConnectedGamepadName();
+  std::wstring padStatus;
+  if (padCount > 0) {
+    padStatus = !padName.empty() ? (padName + L" (Connected)") : (std::to_wstring(padCount) + L" connected");
+  } else {
+    padStatus = L"No gamepads detected (SDL2 auto-detects PS5/PS4/Xbox/Switch on plug-in)";
+  }
   Rect padRow = row(L"Controller status", padStatus.c_str(), 100);
   ui.Badge(padRow, padCount > 0 ? L"Connected" : L"Standby",
            padCount > 0 ? theme::kSuccess : theme::kSurface,

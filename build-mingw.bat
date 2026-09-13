@@ -34,12 +34,12 @@ if errorlevel 1 goto :failed
 
 for %%F in (%SRCS%) do (
   echo [Chatter] Compiling %%F...
-  "%CXX%" -std=c++20 -O2 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I src -I res -c "%%F" -o "build\mingw\%%~nF.o"
+  "%CXX%" -std=c++20 -O2 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I src -I res -I third_party\sdl2\include -c "%%F" -o "build\mingw\%%~nF.o"
   if errorlevel 1 goto :failed
 )
 
 echo [Chatter] Linking build\Chatter.exe...
-"%CXX%" build\mingw\*.o -o build\Chatter.exe -municode -mwindows -static -static-libgcc -static-libstdc++ -s -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid
+"%CXX%" build\mingw\*.o third_party\sdl2\lib\libSDL2.a -o build\Chatter.exe -municode -mwindows -static -static-libgcc -static-libstdc++ -s -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid -lwinmm -limm32 -loleaut32 -lversion -lsetupapi -ldinput8
 if errorlevel 1 goto :failed
 
 echo [Chatter] Build successful: %CD%\build\Chatter.exe

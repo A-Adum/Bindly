@@ -1,14 +1,19 @@
+#define SDL_MAIN_HANDLED
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <SDL.h>
+
 #include "input/GamepadManager.h"
 #include "core/Logger.h"
-#include <xinput.h>
+#include "core/StringUtil.h"
+
 #include <algorithm>
 #include <chrono>
 
 namespace chatter {
 
 namespace {
-
-using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 
 int CountBits(uint32_t v) {
   int c = 0;
@@ -17,30 +22,6 @@ int CountBits(uint32_t v) {
     v >>= 1;
   }
   return c;
-}
-
-uint32_t TranslateXInput(const XINPUT_GAMEPAD& pad) {
-  uint32_t mask = 0;
-  if (pad.wButtons & XINPUT_GAMEPAD_DPAD_UP) mask |= Pad::DPadUp;
-  if (pad.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) mask |= Pad::DPadDown;
-  if (pad.wButtons & XINPUT_GAMEPAD_DPAD_LEFT) mask |= Pad::DPadLeft;
-  if (pad.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) mask |= Pad::DPadRight;
-  if (pad.wButtons & XINPUT_GAMEPAD_START) mask |= Pad::Start;
-  if (pad.wButtons & XINPUT_GAMEPAD_BACK) mask |= Pad::Back;
-  if (pad.wButtons & XINPUT_GAMEPAD_LEFT_THUMB) mask |= Pad::LeftThumb;
-  if (pad.wButtons & XINPUT_GAMEPAD_RIGHT_THUMB) mask |= Pad::RightThumb;
-  if (pad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) mask |= Pad::LB;
-  if (pad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) mask |= Pad::RB;
-  if (pad.wButtons & XINPUT_GAMEPAD_A) mask |= Pad::A;
-  if (pad.wButtons & XINPUT_GAMEPAD_B) mask |= Pad::B;
-  if (pad.wButtons & XINPUT_GAMEPAD_X) mask |= Pad::X;
-  if (pad.wButtons & XINPUT_GAMEPAD_Y) mask |= Pad::Y;
-
-  // Analog triggers with standard XInput threshold
-  if (pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) mask |= Pad::LT;
-  if (pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) mask |= Pad::RT;
-
-  return mask;
 }
 
 }  // namespace
@@ -55,27 +36,26 @@ bool GamepadManager::Initialize(TriggerFn onTrigger) {
   Shutdown();
   onTrigger_ = std::move(onTrigger);
 
-  // Try loading XInput from system
-  xinputDll_ = LoadLibraryW(L"xinput1_4.dll");
-  if (!xinputDll_) xinputDll_ = LoadLibraryW(L"xinput1_3.dll");
-  if (!xinputDll_) xinputDll_ = LoadLibraryW(L"xinput9_1_0.dll");
+  SDL_SetMainReady();
+  // Enable background controller polling when not focused
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  // Enable native HIDAPI drivers for PS4, PS5 (DualSense), Switch Pro, Xbox
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
+  SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "1");
 
-  if (!xinputDll_) {
-    LogWarn(L"input", L"XInput DLL not found; controller support unavailable.");
+  if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) != 0) {
+    LogWarn(L"input", L"SDL_Init failed: %hs", SDL_GetError());
     return false;
   }
 
-  pGetState_ = reinterpret_cast<void*>(GetProcAddress(xinputDll_, "XInputGetState"));
-  if (!pGetState_) {
-    LogWarn(L"input", L"XInputGetState entrypoint missing.");
-    FreeLibrary(xinputDll_);
-    xinputDll_ = nullptr;
-    return false;
-  }
-
+  initialized_ = true;
   running_ = true;
   thread_ = std::thread(&GamepadManager::PollingThread, this);
-  LogInfo(L"input", L"Controller support initialized (XInput)");
+  LogInfo(L"input", L"Controller support initialized (SDL2 GameController / HIDAPI)");
   return true;
 }
 
@@ -84,14 +64,15 @@ void GamepadManager::Shutdown() {
   if (thread_.joinable()) {
     thread_.join();
   }
-  if (xinputDll_) {
-    FreeLibrary(xinputDll_);
-    xinputDll_ = nullptr;
+  if (initialized_) {
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
+    SDL_Quit();
+    initialized_ = false;
   }
-  pGetState_ = nullptr;
   binds_.clear();
   onCapture_ = nullptr;
   capturing_ = false;
+  connectedCount_.store(0);
 }
 
 void GamepadManager::SetBindings(std::vector<GamepadBind> binds) {
@@ -126,47 +107,93 @@ int GamepadManager::ConnectedCount() const {
   return connectedCount_.load(std::memory_order_relaxed);
 }
 
-uint32_t GamepadManager::ReadControllerState(DWORD userIndex, bool& connected) {
-  if (!pGetState_) {
-    connected = false;
-    return 0;
-  }
-  auto fn = reinterpret_cast<XInputGetStateFn>(pGetState_);
-  XINPUT_STATE state{};
-  DWORD res = fn(userIndex, &state);
-  if (res == ERROR_SUCCESS) {
-    connected = true;
-    return TranslateXInput(state.Gamepad);
-  }
-  connected = false;
-  return 0;
+std::wstring GamepadManager::FirstControllerName() const {
+  std::lock_guard lock(mutex_);
+  return controllerName_;
+}
+
+uint32_t GamepadManager::ReadController(void* controllerPtr) {
+  if (!controllerPtr) return 0;
+  auto* gc = static_cast<SDL_GameController*>(controllerPtr);
+  uint32_t mask = 0;
+
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A)) mask |= Pad::A;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B)) mask |= Pad::B;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X)) mask |= Pad::X;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y)) mask |= Pad::Y;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK)) mask |= Pad::Back;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START)) mask |= Pad::Start;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSTICK)) mask |= Pad::LeftThumb;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) mask |= Pad::RightThumb;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) mask |= Pad::LB;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) mask |= Pad::RB;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP)) mask |= Pad::DPadUp;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) mask |= Pad::DPadDown;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) mask |= Pad::DPadLeft;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) mask |= Pad::DPadRight;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_TOUCHPAD)) mask |= Pad::Touchpad;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_GUIDE)) mask |= Pad::Guide;
+  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_MISC1)) mask |= Pad::Misc1;
+
+  // Analog triggers (threshold > 8000 on 0..32767 range)
+  if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000) mask |= Pad::LT;
+  if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) mask |= Pad::RT;
+
+  return mask;
 }
 
 void GamepadManager::PollingThread() {
+  SDL_GameController* controllers[4] = {nullptr, nullptr, nullptr, nullptr};
   uint32_t prevButtons[4] = {0, 0, 0, 0};
   uint32_t activeTrigger[4] = {0, 0, 0, 0};
 
   while (running_) {
+    SDL_GameControllerUpdate();
+
+    int numJoysticks = SDL_NumJoysticks();
     int connectedNow = 0;
+    std::wstring firstName;
     uint32_t combinedCurrent = 0;
 
-    for (DWORD i = 0; i < 4; ++i) {
-      bool connected = false;
-      uint32_t cur = ReadControllerState(i, connected);
-      if (connected) {
+    for (int i = 0; i < 4; ++i) {
+      if (i < numJoysticks) {
+        if (!controllers[i] && SDL_IsGameController(i)) {
+          controllers[i] = SDL_GameControllerOpen(i);
+          if (controllers[i]) {
+            const char* name = SDL_GameControllerName(controllers[i]);
+            LogInfo(L"input", L"Controller %d connected: %hs", i, name ? name : "Unknown");
+          }
+        }
+      } else {
+        if (controllers[i]) {
+          SDL_GameControllerClose(controllers[i]);
+          controllers[i] = nullptr;
+        }
+      }
+
+      if (controllers[i]) {
+        if (!SDL_GameControllerGetAttached(controllers[i])) {
+          SDL_GameControllerClose(controllers[i]);
+          controllers[i] = nullptr;
+          prevButtons[i] = 0;
+          activeTrigger[i] = 0;
+          continue;
+        }
+
         ++connectedNow;
+        if (firstName.empty()) {
+          const char* name = SDL_GameControllerName(controllers[i]);
+          if (name) firstName = Utf8ToWide(name);
+        }
+
+        uint32_t cur = ReadController(controllers[i]);
         combinedCurrent |= cur;
 
-        // Process button changes per controller
-        if (capturing_) {
-          // Handled below via combinedCurrent
-        } else {
-          // Match binds against this controller
+        if (!capturing_) {
           if (cur != prevButtons[i]) {
             uint32_t newlyPressed = cur & ~prevButtons[i];
             if (newlyPressed != 0) {
               std::lock_guard lock(mutex_);
-              // Find best matching chord (most buttons)
               const GamepadBind* best = nullptr;
               int bestCount = 0;
               for (const auto& b : binds_) {
@@ -186,7 +213,7 @@ void GamepadManager::PollingThread() {
               }
             }
           }
-          // Release active trigger if chord is no longer held
+
           if (activeTrigger[i] && ((cur & activeTrigger[i]) != activeTrigger[i])) {
             activeTrigger[i] = 0;
           }
@@ -199,6 +226,10 @@ void GamepadManager::PollingThread() {
     }
 
     connectedCount_.store(connectedNow, std::memory_order_relaxed);
+    {
+      std::lock_guard lock(mutex_);
+      controllerName_ = firstName;
+    }
 
     // Handle chord capture
     if (capturing_) {
@@ -209,7 +240,6 @@ void GamepadManager::PollingThread() {
           captureHeld_ = combinedCurrent;
           capturePeak_ |= combinedCurrent;
         } else if (capturePeak_ != 0) {
-          // All buttons were released after pressing some -> capture complete!
           uint32_t capturedChord = capturePeak_;
           capturing_ = false;
           auto cb = std::move(onCapture_);
@@ -221,7 +251,6 @@ void GamepadManager::PollingThread() {
             cb(true, hk);
           }
         } else if (now - captureStartMs_ > 8000) {
-          // Timeout
           capturing_ = false;
           auto cb = std::move(onCapture_);
           onCapture_ = nullptr;
@@ -230,11 +259,19 @@ void GamepadManager::PollingThread() {
       }
     }
 
-    // Adaptive sleep: 10 ms (100 Hz) when active, 1000 ms when no gamepads connected
+    // Adaptive sleep: 10 ms (100 Hz) when active, 1000 ms when idle
     if (connectedNow > 0 || capturing_) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    }
+  }
+
+  // Cleanup open controllers on shutdown
+  for (int i = 0; i < 4; ++i) {
+    if (controllers[i]) {
+      SDL_GameControllerClose(controllers[i]);
+      controllers[i] = nullptr;
     }
   }
 }

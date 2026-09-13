@@ -60,8 +60,8 @@ class HotkeyManager {
   const HotkeyStatus*              StatusFor(uint64_t token) const;
   int                              failureCount() const;
   int                              ConnectedGamepadCount() const { return gamepad_.ConnectedCount(); }
+  std::wstring                     ConnectedGamepadName() const { return gamepad_.FirstControllerName(); }
   bool                             IsGamepadAvailable() const { return gamepad_.IsAvailable(); }
-
   // Bind capture. While capturing, all registered hotkeys are suspended so the user can
   // assign a key that is already bound.
   void BeginCapture(CaptureFn callback);

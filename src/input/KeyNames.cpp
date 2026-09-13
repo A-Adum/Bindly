@@ -76,22 +76,25 @@ struct GamepadButtonEntry {
 };
 
 static const GamepadButtonEntry kGamepadButtons[] = {
-  {Pad::Back,       L"BACK",       L"Back"},
-  {Pad::Start,      L"START",      L"Start"},
-  {Pad::LB,         L"LB",         L"LB"},
-  {Pad::RB,         L"RB",         L"RB"},
-  {Pad::LT,         L"LT",         L"LT"},
-  {Pad::RT,         L"RT",         L"RT"},
+  {Pad::Touchpad,   L"TOUCHPAD",   L"Touchpad"},
+  {Pad::Guide,      L"GUIDE",      L"Guide / PS"},
+  {Pad::Back,       L"BACK",       L"Back / Share"},
+  {Pad::Start,      L"START",      L"Start / Options"},
+  {Pad::LB,         L"LB",         L"LB (L1)"},
+  {Pad::RB,         L"RB",         L"RB (R1)"},
+  {Pad::LT,         L"LT",         L"LT (L2)"},
+  {Pad::RT,         L"RT",         L"RT (R2)"},
   {Pad::LeftThumb,  L"LS",         L"LS (L3)"},
   {Pad::RightThumb, L"RS",         L"RS (R3)"},
   {Pad::DPadUp,     L"DPAD_UP",    L"D-Pad Up"},
   {Pad::DPadDown,   L"DPAD_DOWN",  L"D-Pad Down"},
   {Pad::DPadLeft,   L"DPAD_LEFT",  L"D-Pad Left"},
   {Pad::DPadRight,  L"DPAD_RIGHT", L"D-Pad Right"},
-  {Pad::Y,          L"Y",          L"Y"},
-  {Pad::X,          L"X",          L"X"},
-  {Pad::B,          L"B",          L"B"},
-  {Pad::A,          L"A",          L"A"},
+  {Pad::Y,          L"Y",          L"Y / Triangle"},
+  {Pad::X,          L"X",          L"X / Square"},
+  {Pad::B,          L"B",          L"B / Circle"},
+  {Pad::A,          L"A",          L"A / Cross"},
+  {Pad::Misc1,      L"MISC1",      L"Mic / Mute"},
 };
 
 std::wstring GamepadButtonDisplay(uint32_t mask) {

@@ -40,7 +40,7 @@ set_target_properties(Chatter PROPERTIES
     CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
-target_include_directories(Chatter PRIVATE src res)
+target_include_directories(Chatter PRIVATE src res third_party/sdl2/include)
 target_compile_definitions(Chatter PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
@@ -48,7 +48,13 @@ target_compile_definitions(Chatter PRIVATE
 target_link_libraries(Chatter PRIVATE
     d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
     user32 gdi32 comctl32 advapi32 uxtheme uuid
+    winmm imm32 oleaut32 version setupapi
 )
+if(MINGW)
+    target_link_libraries(Chatter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a" dinput8)
+elseif(MSVC)
+    target_link_libraries(Chatter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib")
+endif()
 
 if(MSVC)
     target_compile_options(Chatter PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8;/EHsc>")

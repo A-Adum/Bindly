@@ -28,15 +28,12 @@ If window focus changes away from Rocket League at any point during typing, the 
 
 ## Features
 
-* **Full Controller Support**:
-  * Xbox Series X/S, Xbox One, Xbox 360, and all XInput-compatible gamepads.
-  * Supports single buttons (`Back`, `L3`, `R3`, `LB`, `RB`, etc.) and **button chords** (e.g. `Back + D-Pad Up`, `LB + A`, `LT + RT + Y`).
+* **Full Universal Controller Support (via SDL2 GameController & HIDAPI)**:
+  * **PlayStation 5 DualSense**, **PlayStation 4 DualShock 4** (with native touchpad button support!).
+  * **Xbox Series X/S**, **Xbox One**, **Xbox 360**, and Elite controllers.
+  * **Nintendo Switch Pro**, 8BitDo, and generic DirectInput / HID PC gamepads.
+  * Single buttons (`Back / Share`, `Start / Options`, `Touchpad`, `L3`, `R3`, `LB`, `RB`, etc.) and **button chords** (e.g. `Back + D-Pad Up`, `LB + A`, `LT + RT + Y`).
   * Dedicated low-overhead background polling thread (100 Hz when active, 1 Hz when idle).
-* **Global Keyboard & Mouse Binds**:
-  * Global hotkeys via `RegisterHotKey` with `MOD_NOREPEAT`.
-  * Extra mouse buttons (Mouse 4 / Mouse 5 side buttons, Middle click).
-* **Interactive Bind Capture ("Set Bind")**:
-  * Click "Set Bind" and press any keyboard key, mouse button, or controller chord to assign it instantly.
 * **Anti-Spam & Timing**:
   * Configurable global cooldown and per-message cooldown.
   * Configurable typing speed and optional random jitter.

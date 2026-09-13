@@ -39,8 +39,11 @@ enum : uint32_t {
   B = 0x2000,           // B / Circle
   X = 0x4000,           // X / Square
   Y = 0x8000,           // Y / Triangle
+  Touchpad = 0x010000,  // PS4 / PS5 DualSense Touchpad click
+  Guide = 0x020000,     // PS / Xbox / Home button
+  Misc1 = 0x040000,     // Mic button / Paddle
 };
-}
+}  // namespace Pad
 
 enum class InputDevice : uint8_t {
   Keyboard = 0,

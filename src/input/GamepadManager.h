@@ -1,9 +1,11 @@
-// Chatter - XInput gamepad integration.
+// Chatter - SDL2 GameController integration.
 //
-// Reads controllers in background using standard Windows XInput without hooks or injection.
+// Uses SDL2 with native HIDAPI and DirectInput/RawInput drivers for universal gamepad support:
+// DualSense (PS5), DualShock 4 (PS4), Xbox Series X/S, Xbox One, Xbox 360, Switch Pro,
+// 8BitDo, and all standard PC controllers.
+//
+// Reads controllers in background using SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS.
 // Supports single buttons and chords (e.g. Back + D-Pad Up, LB + A, LT + RT + Y).
-// Polls at 100 Hz when at least one controller is connected, and drops to 1 Hz when no
-// controllers are detected, ensuring virtually zero CPU usage when idle.
 #pragma once
 
 #include <windows.h>
@@ -43,16 +45,14 @@ class GamepadManager {
   void CancelCapture();
   bool capturing() const { return capturing_; }
 
-  int  ConnectedCount() const;
-  bool IsAvailable() const { return pGetState_ != nullptr; }
+  int          ConnectedCount() const;
+  std::wstring FirstControllerName() const;
+  bool         IsAvailable() const { return initialized_; }
 
  private:
   void PollingThread();
-  uint32_t ReadControllerState(DWORD userIndex, bool& connected);
-  void ProcessInput(uint32_t currentButtons, uint32_t prevButtons, uint32_t& activeTrigger);
+  uint32_t ReadController(void* controllerPtr);
 
-  HMODULE   xinputDll_ = nullptr;
-  void*     pGetState_ = nullptr; // XInputGetState function pointer
   TriggerFn onTrigger_;
   CaptureFn onCapture_;
 
@@ -62,6 +62,8 @@ class GamepadManager {
   std::atomic<bool>          running_{false};
   std::atomic<bool>          capturing_{false};
   std::atomic<int>           connectedCount_{0};
+  std::wstring               controllerName_;
+  bool                       initialized_ = false;
 
   // Capture state
   uint32_t captureHeld_ = 0;
