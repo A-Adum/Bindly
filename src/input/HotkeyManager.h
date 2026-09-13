@@ -1,0 +1,106 @@
+// Chatter - global hotkeys.
+//
+// Keyboard binds go through RegisterHotKey with MOD_NOREPEAT, so the OS itself filters
+// key-repeat and no keyboard hook is needed in normal operation. Mouse side buttons
+// cannot be registered that way, so a WH_MOUSE_LL hook is installed *only* while at
+// least one mouse bind exists; it never swallows the event and never inspects anything
+// other than the three extra mouse buttons.
+//
+// A temporary low-level keyboard hook exists solely for the "Set Bind" capture control,
+// is installed on user request, is removed as soon as one combination is captured (or
+// after kCaptureTimeoutMs), and never writes captured input to the log.
+//
+// Threading: Initialize() must be called on the UI thread; triggers are delivered on
+// that same thread.
+#pragma once
+
+#include <windows.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "config/Model.h"
+#include "input/GamepadManager.h"
+namespace chatter {
+
+enum class HotkeyKind { QuickChat, Cancel };
+
+struct HotkeyRequest {
+  HotkeyKind kind = HotkeyKind::QuickChat;
+  Hotkey     key;
+  uint64_t   token = 0;  // slot id for QuickChat, 0 for Cancel
+};
+
+struct HotkeyStatus {
+  HotkeyKind   kind = HotkeyKind::QuickChat;
+  Hotkey       key;
+  uint64_t     token = 0;
+  bool         registered = false;
+  std::wstring error;  // e.g. "Already used by another application"
+};
+
+class HotkeyManager {
+ public:
+  using TriggerFn = std::function<void(HotkeyKind kind, uint64_t token)>;
+  using CaptureFn = std::function<void(bool captured, Hotkey key)>;
+
+  ~HotkeyManager();
+
+  bool Initialize(HINSTANCE instance, TriggerFn onTrigger);
+  void Shutdown();
+
+  // Replaces registrations. Every duplicate combination is refused, not first-wins.
+  void SetBindings(std::vector<HotkeyRequest> requests);
+  void UnregisterAll();
+
+  const std::vector<HotkeyStatus>& status() const { return status_; }
+  bool                             IsRegistered(uint64_t token) const;
+  const HotkeyStatus*              StatusFor(uint64_t token) const;
+  int                              failureCount() const;
+  int                              ConnectedGamepadCount() const { return gamepad_.ConnectedCount(); }
+  bool                             IsGamepadAvailable() const { return gamepad_.IsAvailable(); }
+
+  // Bind capture. While capturing, all registered hotkeys are suspended so the user can
+  // assign a key that is already bound.
+  void BeginCapture(CaptureFn callback);
+  void CancelCapture();
+  bool capturing() const { return capturing_; }
+
+  static constexpr int kCaptureTimeoutMs = 8000;
+
+ private:
+  static LRESULT CALLBACK WndProcThunk(HWND, UINT, WPARAM, LPARAM);
+  static LRESULT CALLBACK MouseHookThunk(int, WPARAM, LPARAM);
+  static LRESULT CALLBACK CaptureKeyboardThunk(int, WPARAM, LPARAM);
+
+  LRESULT WndProc(HWND, UINT, WPARAM, LPARAM);
+  void    OnHotkey(int id);
+  void    OnMouseButton(uint32_t vk, bool down);
+  void    OnCapture(uint32_t vk, uint32_t mods);
+  void    FinishCapture(bool captured, Hotkey key);
+  void    RefreshMouseHook();
+  void    ApplyBindings();
+
+  HINSTANCE                 instance_ = nullptr;
+  HWND                      window_ = nullptr;   // HWND_MESSAGE child, owns WM_HOTKEY
+  TriggerFn                 onTrigger_;
+  CaptureFn                 onCapture_;
+  std::vector<HotkeyRequest> requests_;
+  std::vector<HotkeyStatus>  status_;
+  HHOOK                     mouseHook_ = nullptr;
+  HHOOK                     captureKeyHook_ = nullptr;
+  HHOOK                     captureMouseHook_ = nullptr;
+  bool                      capturing_ = false;
+  bool                      suspended_ = false;
+  uint64_t                  lastMouseTriggerMs_ = 0;
+  std::vector<int> registeredIds_;
+  int nextId_ = 1;
+  Hotkey capturedKey_{};
+  HWND captureOwner_ = nullptr;
+  uint32_t mouseDown_ = 0;
+  GamepadManager gamepad_;
+};
+
+}  // namespace chatter

@@ -1,0 +1,52 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+pushd "%~dp0" || exit /b 1
+
+set "CXX="
+if defined MINGW if exist "%MINGW%\bin\g++.exe" set "CXX=%MINGW%\bin\g++.exe"
+if not defined CXX if defined MINGW if exist "%MINGW%\g++.exe" set "CXX=%MINGW%\g++.exe"
+if not defined CXX for /f "delims=" %%I in ('where g++.exe 2^>nul') do if not defined CXX set "CXX=%%I"
+if not defined CXX for /d %%I in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs*") do if exist "%%~I\mingw64\bin\g++.exe" set "CXX=%%~I\mingw64\bin\g++.exe"
+
+if not defined CXX (
+  echo [Chatter] ERROR: MinGW g++.exe not found. Set MINGW or add g++.exe to PATH.
+  popd
+  exit /b 1
+)
+
+for %%I in ("%CXX%") do set "TOOLBIN=%%~dpI"
+set "WINDRES=%TOOLBIN%windres.exe"
+if not exist "%WINDRES%" for /f "delims=" %%I in ('where windres.exe 2^>nul') do if not defined WINDRES set "WINDRES=%%I"
+
+if not exist "%WINDRES%" (
+  echo [Chatter] ERROR: windres.exe not found alongside g++.
+  popd
+  exit /b 1
+)
+
+echo [Chatter] Using compiler: %CXX%
+if not exist "build\mingw" mkdir "build\mingw"
+
+set "SRCS=src\main.cpp src\app\App.cpp src\core\StringUtil.cpp src\core\PathUtil.cpp src\core\Json.cpp src\core\Logger.cpp src\config\Model.cpp src\config\Serialize.cpp src\config\ConfigManager.cpp src\config\ProfileManager.cpp src\input\KeyNames.cpp src\input\InputSender.cpp src\input\GamepadManager.cpp src\input\HotkeyManager.cpp src\game\RocketLeagueWindow.cpp src\chat\QuickChatManager.cpp src\ui\Renderer.cpp src\ui\Ui.cpp src\ui\MainWindow.cpp src\ui\Tray.cpp src\ui\DashboardPage.cpp src\ui\QuickChatsPage.cpp src\ui\ProfilesPage.cpp src\ui\SettingsPage.cpp src\ui\TestPage.cpp src\ui\AboutPage.cpp"
+"%WINDRES%" -i res\Chatter.rc -I res -o build\mingw\Chatter.res.o
+if errorlevel 1 goto :failed
+
+
+for %%F in (%SRCS%) do (
+  echo [Chatter] Compiling %%F...
+  "%CXX%" -std=c++20 -O2 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -I src -I res -c "%%F" -o "build\mingw\%%~nF.o"
+  if errorlevel 1 goto :failed
+)
+
+echo [Chatter] Linking build\Chatter.exe...
+"%CXX%" build\mingw\*.o -o build\Chatter.exe -municode -mwindows -static -static-libgcc -static-libstdc++ -s -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid
+if errorlevel 1 goto :failed
+
+echo [Chatter] Build successful: %CD%\build\Chatter.exe
+popd
+exit /b 0
+
+:failed
+echo [Chatter] Build failed.
+popd
+exit /b 1

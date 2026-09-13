@@ -1,0 +1,125 @@
+#include "input/InputSender.h"
+#include "core/StringUtil.h"
+#include <algorithm>
+namespace chatter {
+namespace {
+constexpr ULONG_PTR kInputTag = 0x43485452;
+bool SameKey(const INPUT& a, const INPUT& b) {
+  return a.ki.wVk == b.ki.wVk && a.ki.wScan == b.ki.wScan &&
+      (a.ki.dwFlags & ~KEYEVENTF_KEYUP) == (b.ki.dwFlags & ~KEYEVENTF_KEYUP);
+}
+}
+InputSender::~InputSender() { ReleaseHeldModifiers(); }
+void InputSender::SetTarget(HWND target, const std::atomic<bool>* cancel) {
+  ReleaseHeldModifiers();
+  target_ = target;
+  cancel_ = cancel;
+  layout_ = GetKeyboardLayout(GetWindowThreadProcessId(target, nullptr));
+}
+bool InputSender::Safe() const {
+  return target_ && IsWindow(target_) && GetForegroundWindow() == target_ &&
+      (!cancel_ || !cancel_->load(std::memory_order_acquire));
+}
+bool InputSender::PhysicalModifiersDown() {
+  for (int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+    if (GetAsyncKeyState(key) & 0x8000) return true;
+  return false;
+}
+INPUT InputSender::Key(uint32_t vk, bool up) const {
+  INPUT i{}; i.type = INPUT_KEYBOARD;
+  UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout_);
+  i.ki.wScan = static_cast<WORD>(scan & 0xFF);
+  i.ki.dwFlags = KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0);
+  if ((scan & 0xFF00) == 0xE000) i.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  if (!i.ki.wScan) { i.ki.wVk = static_cast<WORD>(vk); i.ki.dwFlags &= ~KEYEVENTF_SCANCODE; }
+  i.ki.dwExtraInfo = kInputTag;
+  return i;
+}
+bool InputSender::Dispatch(INPUT* events, UINT count) {
+  if (!Safe()) { lastError_ = L"Input aborted: foreground changed or cancelled"; return false; }
+  if (PhysicalModifiersDown()) {
+    lastError_ = L"Input aborted: a physical modifier is held"; return false;
+  }
+  SetLastError(ERROR_SUCCESS);
+  UINT sent = SendInput(count, events, sizeof(INPUT));
+  DWORD error = GetLastError();
+  // Account for partially accepted batches; only release keys we actually pressed.
+  for (UINT n = 0; n < sent; ++n) {
+    if (!(events[n].ki.dwFlags & KEYEVENTF_KEYUP)) {
+      if (heldCount_ < held_.size()) held_[heldCount_++] = events[n];
+    } else {
+      for (UINT j = 0; j < heldCount_; ++j) if (SameKey(held_[j], events[n])) {
+        held_[j] = held_[--heldCount_]; break;
+      }
+    }
+  }
+  if (sent != count) {
+    ++errorCount_;
+    lastError_ = Fmt(L"SendInput accepted %u/%u events (Windows error %lu). Check elevation/UIPI.",
+                     sent, count, error);
+    ReleaseHeldModifiers();
+    return false;
+  }
+  return true;
+}
+void InputSender::ReleaseHeldModifiers() {
+  // Key-ups are the sole permitted cleanup after focus loss. No printable key-down,
+  // Escape, Enter, or restoration of a user's physically held modifiers is sent.
+  if (!heldCount_) return;
+  INPUT release[16]{};
+  UINT count = heldCount_;
+  for (UINT j = 0; j < count; ++j) {
+    release[j] = held_[count - j - 1]; release[j].ki.dwFlags |= KEYEVENTF_KEYUP;
+  }
+  UINT sent = SendInput(count, release, sizeof(INPUT));
+  heldCount_ -= sent;
+  if (heldCount_) { ++errorCount_; lastError_ = L"Windows refused input cleanup key-up events"; }
+}
+bool InputSender::TapKey(uint32_t vk, uint32_t mods) {
+  if (!vk || vk > 255 || vk == VK_LBUTTON || vk == VK_RBUTTON ||
+      vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2) {
+    lastError_ = L"Chat opener must be a keyboard key"; return false;
+  }
+  INPUT events[10]{}; UINT n = 0;
+  const uint32_t bits[] = {Mod::Ctrl, Mod::Alt, Mod::Shift, Mod::Win};
+  const uint32_t keys[] = {VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN};
+  for (int j = 0; j < 4; ++j) if (mods & bits[j]) events[n++] = Key(keys[j], false);
+  events[n++] = Key(vk, false); events[n++] = Key(vk, true);
+  for (int j = 3; j >= 0; --j) if (mods & bits[j]) events[n++] = Key(keys[j], true);
+  return Dispatch(events, n);
+}
+bool InputSender::Unicode(const wchar_t* units, UINT count) {
+  INPUT events[4]{};
+  for (UINT j = 0; j < count; ++j) {
+    events[2*j].type = events[2*j+1].type = INPUT_KEYBOARD;
+    events[2*j].ki.wScan = events[2*j+1].ki.wScan = units[j];
+    events[2*j].ki.dwFlags = KEYEVENTF_UNICODE;
+    events[2*j+1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    events[2*j].ki.dwExtraInfo = events[2*j+1].ki.dwExtraInfo = kInputTag;
+  }
+  return Dispatch(events, count * 2);
+}
+bool InputSender::LayoutCanType(wchar_t ch) {
+  SHORT mapped = VkKeyScanExW(ch, GetKeyboardLayout(0));
+  return mapped != -1 && (HIBYTE(mapped) & ~1) == 0;
+}
+size_t InputSender::TypeCodePoint(std::wstring_view text, size_t index) {
+  if (index >= text.size()) return 0;
+  wchar_t ch = text[index];
+  size_t count = CharLengthAt(text, index);
+  if (ch < 0x20 || ch == 0x7F || IsLowSurrogate(ch) ||
+      (IsHighSurrogate(ch) && count != 2)) {
+    lastError_ = L"Message contains invalid Unicode or control characters"; return 0;
+  }
+  // Never manufacture AltGr/Ctrl/Alt shortcuts for text. Unicode handles these
+  // characters and all supplementary code points without keyboard-layout assumptions.
+  if (count == 1 && mode_ != TypingMode::Unicode && !(GetKeyState(VK_CAPITAL) & 1)) {
+    SHORT mapped = VkKeyScanExW(ch, layout_);
+    if (mapped != -1 && (HIBYTE(mapped) & ~1) == 0) {
+      uint32_t mods = (HIBYTE(mapped) & 1) ? Mod::Shift : Mod::None;
+      return TapKey(LOBYTE(mapped), mods) ? count : 0;
+    }
+  }
+  return Unicode(text.data() + index, static_cast<UINT>(count)) ? count : 0;
+}
+}

@@ -1,0 +1,64 @@
+cmake_minimum_required(VERSION 3.20)
+project(Chatter VERSION 1.0.0 LANGUAGES CXX RC)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Chatter is a native Windows desktop application.")
+endif()
+
+add_executable(Chatter WIN32
+    src/main.cpp
+    src/app/App.cpp
+    src/core/Json.cpp
+    src/core/Logger.cpp
+    src/core/PathUtil.cpp
+    src/core/StringUtil.cpp
+    src/config/Model.cpp
+    src/config/Serialize.cpp
+    src/config/ConfigManager.cpp
+    src/config/ProfileManager.cpp
+    src/input/HotkeyManager.cpp
+    src/input/InputSender.cpp
+    src/input/KeyNames.cpp
+    src/input/GamepadManager.cpp
+    src/game/RocketLeagueWindow.cpp
+    src/chat/QuickChatManager.cpp
+    src/ui/MainWindow.cpp
+    src/ui/Renderer.cpp
+    src/ui/Ui.cpp
+    src/ui/Tray.cpp
+    src/ui/DashboardPage.cpp
+    src/ui/QuickChatsPage.cpp
+    src/ui/ProfilesPage.cpp
+    src/ui/SettingsPage.cpp
+    src/ui/TestPage.cpp
+    src/ui/AboutPage.cpp
+    res/Chatter.rc
+)
+
+target_compile_features(Chatter PRIVATE cxx_std_20)
+set_target_properties(Chatter PROPERTIES
+    CXX_EXTENSIONS OFF
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+)
+target_include_directories(Chatter PRIVATE src res)
+target_compile_definitions(Chatter PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00
+)
+target_link_libraries(Chatter PRIVATE
+    d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
+    user32 gdi32 comctl32 advapi32 uxtheme uuid
+)
+
+if(MSVC)
+    target_compile_options(Chatter PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8;/EHsc>")
+    # The resource script contains the single authoritative application manifest.
+    target_link_options(Chatter PRIVATE /MANIFEST:NO)
+elseif(MINGW)
+    target_compile_options(Chatter PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-pthread;-finput-charset=UTF-8>")
+    target_link_options(Chatter PRIVATE -municode -mwindows -static -static-libgcc -static-libstdc++ -pthread)
+else()
+    message(FATAL_ERROR "Use MSVC or a MinGW-w64 toolchain to build Chatter.")
+endif()
+
+install(TARGETS Chatter RUNTIME DESTINATION .)
