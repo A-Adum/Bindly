@@ -57,7 +57,9 @@ std::wstring VkStorageName(uint32_t vk) {
 }
 uint32_t VkFromStorageName(std::wstring_view token) {
   const auto value = Trim(token);
-  for (const auto& key : AllKeyNames()) if (IEquals(value, key.storage)) return key.vk;
+  for (const auto& key : AllKeyNames()) {
+    if (IEquals(value, key.storage) || IEquals(value, key.display)) return key.vk;
+  }
   return 0;
 }
 bool IsModifierVk(uint32_t vk) {

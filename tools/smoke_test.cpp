@@ -103,6 +103,17 @@ void TestKeyNames() {
   assert(mStorage == L"MOUSE4");
   assert(HotkeyFromStorage(mStorage) == mouseHk);
 
+  // Punctuation and literal characters
+  Hotkey commaHk = HotkeyFromStorage(L"CTRL+,");
+  assert(commaHk.valid() && commaHk.vk == VK_OEM_COMMA && (commaHk.mods & Mod::Ctrl));
+  Hotkey periodHk = HotkeyFromStorage(L"CTRL+.");
+  assert(periodHk.valid() && periodHk.vk == VK_OEM_PERIOD && (periodHk.mods & Mod::Ctrl));
+  Hotkey slashHk = HotkeyFromStorage(L"CTRL+/");
+  assert(slashHk.valid() && slashHk.vk == VK_OEM_2 && (slashHk.mods & Mod::Ctrl));
+  assert(HotkeyFromStorage(L"CTRL+COMMA") == commaHk);
+  assert(HotkeyFromStorage(L"CTRL+PERIOD") == periodHk);
+  assert(HotkeyFromStorage(L"CTRL+OEM2") == slashHk);
+  (void)commaHk; (void)periodHk; (void)slashHk;
   // Unbound
   Hotkey unbound{};
   assert(!unbound.valid());
