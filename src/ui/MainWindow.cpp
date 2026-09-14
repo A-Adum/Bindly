@@ -13,15 +13,16 @@
 #include "app/Messages.h"
 #include "core/Logger.h"
 #include "core/PathUtil.h"
+#include "input/KeyNames.h"
 #include "resource.h"
 namespace chatter::ui {
 namespace {
 UINT QueryDpiForWindow(HWND hwnd) {
   using Fn = UINT(WINAPI*)(HWND);
-  static auto pFn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  static auto pFn = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
   if (pFn && hwnd) return pFn(hwnd);
   using SysFn = UINT(WINAPI*)();
-  static auto pSysFn = reinterpret_cast<SysFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+  static auto pSysFn = reinterpret_cast<SysFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem")));
   if (pSysFn) return pSysFn();
   HDC dc = GetDC(nullptr);
   UINT d = dc ? static_cast<UINT>(GetDeviceCaps(dc, LOGPIXELSX)) : 96;
@@ -31,7 +32,7 @@ UINT QueryDpiForWindow(HWND hwnd) {
 
 int QueryMetricForDpi(int metric, UINT dpi) {
   using Fn = int(WINAPI*)(int, UINT);
-  static auto pFn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+  static auto pFn = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi")));
   if (pFn) return pFn(metric, dpi);
   return MulDiv(GetSystemMetrics(metric), dpi, 96);
 }
@@ -71,7 +72,8 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
                                             GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
   iconSmall_ = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_TRAYICON), IMAGE_ICON,
                                             GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
-  WNDCLASSEXW wc{sizeof(wc)};
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
   wc.style = CS_DBLCLKS;
   wc.lpfnWndProc = WndProcThunk;
   wc.hInstance = instance;
@@ -81,13 +83,32 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
   wc.lpszClassName = App::kWindowClass;
   if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
   dpi_ = QueryDpiForWindow(nullptr);
+  const auto& s = app_.config().settings();
+  int initW = MulDiv(s.windowWidth > 0 ? s.windowWidth : 1180, dpi_, 96);
+  int initH = MulDiv(s.windowHeight > 0 ? s.windowHeight : 800, dpi_, 96);
+  if (initW < MulDiv(kMinWidth, dpi_, 96)) initW = MulDiv(kMinWidth, dpi_, 96);
+  if (initH < MulDiv(kMinHeight, dpi_, 96)) initH = MulDiv(kMinHeight, dpi_, 96);
+
+  int posX = CW_USEDEFAULT;
+  int posY = CW_USEDEFAULT;
+  if (s.windowX >= 0 && s.windowY >= 0) {
+    RECT testRc{s.windowX, s.windowY, s.windowX + initW, s.windowY + initH};
+    if (MonitorFromRect(&testRc, MONITOR_DEFAULTTONULL) != nullptr) {
+      posX = s.windowX;
+      posY = s.windowY;
+    }
+  }
+
   const DWORD style = WS_OVERLAPPEDWINDOW;
   hwnd_ = CreateWindowExW(WS_EX_APPWINDOW, App::kWindowClass, App::kAppName, style,
-                          CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(1180, dpi_, 96), MulDiv(800, dpi_, 96),
+                          posX, posY, initW, initH,
                           nullptr, nullptr, instance, this);
   if (!hwnd_) return false;
   dpi_ = QueryDpiForWindow(hwnd_);
   ApplyDarkFrame();
+  if (s.windowMaximized) {
+    ShowWindow(hwnd_, SW_MAXIMIZE);
+  }
   if (!renderer_.Initialize(hwnd_)) {
     MessageBoxW(hwnd_, renderer_.lastError().c_str(), L"Chatter — renderer unavailable", MB_ICONERROR);
     Destroy();
@@ -98,6 +119,7 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
   if (!trayCreated) LogWarn(L"ui", L"Notification icon unavailable; window will remain accessible.");
   RefreshTrayTooltip();
   if (!startMinimized || !trayCreated) ShowAndFocus();
+  if (s.firstRun) ShowOnboarding();
   return true;
 }
 
@@ -278,6 +300,58 @@ bool MainWindow::startWithWindowsActive() const {
   return value == StartupCommand();
 }
 
+void MainWindow::BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial) {
+  controllerEditorOpen_ = true;
+  controllerEditorDone_ = std::move(done);
+  controllerEditorChord_ = initial.isGamepad() ? initial.gamepadButtons : 0;
+  controllerEditorStyle_ = app_.config().settings().controllerNamingStyle;
+  ui_.ClearFocus();
+  RequestRepaint();
+}
+
+void MainWindow::ShowOnboarding() {
+  onboardingOpen_ = true;
+  onboardingStep_ = 0;
+  ui_.ClearFocus();
+  RequestRepaint();
+}
+
+void MainWindow::CopyToClipboard(const std::wstring& text) {
+  if (!OpenClipboard(hwnd_)) return;
+  EmptyClipboard();
+  size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (hMem) {
+    void* ptr = GlobalLock(hMem);
+    if (ptr) {
+      memcpy(ptr, text.c_str(), bytes);
+      GlobalUnlock(hMem);
+      SetClipboardData(CF_UNICODETEXT, hMem);
+    }
+  }
+  CloseClipboard();
+  Toast(L"Copied to clipboard.", ToastKind::Success);
+}
+
+void MainWindow::PreviewRadialMenu() {
+  app_.OpenRadialMenu(true);
+}
+void MainWindow::SaveWindowPosition() {
+  if (!hwnd_ || IsIconic(hwnd_)) return;
+  WINDOWPLACEMENT wp{};
+  wp.length = sizeof(wp);
+  if (GetWindowPlacement(hwnd_, &wp)) {
+    auto& s = app_.config().settings();
+    s.windowMaximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+    if (!s.windowMaximized) {
+      s.windowX = wp.rcNormalPosition.left;
+      s.windowY = wp.rcNormalPosition.top;
+      s.windowWidth = MulDiv(wp.rcNormalPosition.right - wp.rcNormalPosition.left, 96, dpi_);
+      s.windowHeight = MulDiv(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top, 96, dpi_);
+    }
+  }
+}
+
 void MainWindow::RefreshTrayTooltip() {
   std::wstring tip = L"Chatter — ";
   tip += app_.config().settings().quickChatEnabled ? L"Enabled" : L"Disabled";
@@ -335,14 +409,18 @@ void MainWindow::Paint() {
 }
 
 void MainWindow::DrawFrame(Context& ui) {
+  theme::ApplyTheme(app_.config().settings().appTheme);
   const Rect bounds = ui.bounds();
   ui.FillRect(bounds, theme::kBackground);
   const Rect caption{0, 0, bounds.w, theme::kCaptionHeight};
   ui.FillRect(caption, theme::kCaption);
-  ui.Text({18, 0, 180, caption.h}, L"CHATTER", Style(FontRole::BodyStrong));
-  ui.Text({theme::kSidebarWidth + 22, 0, bounds.w - theme::kSidebarWidth - 190, caption.h},
-          L"ROCKET LEAGUE  /  QUICK CHAT", Style(FontRole::Caption, theme::kTextMuted));
-  if (capturing_) ui.BeginInert();
+  ui.FillCircle(20.0f, caption.h * 0.5f, 4.0f, theme::kAccent);
+  ui.Text({32, 0, 95, caption.h}, L"CHATTER", Style(FontRole::BodyStrong, theme::kText));
+  ui.Badge({122, caption.h * 0.5f - 10, 42, 20}, L"v1.1", theme::kAccentSoft, theme::kAccent, FontRole::SmallStrong);
+  ui.Text({theme::kSidebarWidth + 24, 0, bounds.w - theme::kSidebarWidth - 200, caption.h},
+          L"ROCKET LEAGUE  /  EXTERNAL QUICK CHAT", Style(FontRole::Caption, theme::kTextMuted));
+  const bool hasModal = capturing_ || controllerEditorOpen_ || onboardingOpen_;
+  if (hasModal) ui.BeginInert();
   ButtonOpts chrome; chrome.variant = ButtonVariant::Ghost; chrome.radius = 0;
   if (ui.IconButton(Hash("caption.min"), {bounds.w - 138, 0, 46, caption.h}, icon::kMinimize, chrome))
     PostMessageW(hwnd_, WM_SYSCOMMAND, SC_MINIMIZE, 0);
@@ -368,21 +446,31 @@ void MainWindow::DrawFrame(Context& ui) {
   ui.PopClip();
   DrawStatusStrip(ui, {0, bounds.h - kStatusHeight, bounds.w, kStatusHeight});
   DrawToast(ui, content);
-  if (capturing_) {
+  if (hasModal) {
     ui.EndInert();
-    ui.Defer([this, bounds] {
-      if (!capturing_) return;
-      ui_.DimBackground();
-      Rect card{bounds.cx() - 250, bounds.cy() - 100, 500, 200};
-      ui_.FillRound(card, theme::kRadiusCard, theme::kSurface);
-      ui_.StrokeRound(card, theme::kRadiusCard, theme::kBorderStrong);
-      ui_.Text({card.x + 24, card.y + 22, card.w - 48, 32}, L"Press a new hotkey", Style(FontRole::Title));
-      ui_.Text({card.x + 24, card.y + 65, card.w - 48, 45},
-               L"Keyboard or mouse buttons 3–5, with optional modifiers.\nEscape cancels. Capture expires after 8 seconds.",
-               TextStyle{FontRole::Body, theme::kTextDim, Align::Left, true, true});
-      if (ui_.Button(Hash("capture.cancel"), {card.right() - 124, card.bottom() - 55, 100, 32}, L"Cancel"))
-        app_.hotkeys().CancelCapture();
-    });
+    if (capturing_) {
+      ui.Defer([this, bounds] {
+        if (!capturing_) return;
+        ui_.DimBackground();
+        Rect card{bounds.cx() - 250, bounds.cy() - 100, 500, 200};
+        ui_.FillRound(card, theme::kRadiusCard, theme::kSurface);
+        ui_.StrokeRound(card, theme::kRadiusCard, theme::kBorderStrong);
+        ui_.Text({card.x + 24, card.y + 22, card.w - 48, 32}, L"Set Binding", Style(FontRole::Title));
+        ui_.Text({card.x + 24, card.y + 65, card.w - 48, 45},
+                 L"Press any keyboard key, mouse button, or hold a controller chord.\nEscape cancels. Capture expires after 8 seconds.",
+                 TextStyle{FontRole::Body, theme::kTextDim, Align::Left, true, true});
+        if (ui_.Button(Hash("capture.cancel"), {card.right() - 124, card.bottom() - 55, 100, 32}, L"Cancel"))
+          app_.hotkeys().CancelCapture();
+      });
+    } else if (controllerEditorOpen_) {
+      ui.Defer([this, bounds] {
+        DrawControllerEditorModal(ui_, bounds);
+      });
+    } else if (onboardingOpen_) {
+      ui.Defer([this, bounds] {
+        DrawOnboardingModal(ui_, bounds);
+      });
+    }
   }
 }
 
@@ -438,6 +526,306 @@ void MainWindow::DrawToast(Context& ui, const Rect& body) {
   ui.FillRound(box, theme::kRadiusCard, theme::kSurface);
   ui.StrokeRound(box, theme::kRadiusCard, accent);
   ui.Text(box.inset(16, 10), toastText_, TextStyle{FontRole::Body, theme::kText, Align::Left, true, true});
+}
+
+void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
+  ui.DimBackground(0.70f);
+  const float w = std::min(800.0f, bounds.w - 40.0f);
+  const float h = std::min(580.0f, bounds.h - 40.0f);
+  Rect card{bounds.cx() - w * 0.5f, bounds.cy() - h * 0.5f, w, h};
+  ui.FillRound(card, theme::kRadiusCard, theme::kSurface);
+  ui.StrokeRound(card, theme::kRadiusCard, theme::kBorderStrong);
+  Rect inner = card.inset(20.0f);
+
+  // Header
+  Rect head = inner.CutTop(36.0f);
+  Rect styleToggle = head.CutRight(170.0f);
+  head.CutRight(10.0f);
+  ui.Text(head, L"Controller Binding Editor", Style(FontRole::Heading));
+  if (ui.Button(Hash("pad.editor.style"), styleToggle,
+                controllerEditorStyle_ == 0 ? L"Style: Xbox" : L"Style: PlayStation")) {
+    controllerEditorStyle_ = 1 - controllerEditorStyle_;
+  }
+
+  inner.CutTop(8.0f);
+
+  // Bottom action buttons
+  Rect bot = inner.CutBottom(38.0f);
+  Rect clearBtn = bot.CutLeft(110.0f);
+  Rect applyBtn = bot.CutRight(140.0f);
+  bot.CutRight(10.0f);
+  Rect cancelBtn = bot.CutRight(100.0f);
+
+  if (ui.Button(Hash("pad.editor.clear"), clearBtn, L"Clear Binding")) {
+    controllerEditorChord_ = 0;
+  }
+  if (ui.Button(Hash("pad.editor.cancel"), cancelBtn, L"Cancel")) {
+    controllerEditorOpen_ = false;
+    controllerEditorChord_ = 0;
+    if (controllerEditorDone_) controllerEditorDone_(false, {});
+    controllerEditorDone_ = nullptr;
+  }
+  if (ui.Button(Hash("pad.editor.apply"), applyBtn, L"Apply Binding",
+                {.variant = ButtonVariant::Primary, .enabled = controllerEditorChord_ != 0})) {
+    controllerEditorOpen_ = false;
+    Hotkey hk{InputDevice::Gamepad, 0, 0, controllerEditorChord_};
+    if (controllerEditorDone_) controllerEditorDone_(true, hk);
+    controllerEditorDone_ = nullptr;
+  }
+
+  // Live input read: if physical buttons held on controller right now, light them up or capture
+  uint32_t liveHeld = app_.hotkeys().GamepadButtons();
+
+  // Two columns: Left is the interactive diagram, Right is Presets & Status
+  const float rightW = 270.0f;
+  Rect rightCol = inner.CutRight(rightW);
+  inner.CutRight(16.0f);
+  Rect leftCol = inner;
+
+  // Left Column: Interactive Diagram
+  ui.FillRound(leftCol, 10.0f, theme::kBackground);
+  ui.StrokeRound(leftCol, 10.0f, theme::kBorder);
+
+  float dcx = leftCol.cx();
+  float dcy = leftCol.cy() + 10.0f;
+
+  auto padBtn = [&](uint32_t bit, const Rect& r, const wchar_t* label) {
+    bool active = (controllerEditorChord_ & bit) != 0;
+    bool live = (liveHeld & bit) != 0;
+    ButtonOpts opts;
+    opts.variant = active ? ButtonVariant::Primary : ButtonVariant::Secondary;
+    opts.active = active;
+    if (live && !active) {
+      ui.FillRound(r, 6.0f, theme::kSuccessSoft);
+      ui.StrokeRound(r, 6.0f, theme::kSuccess, 1.5f);
+    }
+    if (ui.Button(Id2("pad.btn", bit), r, label, opts)) {
+      controllerEditorChord_ ^= bit;
+    }
+  };
+
+  // Triggers (top)
+  padBtn(Pad::LT, {dcx - 145, dcy - 170, 68, 30}, controllerEditorStyle_ == 1 ? L"L2" : L"LT");
+  padBtn(Pad::RT, {dcx + 77, dcy - 170, 68, 30}, controllerEditorStyle_ == 1 ? L"R2" : L"RT");
+
+  // Bumpers (below triggers)
+  padBtn(Pad::LB, {dcx - 145, dcy - 132, 68, 28}, controllerEditorStyle_ == 1 ? L"L1" : L"LB");
+  padBtn(Pad::RB, {dcx + 77, dcy - 132, 68, 28}, controllerEditorStyle_ == 1 ? L"R1" : L"RB");
+
+  // Silhouette
+  ui.FillRound({dcx - 175, dcy - 95, 350, 205}, 36.0f, theme::kCard);
+  ui.StrokeRound({dcx - 175, dcy - 95, 350, 205}, 36.0f, theme::kBorderStrong);
+
+  // Center buttons
+  padBtn(Pad::Back, {dcx - 56, dcy - 60, 52, 26}, controllerEditorStyle_ == 1 ? L"Share" : L"View");
+  padBtn(Pad::Start, {dcx + 4, dcy - 60, 52, 26}, controllerEditorStyle_ == 1 ? L"Options" : L"Menu");
+  padBtn(Pad::Guide, {dcx - 22, dcy - 26, 44, 26}, controllerEditorStyle_ == 1 ? L"PS" : L"Xbox");
+  padBtn(Pad::Touchpad, {dcx - 45, dcy - 92, 90, 26}, L"Touchpad");
+
+  // Left stick
+  padBtn(Pad::LeftThumb, {dcx - 135, dcy - 55, 46, 36}, controllerEditorStyle_ == 1 ? L"L3" : L"LS");
+
+  // D-Pad (cross)
+  padBtn(Pad::DPadUp, {dcx - 110, dcy - 6, 32, 28}, L"▲");
+  padBtn(Pad::DPadDown, {dcx - 110, dcy + 54, 32, 28}, L"▼");
+  padBtn(Pad::DPadLeft, {dcx - 142, dcy + 24, 32, 28}, L"◀");
+  padBtn(Pad::DPadRight, {dcx - 78, dcy + 24, 32, 28}, L"▶");
+
+  // Face buttons (diamond)
+  padBtn(Pad::Y, {dcx + 94, dcy - 55, 38, 30}, controllerEditorStyle_ == 1 ? L"▲" : L"Y");
+  padBtn(Pad::X, {dcx + 54, dcy - 23, 38, 30}, controllerEditorStyle_ == 1 ? L"■" : L"X");
+  padBtn(Pad::B, {dcx + 134, dcy - 23, 38, 30}, controllerEditorStyle_ == 1 ? L"●" : L"B");
+  padBtn(Pad::A, {dcx + 94, dcy + 9, 38, 30}, controllerEditorStyle_ == 1 ? L"✖" : L"A");
+
+  // Right stick
+  padBtn(Pad::RightThumb, {dcx + 65, dcy + 48, 46, 36}, controllerEditorStyle_ == 1 ? L"R3" : L"RS");
+
+  // Right Column: Current Chord & Presets
+  ui.SectionLabel(rightCol.CutTop(24.0f), L"CURRENT CHORD");
+  Rect chordCard = rightCol.CutTop(52.0f);
+  ui.Card(Hash("pad.editor.chord.card"), chordCard, false);
+  std::wstring chordText = controllerEditorChord_ != 0
+      ? HotkeyDisplay(Hotkey{InputDevice::Gamepad, 0, 0, controllerEditorChord_}, controllerEditorStyle_)
+      : L"(No buttons selected)";
+  ui.Text(chordCard.inset(8.0f), chordText,
+          Style(FontRole::BodyStrong, controllerEditorChord_ != 0 ? theme::kAccent : theme::kTextDim, Align::Center));
+
+  // Conflict Check
+  rightCol.CutTop(8.0f);
+  std::wstring conflictWarning;
+  if (controllerEditorChord_ != 0) {
+    Hotkey hk{InputDevice::Gamepad, 0, 0, controllerEditorChord_};
+    const auto& s = app_.config().settings();
+    if (hk == s.cancelHotkey) conflictWarning = L"Conflicts with: Cancel hotkey";
+    else if (hk == s.nextProfileHotkey) conflictWarning = L"Conflicts with: Next Profile";
+    else if (hk == s.prevProfileHotkey) conflictWarning = L"Conflicts with: Previous Profile";
+    else if (s.enableRadialMenu && hk == s.radialHotkey) conflictWarning = L"Conflicts with: Radial Menu";
+    else {
+      const auto* prof = app_.config().activeProfile();
+      if (prof) {
+        for (const auto& slot : prof->slots) {
+          if (slot.bind == hk) {
+            conflictWarning = L"Conflicts with: " + slot.name;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!conflictWarning.empty()) {
+    ui.Text(rightCol.CutTop(28.0f), conflictWarning, Style(FontRole::Small, theme::kWarning));
+  } else if (controllerEditorChord_ != 0) {
+    ui.Text(rightCol.CutTop(28.0f), L"Binding available", Style(FontRole::Small, theme::kSuccess));
+  } else {
+    rightCol.CutTop(28.0f);
+  }
+
+  rightCol.CutTop(10.0f);
+  ui.SectionLabel(rightCol.CutTop(24.0f), L"RECOMMENDED PRESETS");
+
+  struct PresetItem {
+    const wchar_t* name;
+    uint32_t chord;
+  };
+  const PresetItem presets[] = {
+    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Up" : L"View + D-Pad Up", Pad::Back | Pad::DPadUp},
+    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Down" : L"View + D-Pad Down", Pad::Back | Pad::DPadDown},
+    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Left" : L"View + D-Pad Left", Pad::Back | Pad::DPadLeft},
+    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Right" : L"View + D-Pad Right", Pad::Back | Pad::DPadRight},
+    {controllerEditorStyle_ == 1 ? L"Share + Cross" : L"View + A", Pad::Back | Pad::A},
+    {controllerEditorStyle_ == 1 ? L"Share + Circle" : L"View + B", Pad::Back | Pad::B},
+    {controllerEditorStyle_ == 1 ? L"Share + Square" : L"View + X", Pad::Back | Pad::X},
+    {controllerEditorStyle_ == 1 ? L"Share + Triangle" : L"View + Y", Pad::Back | Pad::Y},
+    {controllerEditorStyle_ == 1 ? L"Share + L1" : L"View + LB", Pad::Back | Pad::LB},
+    {controllerEditorStyle_ == 1 ? L"Share + R1" : L"View + RB", Pad::Back | Pad::RB},
+    {controllerEditorStyle_ == 1 ? L"L1 + D-Pad Up" : L"LB + D-Pad Up", Pad::LB | Pad::DPadUp},
+    {controllerEditorStyle_ == 1 ? L"L1 + Cross" : L"LB + A", Pad::LB | Pad::A},
+  };
+
+  const float pScroll = ui.BeginScroll(Hash("pad.editor.preset.scroll"), rightCol, sizeof(presets)/sizeof(presets[0]) * 34.0f);
+  float py = rightCol.y - pScroll;
+  for (size_t i = 0; i < sizeof(presets)/sizeof(presets[0]); ++i) {
+    Rect pRect{rightCol.x, py, rightCol.w - 8.0f, 30.0f};
+    py += 34.0f;
+    if (ui.Button(Id2("pad.preset", i), pRect, presets[i].name)) {
+      controllerEditorChord_ = presets[i].chord;
+    }
+  }
+  ui.EndScroll();
+}
+
+void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
+  ui.DimBackground(0.75f);
+  const float w = std::min(640.0f, bounds.w - 40.0f);
+  const float h = std::min(460.0f, bounds.h - 40.0f);
+  Rect card{bounds.cx() - w * 0.5f, bounds.cy() - h * 0.5f, w, h};
+  ui.FillRound(card, theme::kRadiusCard, theme::kSurface);
+  ui.StrokeRound(card, theme::kRadiusCard, theme::kBorderStrong);
+  Rect inner = card.inset(24.0f);
+
+  Rect bot = inner.CutBottom(40.0f);
+  Rect nextBtn = bot.CutRight(150.0f);
+  Rect prevBtn = bot.CutLeft(100.0f);
+
+  if (onboardingStep_ > 0) {
+    if (ui.Button(Hash("onboard.prev"), prevBtn, L"Back")) {
+      --onboardingStep_;
+    }
+  }
+
+  if (onboardingStep_ == 0) {
+    ui.Text(inner.CutTop(34.0f), L"Welcome to Chatter 1.1", Style(FontRole::Title));
+    ui.Text(inner.CutTop(24.0f), L"Your companion for fast, customizable Rocket League quick chats.", Style(FontRole::Body, theme::kTextDim));
+    inner.CutTop(16.0f);
+    auto bullet = [&](const wchar_t* title, const wchar_t* desc) {
+      Rect b = inner.CutTop(60.0f);
+      ui.Text(b.CutTop(22.0f), title, Style(FontRole::BodyStrong));
+      ui.Text(b, desc, Style(FontRole::Small, theme::kTextDim));
+      inner.CutTop(8.0f);
+    };
+    bullet(L"100% External & Safe", L"Chatter runs as a standalone Windows app. No game memory reading, no DLL injection, and no game hooks.");
+    bullet(L"Foreground Verified", L"Synthetic keyboard input is sent only when Rocket League has active focus.");
+    bullet(L"Universal Controller & Keyboard Support", L"Xbox, PlayStation DualSense/DS4, Switch Pro, and standard PC gamepads.");
+
+    if (ui.Button(Hash("onboard.next0"), nextBtn, L"Get Started", {.variant = ButtonVariant::Primary})) {
+      ++onboardingStep_;
+    }
+  } else if (onboardingStep_ == 1) {
+    ui.Text(inner.CutTop(34.0f), L"Choose Your Primary Input", Style(FontRole::Title));
+    ui.Text(inner.CutTop(24.0f), L"Select how you play Rocket League.", Style(FontRole::Body, theme::kTextDim));
+    inner.CutTop(20.0f);
+
+    Rect padCard = inner.CutTop(80.0f);
+    bool padFocus = (app_.config().settings().controllerNamingStyle == 0 || app_.hotkeys().ConnectedGamepadCount() > 0);
+    if (ui.Card(Hash("onboard.choice.pad"), padCard, true, padFocus)) {
+      app_.config().settings().controllerNamingStyle = 0;
+    }
+    Rect padIn = padCard.inset(14.0f);
+    ui.Text(padIn.CutTop(24.0f), L"Controller (Gamepad)", Style(FontRole::Heading));
+    ui.Text(padIn, L"Xbox, PlayStation (DualSense / DS4), Switch Pro, and PC controllers.", Style(FontRole::Small, theme::kTextDim));
+
+    inner.CutTop(12.0f);
+    Rect kbCard = inner.CutTop(80.0f);
+    if (ui.Card(Hash("onboard.choice.kb"), kbCard, true, !padFocus)) {
+      // Keyboard focus
+    }
+    Rect kbIn = kbCard.inset(14.0f);
+    ui.Text(kbIn.CutTop(24.0f), L"Keyboard & Mouse", Style(FontRole::Heading));
+    ui.Text(kbIn, L"Standard keyboard shortcuts and mouse side buttons (Mouse 4 / Mouse 5).", Style(FontRole::Small, theme::kTextDim));
+
+    if (ui.Button(Hash("onboard.next1"), nextBtn, L"Continue", {.variant = ButtonVariant::Primary})) {
+      ++onboardingStep_;
+    }
+  } else if (onboardingStep_ == 2) {
+    ui.Text(inner.CutTop(34.0f), L"Device & Game Status", Style(FontRole::Title));
+    ui.Text(inner.CutTop(24.0f), L"Checking connectivity with your devices.", Style(FontRole::Body, theme::kTextDim));
+    inner.CutTop(20.0f);
+
+    int padCount = app_.hotkeys().ConnectedGamepadCount();
+    std::wstring padName = app_.hotkeys().ConnectedGamepadName();
+    Rect padStat = inner.CutTop(70.0f);
+    ui.Card(Hash("onboard.stat.pad"), padStat, false);
+    Rect psi = padStat.inset(14.0f);
+    ui.Text(psi.CutTop(22.0f), L"Gamepad Status", Style(FontRole::BodyStrong));
+    std::wstring pText = padCount > 0 ? (padName.empty() ? L"Connected (1 controller)" : padName + L" (Connected)")
+                                      : L"No gamepad detected (plug in an Xbox/PS5/PS4 controller anytime)";
+    ui.Text(psi, pText, Style(FontRole::Small, padCount > 0 ? theme::kSuccess : theme::kTextDim));
+
+    inner.CutTop(12.0f);
+    const auto game = app_.game().Snapshot();
+    Rect gameStat = inner.CutTop(70.0f);
+    ui.Card(Hash("onboard.stat.game"), gameStat, false);
+    Rect gsi = gameStat.inset(14.0f);
+    ui.Text(gsi.CutTop(22.0f), L"Rocket League Status", Style(FontRole::BodyStrong));
+    std::wstring gText = game.running ? (game.foreground ? L"Rocket League is running (Focused)" : L"Rocket League is running (Background)")
+                                      : L"Rocket League is not currently running";
+    ui.Text(gsi, gText, Style(FontRole::Small, game.running ? theme::kSuccess : theme::kTextDim));
+
+    if (ui.Button(Hash("onboard.next2"), nextBtn, L"Continue", {.variant = ButtonVariant::Primary})) {
+      ++onboardingStep_;
+    }
+  } else {
+    ui.Text(inner.CutTop(34.0f), L"You're All Set!", Style(FontRole::Title));
+    ui.Text(inner.CutTop(24.0f), L"Chatter 1.1 is ready to use.", Style(FontRole::Body, theme::kTextDim));
+    inner.CutTop(20.0f);
+
+    Rect tipCard = inner.CutTop(160.0f);
+    ui.Card(Hash("onboard.tips"), tipCard, false);
+    Rect tci = tipCard.inset(14.0f);
+    ui.Text(tci.CutTop(22.0f), L"Quick Tips:", Style(FontRole::BodyStrong));
+    ui.Text(tci.CutTop(22.0f), L"• Match in-game chat keys: verify T / Y / U in Settings.", Style(FontRole::Small, theme::kTextDim));
+    ui.Text(tci.CutTop(22.0f), L"• Switch profiles in match: use Back + RB / Back + LB.", Style(FontRole::Small, theme::kTextDim));
+    ui.Text(tci.CutTop(22.0f), L"• Try the Radial Menu: hold Back / View to pick a quick chat.", Style(FontRole::Small, theme::kTextDim));
+    ui.Text(tci.CutTop(22.0f), L"• Test mode: safely practice messages in the Test bench.", Style(FontRole::Small, theme::kTextDim));
+
+    if (ui.Button(Hash("onboard.finish"), nextBtn, L"Open Chatter", {.variant = ButtonVariant::Primary})) {
+      onboardingOpen_ = false;
+      app_.config().settings().firstRun = false;
+      app_.config().MarkDirty();
+      app_.config().SaveNow();
+    }
+  }
 }
 
 void MainWindow::ShowTrayMenu() {
@@ -557,7 +945,8 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
       info->ptMinTrackSize.x = MulDiv(kMinWidth, dpi_, 96);
       info->ptMinTrackSize.y = MulDiv(kMinHeight, dpi_, 96);
-      MONITORINFO monitor{sizeof(monitor)};
+      MONITORINFO monitor{};
+      monitor.cbSize = sizeof(monitor);
       if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
         info->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left;
         info->ptMaxPosition.y = monitor.rcWork.top - monitor.rcMonitor.top;
@@ -636,9 +1025,20 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_SYSCOMMAND:
       if ((wParam & 0xFFF0) == SC_MINIMIZE && app_.config().settings().minimizeToTray) { HideToTray(); return 0; }
       break;
+    case WM_WINDOWPOSCHANGED: {
+      auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+      if (!(wp->flags & SWP_NOSIZE) || !(wp->flags & SWP_NOMOVE)) {
+        SaveWindowPosition();
+      }
+      break;
+    }
     case WM_CLOSE:
-      if (app_.config().settings().minimizeToTray && tray_.created()) HideToTray();
-      else app_.RequestQuit();
+      SaveWindowPosition();
+      if ((app_.config().settings().closeToTray || app_.config().settings().minimizeToTray) && tray_.created()) {
+        HideToTray();
+      } else {
+        app_.RequestQuit();
+      }
       return 0;
     case WM_QUERYENDSESSION:
       app_.chat().CancelCurrent(false);

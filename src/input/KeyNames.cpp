@@ -72,41 +72,51 @@ bool IsForbiddenHotkeyVk(uint32_t vk) {
 struct GamepadButtonEntry {
   uint32_t       mask;
   const wchar_t* storage;
-  const wchar_t* display;
+  const wchar_t* xbox;
+  const wchar_t* ps;
 };
 
 static const GamepadButtonEntry kGamepadButtons[] = {
-  {Pad::Touchpad,   L"TOUCHPAD",   L"Touchpad"},
-  {Pad::Guide,      L"GUIDE",      L"Guide / PS"},
-  {Pad::Back,       L"BACK",       L"Back / Share"},
-  {Pad::Start,      L"START",      L"Start / Options"},
-  {Pad::LB,         L"LB",         L"LB (L1)"},
-  {Pad::RB,         L"RB",         L"RB (R1)"},
-  {Pad::LT,         L"LT",         L"LT (L2)"},
-  {Pad::RT,         L"RT",         L"RT (R2)"},
-  {Pad::LeftThumb,  L"LS",         L"LS (L3)"},
-  {Pad::RightThumb, L"RS",         L"RS (R3)"},
-  {Pad::DPadUp,     L"DPAD_UP",    L"D-Pad Up"},
-  {Pad::DPadDown,   L"DPAD_DOWN",  L"D-Pad Down"},
-  {Pad::DPadLeft,   L"DPAD_LEFT",  L"D-Pad Left"},
-  {Pad::DPadRight,  L"DPAD_RIGHT", L"D-Pad Right"},
-  {Pad::Y,          L"Y",          L"Y / Triangle"},
-  {Pad::X,          L"X",          L"X / Square"},
-  {Pad::B,          L"B",          L"B / Circle"},
-  {Pad::A,          L"A",          L"A / Cross"},
-  {Pad::Misc1,      L"MISC1",      L"Mic / Mute"},
+  {Pad::LT,         L"LT",         L"LT",         L"L2"},
+  {Pad::RT,         L"RT",         L"RT",         L"R2"},
+  {Pad::LB,         L"LB",         L"LB",         L"L1"},
+  {Pad::RB,         L"RB",         L"RB",         L"R1"},
+  {Pad::Back,       L"BACK",       L"View",       L"Share"},
+  {Pad::Start,      L"START",      L"Menu",       L"Options"},
+  {Pad::LeftThumb,  L"LEFT_THUMB", L"LS",         L"L3"},
+  {Pad::RightThumb, L"RIGHT_THUMB",L"RS",         L"R3"},
+  {Pad::Guide,      L"GUIDE",      L"Xbox",       L"PS"},
+  {Pad::Touchpad,   L"TOUCHPAD",   L"Touchpad",   L"Touchpad"},
+  {Pad::DPadUp,     L"DPAD_UP",    L"D-Pad Up",   L"D-Pad Up"},
+  {Pad::DPadDown,   L"DPAD_DOWN",  L"D-Pad Down", L"D-Pad Down"},
+  {Pad::DPadLeft,   L"DPAD_LEFT",  L"D-Pad Left", L"D-Pad Left"},
+  {Pad::DPadRight,  L"DPAD_RIGHT", L"D-Pad Right",L"D-Pad Right"},
+  {Pad::Y,          L"Y",          L"Y",          L"Triangle"},
+  {Pad::X,          L"X",          L"X",          L"Square"},
+  {Pad::B,          L"B",          L"B",          L"Circle"},
+  {Pad::A,          L"A",          L"A",          L"Cross"},
+  {Pad::Misc1,      L"MISC1",      L"Paddle/Mic", L"Mute"},
 };
 
-std::wstring GamepadButtonDisplay(uint32_t mask) {
+std::wstring GamepadButtonDisplay(uint32_t mask, int namingStyle) {
   if (!mask) return L"";
   std::wstring res;
   for (const auto& e : kGamepadButtons) {
     if (mask & e.mask) {
       if (!res.empty()) res += L" + ";
-      res += e.display;
+      res += (namingStyle == 1 ? e.ps : e.xbox);
     }
   }
   return res;
+}
+
+std::wstring GamepadButtonSingleName(uint32_t singleBit, int namingStyle) {
+  for (const auto& e : kGamepadButtons) {
+    if (e.mask == singleBit) {
+      return namingStyle == 1 ? e.ps : e.xbox;
+    }
+  }
+  return L"";
 }
 
 std::wstring GamepadButtonStorage(uint32_t mask) {
@@ -156,10 +166,10 @@ std::wstring HotkeyStorage(const Hotkey& hk) {
   return result + key;
 }
 
-std::wstring HotkeyDisplay(const Hotkey& hk) {
+std::wstring HotkeyDisplay(const Hotkey& hk, int namingStyle) {
   if (!hk.valid()) return L"Unbound";
   if (hk.isGamepad()) {
-    return L"Pad: " + GamepadButtonDisplay(hk.gamepadButtons);
+    return L"Pad: " + GamepadButtonDisplay(hk.gamepadButtons, namingStyle);
   }
   std::wstring result;
   if (hk.mods & Mod::Ctrl) result += L"Ctrl + ";
@@ -193,8 +203,11 @@ Hotkey HotkeyFromStorage(std::wstring_view text) {
   if (parts.empty()) return {};
   for (size_t i = 0; i < parts.size(); ++i) {
     const auto part = ToUpper(Trim(parts[i]));
-    uint32_t modifier = part == L"CTRL" ? Mod::Ctrl : part == L"ALT" ? Mod::Alt :
-                        part == L"SHIFT" ? Mod::Shift : part == L"WIN" ? Mod::Win : 0;
+    uint32_t modifier = Mod::None;
+    if (part == L"CTRL") modifier = Mod::Ctrl;
+    else if (part == L"ALT") modifier = Mod::Alt;
+    else if (part == L"SHIFT") modifier = Mod::Shift;
+    else if (part == L"WIN") modifier = Mod::Win;
     if (modifier) {
       if (i + 1 == parts.size() || (result.mods & modifier)) return {};
       result.mods |= modifier;

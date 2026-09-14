@@ -13,7 +13,14 @@ int Remaining(uint64_t end) {
   uint64_t now = GetTickCount64();
   return end > now ? static_cast<int>(std::min<uint64_t>(end - now, 60000)) : 0;
 }
+std::wstring CurrentTimeStr() {
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t buf[32];
+  swprintf_s(buf, L"%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
+  return buf;
 }
+}  // namespace
 const wchar_t* BlockReasonText(BlockReason r) {
   switch (r) {
     case BlockReason::None: return L"Ready";
@@ -67,7 +74,33 @@ void QuickChatManager::Notify(ChatterEvent tag, uint32_t slot) {
 TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   auto block = [&](BlockReason reason, int ms = 0) {
     lastBlockText_ = BlockReasonText(reason);
-    LogInfo(L"chat", L"Slot %u: %ls", slotId, lastBlockText_.c_str());
+    static uint32_t lastBlockSlot = 0;
+    static BlockReason lastReason = BlockReason::None;
+    static uint64_t lastLogMs = 0;
+    uint64_t nowMs = GetTickCount64();
+    if (lastBlockSlot != slotId || lastReason != reason || nowMs - lastLogMs > 1500) {
+      LogInfo(L"chat", L"Slot %u: %ls", slotId, lastBlockText_.c_str());
+      lastBlockSlot = slotId;
+      lastReason = reason;
+      lastLogMs = nowMs;
+    }
+    {
+      std::lock_guard lock(mutex_);
+      SessionActivity act;
+      act.time = CurrentTimeStr();
+      const auto* s = profiles_.FindSlot(slotId);
+      act.slotName = s ? s->name : L"Slot " + std::to_wstring(slotId);
+      const auto* p = config_.activeProfile();
+      act.profileName = p ? p->name : L"";
+      act.channel = s ? ChannelShortName(s->channel) : L"";
+      act.status = BlockReasonText(reason);
+      act.source = (source == TriggerSource::Controller ? L"Controller" :
+                    source == TriggerSource::Radial ? L"Radial" :
+                    source == TriggerSource::Ui ? L"UI" : L"Hotkey");
+      act.kind = ActivityKind::Blocked;
+      activityHistory_.push_front(std::move(act));
+      if (activityHistory_.size() > 20) activityHistory_.pop_back();
+    }
     return TriggerResult{false, reason, ms};
   };
   const auto* slot = profiles_.FindSlot(slotId);
@@ -76,8 +109,9 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   if (!settings.quickChatEnabled || stopping_) return block(BlockReason::MasterDisabled);
   const bool test = testMode();
   // No production-send UI buttons or tray sends. Only a configured physical hotkey.
-  if (!test && source != TriggerSource::Hotkey) return block(BlockReason::GameNotForeground);
-  if (source == TriggerSource::Hotkey && !slot->bind.valid()) return block(BlockReason::NoBind);
+  if (!test && source != TriggerSource::Hotkey && source != TriggerSource::Controller && source != TriggerSource::Radial)
+    return block(BlockReason::GameNotForeground);
+  if ((source == TriggerSource::Hotkey || source == TriggerSource::Controller) && !slot->bind.valid()) return block(BlockReason::NoBind);
   if (profiles_.SlotHasConflict(slotId)) return block(BlockReason::BindConflict);
   if (slot->message.empty() || SanitizeMessage(slot->message) != slot->message ||
       CodePointCount(slot->message) > static_cast<size_t>(settings.maxMessageLength))
@@ -93,11 +127,13 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   std::wstring key = profile->id + L":" + std::to_wstring(slotId);
   std::unique_lock lock(mutex_);
   if (!worker_.joinable()) return block(BlockReason::MasterDisabled);
-  int global = Remaining(globalCooldownUntil_);
-  if (global) return block(BlockReason::GlobalCooldown, global);
-  auto found = slotCooldownUntil_.find(key);
-  if (found != slotCooldownUntil_.end() && Remaining(found->second))
-    return block(BlockReason::SlotCooldown, Remaining(found->second));
+  if (!test) {
+    int global = Remaining(globalCooldownUntil_);
+    if (global) return block(BlockReason::GlobalCooldown, global);
+    auto found = slotCooldownUntil_.find(key);
+    if (found != slotCooldownUntil_.end() && Remaining(found->second))
+      return block(BlockReason::SlotCooldown, Remaining(found->second));
+  }
   if (running_ || !queue_.empty()) {
     if (!settings.queueMessages || abort_) return block(BlockReason::Busy);
     if (queue_.size() >= static_cast<size_t>(settings.maxQueueLength)) return block(BlockReason::QueueFull);
@@ -217,16 +253,17 @@ void QuickChatManager::Execute(const Job& job) {
   }
   if (!WaitOrAbort(wait, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
   if (!job.test) {
-    // Wait rather than releasing physical modifiers. Never fight the user's keyboard.
     uint64_t until = GetTickCount64() + 1500;
     while (InputSender::PhysicalModifiersDown() ||
-           (job.source == TriggerSource::Hotkey && (GetAsyncKeyState(job.triggerKey.vk) & 0x8000))) {
+           (!job.triggerKey.isGamepad() && job.source == TriggerSource::Hotkey &&
+            (GetAsyncKeyState(job.triggerKey.vk) & 0x8000))) {
       if (!WaitOrAbort(8, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
       if (GetTickCount64() >= until) { Finish(job, false, L"Release the activation key and modifiers"); return; }
     }
     sender_.ClearError(); sender_.SetTarget(job.target, &abort_);
     sender_.SetTypingMode(job.settings.typingMode);
   }
+  SetPhase(ExecPhase::OpeningChat);
   LogInfo(L"chat", L"Message started: slot %u, channel %ls, %ls", job.slotId,
           ChannelDisplayName(job.channel), job.test ? L"internal test" : L"foreground verified");
   if (job.test) {
@@ -236,7 +273,7 @@ void QuickChatManager::Execute(const Job& job) {
   } else if (!sender_.TapKey(job.chatKey.vk, job.chatKey.mods)) {
     Finish(job, false, sender_.lastError().c_str()); return;
   }
-  if (!WaitOrAbort(job.settings.chatOpenDelayMs, job)) {
+  if (job.settings.chatOpenDelayMs > 0 && !WaitOrAbort(job.settings.chatOpenDelayMs, job)) {
     StillSafe(job, &reason); Finish(job, false, reason); return;
   }
   SetPhase(ExecPhase::Typing);
@@ -251,18 +288,20 @@ void QuickChatManager::Execute(const Job& job) {
     { std::lock_guard lock(mutex_); ++typed_; }
     Notify(job.test ? ChatterEvent::TestOutput : ChatterEvent::StateChanged, job.slotId);
     int delay = job.settings.charDelayMs;
-    if (job.settings.randomizeTyping) {
+    if (job.settings.randomizeTyping && delay > 0) {
       int jitter = delay * job.settings.charJitterPercent / 100;
       delay += RandomInt(-jitter, jitter);
     }
-    if (!WaitOrAbort(std::max(5, delay), job)) {
+    delay = std::max(0, delay);
+    if (delay > 0 && !WaitOrAbort(delay, job)) {
       StillSafe(job, &reason); Finish(job, false, reason); return;
     }
   }
-  SetPhase(ExecPhase::Sending);
-  if (!WaitOrAbort(job.settings.sendDelayMs, job)) {
+  SetPhase(ExecPhase::WaitingBeforeSend);
+  if (job.settings.sendDelayMs > 0 && !WaitOrAbort(job.settings.sendDelayMs, job)) {
     StillSafe(job, &reason); Finish(job, false, reason); return;
   }
+  SetPhase(ExecPhase::Sending);
   if (!job.test && !sender_.TapKey(VK_RETURN)) {
     Finish(job, false, sender_.lastError().c_str()); return;
   }
@@ -272,25 +311,49 @@ void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reaso
   // Copy before cleanup, which can replace the sender's error string.
   std::wstring description = reason;
   sender_.ReleaseHeldModifiers();
-  if (success) ++sentCount_; else ++abortedCount_;
+  if (job.test) {
+    if (success) ++testSentCount_; else ++testAbortedCount_;
+  } else {
+    if (success) ++sentCount_; else ++abortedCount_;
+  }
   {
     std::lock_guard lock(mutex_);
-    uint64_t now = GetTickCount64();
-    globalCooldownTotal_ = job.settings.globalCooldownMs;
-    globalCooldownUntil_ = now + job.settings.globalCooldownMs;
-    for (auto it = slotCooldownUntil_.begin(); it != slotCooldownUntil_.end();) {
-      if (it->second <= now) it = slotCooldownUntil_.erase(it); else ++it;
+    if (!job.test) {
+      uint64_t now = GetTickCount64();
+      globalCooldownTotal_ = job.settings.globalCooldownMs;
+      globalCooldownUntil_ = now + job.settings.globalCooldownMs;
+      for (auto it = slotCooldownUntil_.begin(); it != slotCooldownUntil_.end();) {
+        if (it->second <= now) it = slotCooldownUntil_.erase(it); else ++it;
+      }
+      slotCooldownUntil_[job.cooldownKey] = now + job.settings.perMessageCooldownMs;
     }
-    slotCooldownUntil_[job.cooldownKey] = now + job.settings.perMessageCooldownMs;
     if (!success) { abort_ = true; queue_.clear(); }
     if (job.test) {
       test_.active = false; test_.aborted = !success;
       test_.notes.push_back(description);
       if (test_.notes.size() > 12) test_.notes.erase(test_.notes.begin());
     }
+    SessionActivity act;
+    act.time = CurrentTimeStr();
+    act.slotName = job.slotName;
+    const auto* prof = config_.activeProfile();
+    act.profileName = prof ? prof->name : L"";
+    act.channel = ChannelShortName(job.channel);
+    act.status = success ? (job.test ? L"Simulated" : L"Sent") : (job.test ? L"Test Aborted" : L"Cancelled");
+    act.source = (job.test ? L"Test" :
+                  job.triggerKey.isGamepad() ? L"Controller" :
+                  job.source == TriggerSource::Radial ? L"Radial" :
+                  job.source == TriggerSource::Ui ? L"UI" : L"Hotkey");
+    act.kind = success ? (job.test ? ActivityKind::Simulated : ActivityKind::Sent) : (job.test ? ActivityKind::Aborted : ActivityKind::Cancelled);
+    activityHistory_.push_front(std::move(act));
+    if (activityHistory_.size() > 20) activityHistory_.pop_back();
   }
-  LogInfo(L"chat", L"Slot %u: %ls", job.slotId, description.c_str());
   Notify(success ? (job.test ? ChatterEvent::TestOutput : ChatterEvent::MessageSent)
                  : ChatterEvent::MessageAborted, job.slotId);
 }
+
+std::vector<SessionActivity> QuickChatManager::GetActivityHistory() const {
+  std::lock_guard lock(mutex_);
+  return std::vector<SessionActivity>(activityHistory_.begin(), activityHistory_.end());
 }
+}  // namespace chatter

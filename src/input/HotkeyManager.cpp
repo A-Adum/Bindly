@@ -30,9 +30,7 @@ bool HotkeyManager::Initialize(HINSTANCE inst, TriggerFn callback) {
                            HWND_MESSAGE, nullptr, inst, this);
   if (!window_) return false;
   instance = this;
-  gamepad_.Initialize([this](bool isCancel, uint64_t token) {
-    if (onTrigger_) onTrigger_(isCancel ? HotkeyKind::Cancel : HotkeyKind::QuickChat, token);
-  });
+  gamepad_.Initialize(window_);
   return true;
 }
 void HotkeyManager::Shutdown() {
@@ -70,7 +68,7 @@ void HotkeyManager::ApplyBindings() {
     if (req.key.isGamepad()) {
       if (s.error.empty()) {
         s.registered = true;
-        gpBinds.push_back({req.key.gamepadButtons, req.token, req.kind == HotkeyKind::Cancel});
+        gpBinds.push_back({req.key.gamepadButtons, req.token, req.kind});
       }
       status_.push_back(std::move(s));
       registeredIds_.push_back(0);
@@ -123,12 +121,7 @@ void HotkeyManager::BeginCapture(CaptureFn fn) {
   captureKeyHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, CaptureKeyboardThunk, instance_, 0);
   captureMouseHook_ = SetWindowsHookExW(WH_MOUSE_LL, MouseHookThunk, instance_, 0);
   if (!captureKeyHook_ || !captureMouseHook_) { FinishCapture(false, {}); return; }
-  gamepad_.BeginCapture([this](bool ok, Hotkey key) {
-    if (ok && key.valid()) {
-      capturedKey_ = key;
-      PostMessageW(window_, kCaptureDone, 1, 0);
-    }
-  });
+  gamepad_.BeginCapture();
   SetTimer(window_, kCaptureTimer, kCaptureTimeoutMs, nullptr);
 }
 void HotkeyManager::CancelCapture() { if (capturing_) FinishCapture(false, {}); }
@@ -219,6 +212,25 @@ LRESULT HotkeyManager::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_HOTKEY) { OnHotkey(static_cast<int>(wp)); return 0; }
   if (msg == WM_TIMER && wp == kCaptureTimer) { CancelCapture(); return 0; }
   if (msg == kCaptureDone) { FinishCapture(wp != 0 && capturedKey_.valid(), capturedKey_); return 0; }
+  if (msg == WM_CHATTER_GAMEPAD_TRIGGER) {
+    if (!capturing_ && onTrigger_) {
+      auto kind = static_cast<HotkeyKind>(wp);
+      uint64_t token = static_cast<uint64_t>(lp);
+      onTrigger_(kind, token);
+    }
+    return 0;
+  }
+  if (msg == WM_CHATTER_GAMEPAD_CAPTURE) {
+    bool ok = (wp != 0);
+    uint32_t chord = static_cast<uint32_t>(lp);
+    Hotkey key;
+    if (ok && chord != 0) {
+      key.device = InputDevice::Gamepad;
+      key.gamepadButtons = chord;
+    }
+    FinishCapture(ok && key.valid(), key);
+    return 0;
+  }
   if (msg == kMouseTrigger) {
     if (!capturing_ && lp == nextId_ && wp < status_.size()) {
       auto s = status_[wp]; if (s.registered && onTrigger_) onTrigger_(s.kind, s.token);

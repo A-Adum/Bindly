@@ -52,6 +52,11 @@ class MainWindow : public IAppHost {
   void   ConfigChanged(bool rebindHotkeys) override;
   void   BeginBindCapture(std::function<void(bool, Hotkey)> done) override;
   bool   capturingBind() const override { return capturing_; }
+  void   BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial = {}) override;
+  bool   controllerEditorOpen() const override { return controllerEditorOpen_; }
+  void   ShowOnboarding() override;
+  void   CopyToClipboard(const std::wstring& text) override;
+  void   PreviewRadialMenu() override;
   bool   PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
                   std::wstring* out) override;
   void   ApplyStartWithWindows(bool enabled) override;
@@ -69,6 +74,9 @@ class MainWindow : public IAppHost {
   void DrawSidebar(Context& ui, const Rect& r);
   void DrawStatusStrip(Context& ui, const Rect& r);
   void DrawToast(Context& ui, const Rect& body);
+  void DrawControllerEditorModal(Context& ui, const Rect& bounds);
+  void DrawOnboardingModal(Context& ui, const Rect& bounds);
+  void SaveWindowPosition();
   void UpdateTimers();
   void ShowTrayMenu();
   void ApplyDarkFrame();
@@ -104,6 +112,12 @@ class MainWindow : public IAppHost {
   bool         trackingMouse_ = false;
   bool         statusTimerOn_ = false;
   bool         modalDialog_ = false;
+  bool         controllerEditorOpen_ = false;
+  std::function<void(bool, Hotkey)> controllerEditorDone_;
+  uint32_t     controllerEditorChord_ = 0;
+  int          controllerEditorStyle_ = 0;
+  bool         onboardingOpen_ = false;
+  int          onboardingStep_ = 0;
   bool         paintedTestMode_ = false;
   bool         painting_ = false;
   UINT         taskbarCreatedMessage_ = 0;

@@ -9,63 +9,72 @@
 #pragma once
 
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
-#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "app/Messages.h"
 #include "config/Model.h"
 
 namespace chatter {
 
+struct GamepadStickState {
+  float    rightX = 0.0f; // -1.0 to 1.0
+  float    rightY = 0.0f; // -1.0 to 1.0
+  float    leftX = 0.0f;
+  float    leftY = 0.0f;
+  uint32_t buttons = 0;
+  bool     active = false;
+};
+
 struct GamepadBind {
   uint32_t   buttons = 0;  // Pad::* bitmask
-  uint64_t   token = 0;    // slot id or cancel
-  bool       isCancel = false;
+  uint64_t   token = 0;    // slot id or 0
+  HotkeyKind kind = HotkeyKind::QuickChat;
 };
 
 class GamepadManager {
  public:
-  using TriggerFn = std::function<void(bool isCancel, uint64_t token)>;
-  using CaptureFn = std::function<void(bool captured, Hotkey key)>;
-
   GamepadManager();
   ~GamepadManager();
 
-  bool Initialize(TriggerFn onTrigger);
+  bool Initialize(HWND targetWindow);
   void Shutdown();
 
   void SetBindings(std::vector<GamepadBind> binds);
   void ClearBindings();
 
   // Capture mode for "Set Bind" dialog
-  void BeginCapture(CaptureFn onCapture);
+  void BeginCapture();
   void CancelCapture();
-  bool capturing() const { return capturing_; }
+  bool capturing() const { return capturing_.load(std::memory_order_relaxed); }
 
-  int          ConnectedCount() const;
-  std::wstring FirstControllerName() const;
-  bool         IsAvailable() const { return initialized_; }
+  int               ConnectedCount() const;
+  std::wstring      FirstControllerName() const;
+  bool              IsAvailable() const { return initialized_; }
+  GamepadStickState GetStickState() const;
+  uint32_t          GetCurrentButtons() const;
 
  private:
   void PollingThread();
   uint32_t ReadController(void* controllerPtr);
 
-  TriggerFn onTrigger_;
-  CaptureFn onCapture_;
-
+  HWND                       targetWindow_ = nullptr;
   mutable std::mutex         mutex_;
   std::vector<GamepadBind>   binds_;
   std::thread                thread_;
   std::atomic<bool>          running_{false};
   std::atomic<bool>          capturing_{false};
   std::atomic<int>           connectedCount_{0};
+  std::atomic<uint32_t>      currentButtons_{0};
+  GamepadStickState          stickState_{};
   std::wstring               controllerName_;
   bool                       initialized_ = false;
 
-  // Capture state
+  // Capture state (accessed on polling thread during capture)
   uint32_t captureHeld_ = 0;
   uint32_t capturePeak_ = 0;
   uint64_t captureStartMs_ = 0;

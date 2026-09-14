@@ -30,7 +30,6 @@ void BoundText(std::wstring& text, size_t length) {
     text.resize(end);
   }
 }
-uint64_t BindId(const Hotkey& key) { return (static_cast<uint64_t>(key.mods) << 32) | key.vk; }
 }
 Value ToJson(const Hotkey& hk) { return Value(HotkeyStorage(hk)); }
 Value ToJson(const QuickChatSlot& slot) {
@@ -57,6 +56,16 @@ Value ToJson(const Settings& settings) {
   auto v = Value::Object();
   v.set(L"allChatKey", ToJson(s.allChatKey)); v.set(L"teamChatKey", ToJson(s.teamChatKey));
   v.set(L"partyChatKey", ToJson(s.partyChatKey)); v.set(L"cancelHotkey", ToJson(s.cancelHotkey));
+  v.set(L"nextProfileHotkey", ToJson(s.nextProfileHotkey));
+  v.set(L"prevProfileHotkey", ToJson(s.prevProfileHotkey));
+  v.set(L"radialHotkey", ToJson(s.radialHotkey));
+  v.set(L"enableRadialMenu", Value(s.enableRadialMenu));
+  v.set(L"radialDeadzone", Value(s.radialDeadzone));
+  v.set(L"radialScalePercent", Value(s.radialScalePercent));
+  v.set(L"radialPositionMode", Value(s.radialPositionMode));
+  v.set(L"radialOffsetX", Value(s.radialOffsetX));
+  v.set(L"radialOffsetY", Value(s.radialOffsetY));
+  v.set(L"timingPreset", Value(static_cast<int>(s.timingPreset)));
   v.set(L"charDelayMs", Value(s.charDelayMs)); v.set(L"charJitterPercent", Value(s.charJitterPercent));
   v.set(L"randomizeTyping", Value(s.randomizeTyping)); v.set(L"chatOpenDelayMs", Value(s.chatOpenDelayMs));
   v.set(L"sendDelayMs", Value(s.sendDelayMs)); v.set(L"globalCooldownMs", Value(s.globalCooldownMs));
@@ -68,6 +77,14 @@ Value ToJson(const Settings& settings) {
   v.set(L"typingMode", Value(static_cast<int>(s.typingMode))); v.set(L"processName", Value(L"RocketLeague.exe"));
   v.set(L"detectIntervalMs", Value(s.detectIntervalMs)); v.set(L"logToFile", Value(s.logToFile));
   v.set(L"logLevel", Value(s.logLevel));
+  v.set(L"closeToTray", Value(s.closeToTray));
+  v.set(L"controllerNamingStyle", Value(s.controllerNamingStyle));
+  v.set(L"appTheme", Value(static_cast<int>(s.appTheme)));
+  v.set(L"windowX", Value(s.windowX)); v.set(L"windowY", Value(s.windowY));
+  v.set(L"windowWidth", Value(s.windowWidth)); v.set(L"windowHeight", Value(s.windowHeight));
+  v.set(L"windowMaximized", Value(s.windowMaximized));
+  v.set(L"firstRun", Value(s.firstRun));
+  v.set(L"autoCheckUpdates", Value(s.autoCheckUpdates));
   return v;
 }
 Value ToJson(const Config& config) {
@@ -114,7 +131,19 @@ bool FromJson(const Value& v, Profile& out) {
 void FromJson(const Value& v, Settings& out) {
   if (v.isObject()) {
     Read(v,L"allChatKey",out.allChatKey); Read(v,L"teamChatKey",out.teamChatKey); Read(v,L"partyChatKey",out.partyChatKey);
-    Read(v,L"cancelHotkey",out.cancelHotkey); Read(v,L"charDelayMs",out.charDelayMs);
+    Read(v,L"cancelHotkey",out.cancelHotkey);
+    Read(v,L"nextProfileHotkey",out.nextProfileHotkey);
+    Read(v,L"prevProfileHotkey",out.prevProfileHotkey);
+    Read(v,L"radialHotkey",out.radialHotkey);
+    Read(v,L"enableRadialMenu",out.enableRadialMenu);
+    Read(v,L"radialDeadzone",out.radialDeadzone);
+    Read(v,L"radialScalePercent",out.radialScalePercent);
+    Read(v,L"radialPositionMode",out.radialPositionMode);
+    Read(v,L"radialOffsetX",out.radialOffsetX);
+    Read(v,L"radialOffsetY",out.radialOffsetY);
+    int preset = static_cast<int>(out.timingPreset); Read(v,L"timingPreset",preset);
+    out.timingPreset = (preset >= 0 && preset <= 3) ? static_cast<TimingPreset>(preset) : TimingPreset::Balanced;
+    Read(v,L"charDelayMs",out.charDelayMs);
     Read(v,L"charJitterPercent",out.charJitterPercent); Read(v,L"randomizeTyping",out.randomizeTyping);
     Read(v,L"chatOpenDelayMs",out.chatOpenDelayMs); Read(v,L"sendDelayMs",out.sendDelayMs);
     Read(v,L"globalCooldownMs",out.globalCooldownMs); Read(v,L"perMessageCooldownMs",out.perMessageCooldownMs);
@@ -123,16 +152,23 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"startWithWindows",out.startWithWindows); Read(v,L"startMinimized",out.startMinimized);
     Read(v,L"minimizeToTray",out.minimizeToTray); Read(v,L"notifyOnSend",out.notifyOnSend);
     Read(v,L"detectIntervalMs",out.detectIntervalMs); Read(v,L"logToFile",out.logToFile); Read(v,L"logLevel",out.logLevel);
+    Read(v,L"closeToTray",out.closeToTray); Read(v,L"controllerNamingStyle",out.controllerNamingStyle);
+    int themeVal = static_cast<int>(out.appTheme); Read(v,L"appTheme",themeVal);
+    out.appTheme = (themeVal >= 0 && themeVal <= 4) ? static_cast<AppTheme>(themeVal) : AppTheme::ElectricBlue;
+    Read(v,L"windowX",out.windowX); Read(v,L"windowY",out.windowY);
+    Read(v,L"windowWidth",out.windowWidth); Read(v,L"windowHeight",out.windowHeight);
+    Read(v,L"windowMaximized",out.windowMaximized);
+    Read(v,L"firstRun",out.firstRun); Read(v,L"autoCheckUpdates",out.autoCheckUpdates);
     int mode = static_cast<int>(out.typingMode); Read(v,L"typingMode",mode); out.typingMode = static_cast<TypingMode>(mode);
   }
   ClampSettings(out);
 }
 bool FromJson(const Value& v, Config& out) {
   if (!v.isObject() || (v.has(L"kind") && v[L"kind"].asString() != L"chatter.config") ||
-      (v.has(L"version") && (!v[L"version"].isNumber() || v[L"version"].asDouble() != 1)) ||
+      (v.has(L"version") && (!v[L"version"].isNumber() || (v[L"version"].asDouble() != 1 && v[L"version"].asDouble() != 2))) ||
       (v.has(L"settings") && !v[L"settings"].isObject()) || (v.has(L"profiles") && !v[L"profiles"].isArray())) return false;
   Config parsed = out;
-  parsed.version = 1;
+  parsed.version = 2;
   FromJson(v[L"settings"],parsed.settings);
   Read(v,L"activeProfileId",parsed.activeProfileId);
   if (v.has(L"profiles")) {
@@ -163,14 +199,24 @@ bool FromJson(const Value& v, Config& out) {
 void ClampSettings(Settings& s) {
   s.charDelayMs = std::clamp(s.charDelayMs, 0, 1000);
   s.charJitterPercent = std::clamp(s.charJitterPercent, 0, 100);
-  s.chatOpenDelayMs = std::clamp(s.chatOpenDelayMs, 20, 5000);
-  s.sendDelayMs = std::clamp(s.sendDelayMs, 20, 5000);
+  s.chatOpenDelayMs = std::clamp(s.chatOpenDelayMs, 0, 5000);
+  s.sendDelayMs = std::clamp(s.sendDelayMs, 0, 5000);
   s.globalCooldownMs = std::clamp(s.globalCooldownMs, 250, 60000);
   s.perMessageCooldownMs = std::clamp(s.perMessageCooldownMs, 500, 300000);
   s.maxQueueLength = std::clamp(s.maxQueueLength, 1, 20);
   s.maxMessageLength = std::clamp(s.maxMessageLength, 1, 500);
   s.detectIntervalMs = std::clamp(s.detectIntervalMs, 100, 10000);
+  s.radialDeadzone = std::clamp(s.radialDeadzone, 1000, 30000);
+  s.radialScalePercent = std::clamp(s.radialScalePercent, 60, 200);
+  s.radialPositionMode = std::clamp(s.radialPositionMode, 0, 5);
+  s.radialOffsetX = std::clamp(s.radialOffsetX, -2000, 2000);
+  s.radialOffsetY = std::clamp(s.radialOffsetY, -2000, 2000);
+  s.windowWidth = std::clamp(s.windowWidth, 800, 4000);
+  s.windowHeight = std::clamp(s.windowHeight, 600, 3000);
+  s.controllerNamingStyle = std::clamp(s.controllerNamingStyle, 0, 1);
+  if (static_cast<int>(s.appTheme) < 0 || static_cast<int>(s.appTheme) > 4) s.appTheme = AppTheme::ElectricBlue;
   s.logLevel = std::clamp(s.logLevel, 0, 4);
+  if (static_cast<int>(s.timingPreset) < 0 || static_cast<int>(s.timingPreset) > 3) s.timingPreset = TimingPreset::Balanced;
   if (s.typingMode != TypingMode::Auto && s.typingMode != TypingMode::Unicode) s.typingMode = TypingMode::Auto;
   s.requireForeground = true;
   s.processName = L"RocketLeague.exe";
@@ -178,8 +224,10 @@ void ClampSettings(Settings& s) {
   auto repair = [](Hotkey& key, const Hotkey& fallback, bool keyboardOnly) {
     if (!key.valid() || !ValidateHotkey(key).empty() || (keyboardOnly && IsMouseVk(key.vk))) key = fallback;
   };
-  repair(s.allChatKey, defaults.allChatKey, true); repair(s.teamChatKey, defaults.teamChatKey, true);
   repair(s.partyChatKey, defaults.partyChatKey, true); repair(s.cancelHotkey, defaults.cancelHotkey, false);
+  repair(s.nextProfileHotkey, defaults.nextProfileHotkey, false);
+  repair(s.prevProfileHotkey, defaults.prevProfileHotkey, false);
+  repair(s.radialHotkey, defaults.radialHotkey, false);
 }
 void SanitizeProfile(Profile& p) {
   p.name = Trim(SanitizeMessage(p.name));
@@ -187,7 +235,7 @@ void SanitizeProfile(Profile& p) {
   if (p.name.empty()) p.name = L"Profile";
   p.id = Trim(SanitizeMessage(p.id)); BoundText(p.id,128);
   std::unordered_set<uint32_t> reserved, seen;
-  std::unordered_set<uint64_t> bindings;
+  std::unordered_set<BindingKey> bindings;
   uint32_t highest = 0;
   for (const auto& slot : p.slots) if (slot.id) { reserved.insert(slot.id); highest = std::max(highest,slot.id); }
   uint32_t next = p.nextSlotId ? p.nextSlotId : 1;
@@ -208,7 +256,7 @@ void SanitizeProfile(Profile& p) {
     if (slot.name.empty()) slot.name = L"Message " + std::to_wstring(slot.id);
     slot.message = SanitizeMessage(slot.message); BoundText(slot.message,500);
     if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
-    if (!ValidateHotkey(slot.bind).empty() || (slot.bind.valid() && !bindings.insert(BindId(slot.bind)).second)) slot.bind = {};
+    if (!ValidateHotkey(slot.bind).empty() || (slot.bind.valid() && !bindings.insert(slot.bind.bindingKey()).second)) slot.bind = {};
   }
   p.nextSlotId = unused();
 }

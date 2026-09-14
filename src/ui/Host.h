@@ -11,6 +11,7 @@
 #include "chat/QuickChatManager.h"
 #include "game/RocketLeagueWindow.h"
 #include "input/HotkeyManager.h"
+#include "net/UpdateChecker.h"
 
 namespace chatter::ui {
 
@@ -38,7 +39,11 @@ class IAppHost {
   // with captured=false when the user cancelled or the capture timed out.
   virtual void BeginBindCapture(std::function<void(bool captured, Hotkey key)> done) = 0;
   virtual bool capturingBind() const = 0;
-
+  virtual void BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial = {}) = 0;
+  virtual bool controllerEditorOpen() const = 0;
+  virtual void ShowOnboarding() = 0;
+  virtual void CopyToClipboard(const std::wstring& text) = 0;
+  virtual void PreviewRadialMenu() = 0;
   // Common file dialog. Returns false when the user cancelled.
   virtual bool PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
                         std::wstring* out) = 0;
@@ -54,6 +59,7 @@ struct PageContext {
   HotkeyManager&      hotkeys;
   RocketLeagueWindow& game;
   IAppHost&           host;
+  net::UpdateChecker& updates;
 };
 
 }  // namespace chatter::ui

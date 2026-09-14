@@ -25,7 +25,6 @@
 #include "input/GamepadManager.h"
 namespace chatter {
 
-enum class HotkeyKind { QuickChat, Cancel };
 
 struct HotkeyRequest {
   HotkeyKind kind = HotkeyKind::QuickChat;
@@ -62,6 +61,8 @@ class HotkeyManager {
   int                              ConnectedGamepadCount() const { return gamepad_.ConnectedCount(); }
   std::wstring                     ConnectedGamepadName() const { return gamepad_.FirstControllerName(); }
   bool                             IsGamepadAvailable() const { return gamepad_.IsAvailable(); }
+  GamepadStickState                GamepadStick() const { return gamepad_.GetStickState(); }
+  uint32_t                         GamepadButtons() const { return gamepad_.GetCurrentButtons(); }
   // Bind capture. While capturing, all registered hotkeys are suspended so the user can
   // assign a key that is already bound.
   void BeginCapture(CaptureFn callback);

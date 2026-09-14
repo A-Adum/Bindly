@@ -40,7 +40,9 @@ class ProfileManager {
   bool           RemoveSlot(uint32_t slotId);
   bool           MoveSlot(uint32_t slotId, int delta);
   void           ResetSlot(uint32_t slotId);
-
+  uint32_t       DuplicateSlot(uint32_t slotId);
+  bool           CopySlotToProfile(uint32_t slotId, const std::wstring& targetProfileId);
+  bool           MoveSlotToProfile(uint32_t slotId, const std::wstring& targetProfileId);
   // --- validation ---
   // All bound slots count, including disabled slots. These queries never log.
   std::vector<BindConflict> Conflicts() const;

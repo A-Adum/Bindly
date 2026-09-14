@@ -20,7 +20,7 @@ bool Renderer::Initialize(HWND hwnd) {
   hwnd_ = hwnd;
   using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
   static auto pGetDpiForWindow = reinterpret_cast<GetDpiForWindowFn>(
-      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+      reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
   dpi_ = static_cast<float>(pGetDpiForWindow ? pGetDpiForWindow(hwnd) : 96);
   if (dpi_ <= 0) dpi_ = 96;
   RECT client{};

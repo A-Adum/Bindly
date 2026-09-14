@@ -31,6 +31,7 @@ class QuickChatsPage {
   uint32_t     confirmDelete_ = 0;
   std::wstring filter_;
   std::wstring editingProfile_;
+  int          targetMoveProfile_ = 0;
 };
 
 class ProfilesPage {
@@ -52,6 +53,7 @@ class SettingsPage {
 
  private:
   bool confirmReset_ = false;
+  bool showAdvancedTiming_ = false;
 };
 
 class TestPage {

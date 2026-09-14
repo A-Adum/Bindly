@@ -31,10 +31,21 @@
 
 namespace chatter {
 
-enum class TriggerSource { Hotkey, Ui, Tray };
+enum class TriggerSource { Hotkey, Controller, Radial, Ui, Tray };
 
-enum class ExecPhase { Idle, OpeningChat, Typing, Sending, Cooldown };
+enum class ExecPhase { Idle, OpeningChat, Typing, WaitingBeforeSend, Sending, Complete, Cancelled, Cooldown };
 
+enum class ActivityKind { Sent, Cancelled, Blocked, Aborted, Simulated };
+
+struct SessionActivity {
+  std::wstring time;        // "14:23:05"
+  std::wstring slotName;    // "Nice shot!"
+  std::wstring profileName; // "Ranked"
+  std::wstring channel;     // "Team"
+  std::wstring status;      // "Sent" / "Cancelled" / "Blocked" / "Aborted"
+  std::wstring source;      // "Hotkey" / "Controller" / "Radial" / "Test"
+  ActivityKind kind = ActivityKind::Sent;
+};
 // Why an activation did not produce a message. Surfaced in the UI and the log.
 enum class BlockReason {
   None,
@@ -108,6 +119,9 @@ class QuickChatManager {
 
   uint64_t sentCount() const { return sentCount_.load(std::memory_order_relaxed); }
   uint64_t abortedCount() const { return abortedCount_.load(std::memory_order_relaxed); }
+  uint64_t testSentCount() const { return testSentCount_.load(std::memory_order_relaxed); }
+  uint64_t testAbortedCount() const { return testAbortedCount_.load(std::memory_order_relaxed); }
+  std::vector<SessionActivity> GetActivityHistory() const;
   const std::wstring& lastBlockText() const { return lastBlockText_; }
 
  private:
@@ -162,9 +176,11 @@ class QuickChatManager {
   std::unordered_map<std::wstring, uint64_t> slotCooldownUntil_;
   TestSnapshot test_;
   std::wstring lastBlockText_;
-
   std::atomic<uint64_t> sentCount_{0};
   std::atomic<uint64_t> abortedCount_{0};
+  std::atomic<uint64_t> testSentCount_{0};
+  std::atomic<uint64_t> testAbortedCount_{0};
+  std::deque<SessionActivity> activityHistory_;
   HWINEVENTHOOK foregroundHook_ = nullptr;
   std::atomic<HWND> target_{nullptr};
   std::atomic<bool> focusLost_{false};

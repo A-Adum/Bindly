@@ -5,6 +5,7 @@
 #include <exception>
 #include "config/Serialize.h"
 #include "core/PathUtil.h"
+#include "core/StringUtil.h"
 #include "core/Json.h"
 
 namespace chatter {
@@ -115,5 +116,82 @@ ConfigManager::ExecSnapshot ConfigManager::Snapshot() const {
   ExecSnapshot result{config_.settings};
   ClampSettings(result.settings);
   return result;
+}
+
+bool ConfigManager::ExportFullBackup(const std::wstring& targetPath, std::wstring* error) {
+  try {
+    ClampSettings(config_.settings);
+    json::Value root = json::Value::Object();
+    root.set(L"kind", json::Value(L"chatter.full_backup"));
+    root.set(L"version", json::Value(2));
+    root.set(L"appVersion", json::Value(L"1.1.0"));
+    SYSTEMTIME st{};
+    GetSystemTime(&st);
+    wchar_t ts[64];
+    swprintf_s(ts, L"%04u-%02u-%02uT%02u:%02u:%02uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    root.set(L"exportedAt", json::Value(ts));
+    root.set(L"config", ToJson(config_));
+    const auto text = json::serialize(root);
+    return WriteTextFile(targetPath, text, error);
+  } catch (const std::exception& e) {
+    if (error) *error = L"Export serialization failed: " + Utf8ToWide(e.what());
+    return false;
+  }
+}
+
+bool ConfigManager::ImportFullBackup(const std::wstring& sourcePath, std::wstring* error) {
+  try {
+    std::string bytes;
+    if (!ReadTextFile(sourcePath, bytes)) {
+      if (error) *error = L"Unable to read file: " + sourcePath;
+      return false;
+    }
+    std::wstring parseErr;
+    auto root = json::parse(bytes, &parseErr);
+    if (!parseErr.empty() || !root.isObject()) {
+      if (error) *error = L"Invalid JSON: " + (parseErr.empty() ? L"Expected a JSON object." : parseErr);
+      return false;
+    }
+
+    json::Value configValue;
+    if (root.has(L"kind") && root[L"kind"].asString() == L"chatter.full_backup") {
+      if (!root.has(L"config") || !root[L"config"].isObject()) {
+        if (error) *error = L"Invalid backup file: missing 'config' object.";
+        return false;
+      }
+      configValue = root[L"config"];
+    } else if (root.has(L"kind") && root[L"kind"].asString() == L"chatter.config") {
+      configValue = root;
+    } else {
+      if (error) *error = L"Unsupported file format. Expected a Chatter full backup or configuration file.";
+      return false;
+    }
+
+    Config imported;
+    if (!FromJson(configValue, imported)) {
+      if (error) *error = L"Configuration validation failed. Profiles or settings contain invalid data.";
+      return false;
+    }
+
+    SaveNow();
+    const auto path = ConfigPath();
+    SYSTEMTIME now{};
+    GetSystemTime(&now);
+    wchar_t timestamp[64]{};
+    swprintf_s(timestamp, L"%04u%02u%02u-%02u%02u%02u", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    std::wstring preImportBackup = path + L".pre-import-" + timestamp + L".bak";
+    std::string currentBytes;
+    if (ReadTextFile(path, currentBytes)) {
+      WriteTextFile(preImportBackup, currentBytes, nullptr);
+    }
+
+    config_ = std::move(imported);
+    MarkDirty();
+    SaveNow();
+    return true;
+  } catch (const std::exception& e) {
+    if (error) *error = L"Import failed: " + Utf8ToWide(e.what());
+    return false;
+  }
 }
 }  // namespace chatter

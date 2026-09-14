@@ -10,12 +10,9 @@
 #include "core/PathUtil.h"
 #include "input/KeyNames.h"
 #include "ui/MainWindow.h"
-
+#include "ui/RadialWindow.h"
 namespace chatter {
 namespace {
-uint64_t BindKey(const Hotkey& key) {
-  return (static_cast<uint64_t>(key.mods) << 32) | key.vk;
-}
 bool StartupRequested(const std::wstring& commandLine) {
   int count = 0;
   const std::wstring full = L"Chatter.exe " + commandLine;
@@ -34,12 +31,13 @@ App::App() = default;
 App::~App() {
   hotkeys_.Shutdown();
   chat_.Stop();
+  if (radialWindow_) radialWindow_->Destroy();
   if (window_) window_->Destroy();
   if (singleInstanceMutex_) CloseHandle(singleInstanceMutex_);
 }
 
 ui::PageContext App::pageContext() {
-  return {config_, profiles_, chat_, hotkeys_, game_, *window_};
+  return {config_, profiles_, chat_, hotkeys_, game_, *window_, updateChecker_};
 }
 
 int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
@@ -76,6 +74,8 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
     Logger::Get().Shutdown();
     return 1;
   }
+  radialWindow_ = std::make_unique<ui::RadialWindow>(*this);
+  radialWindow_->Create(instance);
   chat_.Start(window_->hwnd());
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind, uint64_t token) {
     OnHotkey(kind, token);
@@ -89,7 +89,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
     LogError(L"hotkey", L"%s", bindingIssue_.c_str());
   }
   if (!bindingIssue_.empty()) window_->Toast(bindingIssue_, ui::ToastKind::Error);
-
+  if (settings.autoCheckUpdates) updateChecker_.CheckForUpdatesAsync(false);
   MSG msg{};
   int result = 0;
   while (true) {
@@ -115,17 +115,28 @@ void App::RebindHotkeys() {
   const std::wstring previous = bindingIssue_;
   bindingIssue_.clear();
   const auto conflicts = profiles_.Conflicts();
-  std::unordered_set<uint64_t> conflictingKeys;
-  for (const auto& conflict : conflicts) conflictingKeys.insert(BindKey(conflict.key));
+  std::unordered_set<BindingKey> conflictingKeys;
+  for (const auto& conflict : conflicts) conflictingKeys.insert(conflict.key.bindingKey());
   std::vector<HotkeyRequest> requests;
-  const auto cancel = config_.settings().cancelHotkey;
-  if (cancel.valid() && !conflictingKeys.contains(BindKey(cancel)))
+  const auto& s = config_.settings();
+  const auto cancel = s.cancelHotkey;
+  if (cancel.valid() && !conflictingKeys.contains(cancel.bindingKey()))
     requests.push_back({HotkeyKind::Cancel, cancel, 0});
-  if (!window_->bindingsSuspended() && config_.settings().quickChatEnabled) {
+  const auto nextProf = s.nextProfileHotkey;
+  if (nextProf.valid() && !conflictingKeys.contains(nextProf.bindingKey()))
+    requests.push_back({HotkeyKind::NextProfile, nextProf, 0});
+  const auto prevProf = s.prevProfileHotkey;
+  if (prevProf.valid() && !conflictingKeys.contains(prevProf.bindingKey()))
+    requests.push_back({HotkeyKind::PrevProfile, prevProf, 0});
+  const auto radial = s.radialHotkey;
+  if (s.enableRadialMenu && radial.valid() && !conflictingKeys.contains(radial.bindingKey()))
+    requests.push_back({HotkeyKind::RadialMenu, radial, 0});
+
+  if (!window_->bindingsSuspended() && s.quickChatEnabled) {
     if (const auto* profile = config_.activeProfile()) {
-      requests.reserve(profile->slots.size() + 1);
+      requests.reserve(profile->slots.size() + requests.size());
       for (const auto& slot : profile->slots)
-        if (slot.enabled && slot.bind.valid() && !conflictingKeys.contains(BindKey(slot.bind)))
+        if (slot.enabled && slot.bind.valid() && !conflictingKeys.contains(slot.bind.bindingKey()))
           requests.push_back({HotkeyKind::QuickChat, slot.bind, slot.id});
     }
   }
@@ -149,6 +160,9 @@ void App::RebindHotkeys() {
 void App::OnHotkey(HotkeyKind kind, uint64_t token) {
   if (quitting_) return;
   if (kind == HotkeyKind::Cancel) { chat_.CancelCurrent(true); return; }
+  if (kind == HotkeyKind::NextProfile) { SwitchProfile(true); return; }
+  if (kind == HotkeyKind::PrevProfile) { SwitchProfile(false); return; }
+  if (kind == HotkeyKind::RadialMenu) { OpenRadialMenu(); return; }
   if (!window_ || window_->bindingsSuspended() || token > std::numeric_limits<uint32_t>::max()) return;
   const auto result = chat_.Trigger(static_cast<uint32_t>(token), TriggerSource::Hotkey);
   if (!result.accepted) window_->Toast(BlockReasonText(result.reason), ui::ToastKind::Warning);
@@ -164,8 +178,44 @@ void App::RequestQuit() {
   if (quitting_) return;
   quitting_ = true;
   hotkeysReady_ = false;
+  if (radialWindow_) radialWindow_->Destroy();
   hotkeys_.Shutdown();
   chat_.Stop();
   PostQuitMessage(0);
+}
+
+void App::SwitchProfile(bool next) {
+  auto& profiles = config_.config().profiles;
+  if (profiles.empty()) return;
+  size_t current = 0;
+  for (size_t i = 0; i < profiles.size(); ++i) {
+    if (profiles[i].id == config_.config().activeProfileId) {
+      current = i;
+      break;
+    }
+  }
+  size_t target = next ? ((current + 1) % profiles.size())
+                       : ((current + profiles.size() - 1) % profiles.size());
+  if (target == current && profiles.size() == 1) return;
+  chat_.CancelCurrent(false);
+  config_.SetActiveProfile(profiles[target].id);
+  config_.MarkDirty();
+  RebindHotkeys();
+  if (window_) {
+    window_->Toast(L"Profile: " + profiles[target].name, ui::ToastKind::Info);
+    window_->RefreshTrayTooltip();
+    window_->RequestRepaint();
+  }
+}
+
+void App::OpenRadialMenu(bool preview) {
+  if (quitting_) return;
+  if (!preview && !config_.settings().enableRadialMenu) return;
+  if (!radialWindow_) return;
+  radialWindow_->Show(game_.Window(), preview);
+}
+
+void App::CloseRadialMenu() {
+  if (radialWindow_) radialWindow_->Hide();
 }
 }  // namespace chatter

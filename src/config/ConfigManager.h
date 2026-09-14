@@ -29,6 +29,9 @@ class ConfigManager {
   void Tick();
   bool SaveNow();
 
+  // Full configuration export and import (versioned, schema-validated)
+  bool ExportFullBackup(const std::wstring& targetPath, std::wstring* error);
+  bool ImportFullBackup(const std::wstring& sourcePath, std::wstring* error);
   Settings&       settings() { return config_.settings; }
   const Settings& settings() const { return config_.settings; }
   Config&         config() { return config_; }

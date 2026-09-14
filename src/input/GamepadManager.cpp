@@ -1,6 +1,10 @@
 #define SDL_MAIN_HANDLED
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include <SDL.h>
 
@@ -32,9 +36,9 @@ GamepadManager::~GamepadManager() {
   Shutdown();
 }
 
-bool GamepadManager::Initialize(TriggerFn onTrigger) {
+bool GamepadManager::Initialize(HWND targetWindow) {
   Shutdown();
-  onTrigger_ = std::move(onTrigger);
+  targetWindow_ = targetWindow;
 
   SDL_SetMainReady();
   // Enable background controller polling when not focused
@@ -70,9 +74,9 @@ void GamepadManager::Shutdown() {
     initialized_ = false;
   }
   binds_.clear();
-  onCapture_ = nullptr;
   capturing_ = false;
   connectedCount_.store(0);
+  currentButtons_.store(0);
 }
 
 void GamepadManager::SetBindings(std::vector<GamepadBind> binds) {
@@ -85,9 +89,8 @@ void GamepadManager::ClearBindings() {
   binds_.clear();
 }
 
-void GamepadManager::BeginCapture(CaptureFn onCapture) {
+void GamepadManager::BeginCapture() {
   std::lock_guard lock(mutex_);
-  onCapture_ = std::move(onCapture);
   captureHeld_ = 0;
   capturePeak_ = 0;
   captureStartMs_ = GetTickCount64();
@@ -98,9 +101,17 @@ void GamepadManager::CancelCapture() {
   std::lock_guard lock(mutex_);
   if (!capturing_) return;
   capturing_ = false;
-  auto cb = std::move(onCapture_);
-  onCapture_ = nullptr;
-  if (cb) cb(false, {});
+  captureHeld_ = 0;
+  capturePeak_ = 0;
+}
+
+GamepadStickState GamepadManager::GetStickState() const {
+  std::lock_guard lock(mutex_);
+  return stickState_;
+}
+
+uint32_t GamepadManager::GetCurrentButtons() const {
+  return currentButtons_.load(std::memory_order_relaxed);
 }
 
 int GamepadManager::ConnectedCount() const {
@@ -207,13 +218,14 @@ void GamepadManager::PollingThread() {
               }
               if (best && (activeTrigger[i] != best->buttons)) {
                 activeTrigger[i] = best->buttons;
-                if (onTrigger_) {
-                  onTrigger_(best->isCancel, best->token);
+                if (targetWindow_) {
+                  PostMessageW(targetWindow_, WM_CHATTER_GAMEPAD_TRIGGER,
+                               static_cast<WPARAM>(best->kind),
+                               static_cast<LPARAM>(best->token));
                 }
               }
             }
           }
-
           if (activeTrigger[i] && ((cur & activeTrigger[i]) != activeTrigger[i])) {
             activeTrigger[i] = 0;
           }
@@ -226,15 +238,25 @@ void GamepadManager::PollingThread() {
     }
 
     connectedCount_.store(connectedNow, std::memory_order_relaxed);
+    currentButtons_.store(combinedCurrent, std::memory_order_relaxed);
     {
       std::lock_guard lock(mutex_);
       controllerName_ = firstName;
+      if (controllers[0]) {
+        stickState_.leftX = SDL_GameControllerGetAxis(controllers[0], SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
+        stickState_.leftY = SDL_GameControllerGetAxis(controllers[0], SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
+        stickState_.rightX = SDL_GameControllerGetAxis(controllers[0], SDL_CONTROLLER_AXIS_RIGHTX) / 32767.0f;
+        stickState_.rightY = SDL_GameControllerGetAxis(controllers[0], SDL_CONTROLLER_AXIS_RIGHTY) / 32767.0f;
+        stickState_.buttons = combinedCurrent;
+        stickState_.active = true;
+      } else {
+        stickState_ = {};
+      }
     }
-
     // Handle chord capture
     if (capturing_) {
       std::lock_guard lock(mutex_);
-      if (capturing_ && onCapture_) {
+      if (capturing_) {
         uint64_t now = GetTickCount64();
         if (combinedCurrent != 0) {
           captureHeld_ = combinedCurrent;
@@ -242,23 +264,21 @@ void GamepadManager::PollingThread() {
         } else if (capturePeak_ != 0) {
           uint32_t capturedChord = capturePeak_;
           capturing_ = false;
-          auto cb = std::move(onCapture_);
-          onCapture_ = nullptr;
-          if (cb) {
-            Hotkey hk;
-            hk.device = InputDevice::Gamepad;
-            hk.gamepadButtons = capturedChord;
-            cb(true, hk);
+          capturePeak_ = 0;
+          captureHeld_ = 0;
+          if (targetWindow_) {
+            PostMessageW(targetWindow_, WM_CHATTER_GAMEPAD_CAPTURE, 1, static_cast<LPARAM>(capturedChord));
           }
         } else if (now - captureStartMs_ > 8000) {
           capturing_ = false;
-          auto cb = std::move(onCapture_);
-          onCapture_ = nullptr;
-          if (cb) cb(false, {});
+          capturePeak_ = 0;
+          captureHeld_ = 0;
+          if (targetWindow_) {
+            PostMessageW(targetWindow_, WM_CHATTER_GAMEPAD_CAPTURE, 0, 0);
+          }
         }
       }
     }
-
     // Adaptive sleep: 10 ms (100 Hz) when active, 1000 ms when idle
     if (connectedNow > 0 || capturing_) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));

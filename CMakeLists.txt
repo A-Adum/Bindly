@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.0.0 LANGUAGES CXX RC)
+project(Chatter VERSION 1.1.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Chatter is a native Windows desktop application.")
 endif()
 
-add_executable(Chatter WIN32
+add_executable(Chatter
     src/main.cpp
     src/app/App.cpp
     src/core/Json.cpp
@@ -22,6 +22,8 @@ add_executable(Chatter WIN32
     src/input/GamepadManager.cpp
     src/game/RocketLeagueWindow.cpp
     src/chat/QuickChatManager.cpp
+    src/net/UpdateChecker.cpp
+    src/ui/RadialWindow.cpp
     src/ui/MainWindow.cpp
     src/ui/Renderer.cpp
     src/ui/Ui.cpp
@@ -45,15 +47,20 @@ target_compile_definitions(Chatter PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
 )
-target_link_libraries(Chatter PRIVATE
-    d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
-    user32 gdi32 comctl32 advapi32 uxtheme uuid
-    winmm imm32 oleaut32 version setupapi
-)
 if(MINGW)
-    target_link_libraries(Chatter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a" dinput8)
+    target_link_libraries(Chatter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a"
+        d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
+        user32 gdi32 comctl32 advapi32 uxtheme uuid
+        winmm imm32 oleaut32 version setupapi dinput8 wininet
+    )
 elseif(MSVC)
-    target_link_libraries(Chatter PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib")
+    target_link_libraries(Chatter PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib"
+        d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
+        user32 gdi32 comctl32 advapi32 uxtheme uuid
+        winmm imm32 oleaut32 version setupapi wininet
+    )
 endif()
 
 if(MSVC)
@@ -68,3 +75,45 @@ else()
 endif()
 
 install(TARGETS Chatter RUNTIME DESTINATION .)
+
+add_executable(smoke_test
+    tools/smoke_test.cpp
+    src/core/Json.cpp
+    src/core/Logger.cpp
+    src/core/PathUtil.cpp
+    src/core/StringUtil.cpp
+    src/config/Model.cpp
+    src/config/Serialize.cpp
+    src/config/ConfigManager.cpp
+    src/config/ProfileManager.cpp
+    src/input/HotkeyManager.cpp
+    src/input/InputSender.cpp
+    src/input/KeyNames.cpp
+    src/input/GamepadManager.cpp
+    src/game/RocketLeagueWindow.cpp
+    src/chat/QuickChatManager.cpp
+)
+target_compile_features(smoke_test PRIVATE cxx_std_20)
+target_include_directories(smoke_test PRIVATE src res third_party/sdl2/include)
+target_compile_definitions(smoke_test PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00
+)
+if(MINGW)
+    target_link_libraries(smoke_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a"
+        winmm imm32 oleaut32 version setupapi dinput8 wininet
+        user32 gdi32 comctl32 advapi32 uxtheme uuid
+        winmm imm32 oleaut32 version setupapi dinput8
+    )
+    target_compile_options(smoke_test PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-pthread;-finput-charset=UTF-8>")
+    target_link_options(smoke_test PRIVATE -municode -static -static-libgcc -static-libstdc++ -pthread)
+elseif(MSVC)
+    target_link_libraries(smoke_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib"
+        winmm imm32 oleaut32 version setupapi wininet
+        user32 gdi32 comctl32 advapi32 uxtheme uuid
+        winmm imm32 oleaut32 version setupapi
+    )
+    target_compile_options(smoke_test PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8;/EHsc>")
+endif()

@@ -37,8 +37,15 @@ INPUT InputSender::Key(uint32_t vk, bool up) const {
 }
 bool InputSender::Dispatch(INPUT* events, UINT count) {
   if (!Safe()) { lastError_ = L"Input aborted: foreground changed or cancelled"; return false; }
-  if (PhysicalModifiersDown()) {
-    lastError_ = L"Input aborted: a physical modifier is held"; return false;
+  if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+    uint64_t waitUntil = GetTickCount64() + 60;
+    while ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+      Sleep(4);
+      if (GetTickCount64() >= waitUntil) {
+        lastError_ = L"Input aborted: Ctrl or Alt is physically held";
+        return false;
+      }
+    }
   }
   SetLastError(ERROR_SUCCESS);
   UINT sent = SendInput(count, events, sizeof(INPUT));

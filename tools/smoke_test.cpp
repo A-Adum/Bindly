@@ -38,6 +38,8 @@ void TestStringUtil() {
   assert(IsLowSurrogate(emojiMsg[lastIdx + 1]));
   assert(CharLengthAt(emojiMsg, lastIdx) == 2);
   assert(PrevCharIndex(emojiMsg, emojiMsg.size()) == lastIdx);
+  (void)count;
+  (void)lastIdx;
   assert(NextCharIndex(emojiMsg, lastIdx) == emojiMsg.size());
 
   // Sanitization
@@ -88,7 +90,7 @@ void TestKeyNames() {
   assert(storage == L"CTRL+SHIFT+F1");
   Hotkey parsed = HotkeyFromStorage(storage);
   assert(parsed == hk1);
-
+  (void)parsed;
   std::wstring display = HotkeyDisplay(hk1);
   assert(display.find(L"Ctrl") != std::wstring::npos);
   assert(display.find(L"Shift") != std::wstring::npos);
@@ -115,9 +117,11 @@ void TestKeyNames() {
   assert(padParsed.isGamepad());
   assert(padParsed.gamepadButtons == (Pad::Back | Pad::DPadUp));
   assert(padParsed == padHk);
-
-  std::wstring padDisplay = HotkeyDisplay(padHk);
-  assert(padDisplay == L"Pad: Back + D-Pad Up");
+  (void)padParsed;
+  std::wstring padDisplayXbox = HotkeyDisplay(padHk, 0);
+  assert(padDisplayXbox == L"Pad: View + D-Pad Up");
+  std::wstring padDisplayPS = HotkeyDisplay(padHk, 1);
+  assert(padDisplayPS == L"Pad: Share + D-Pad Up");
   assert(ValidateHotkey(padHk).empty());
 
   // Complex chord
@@ -126,9 +130,24 @@ void TestKeyNames() {
   assert(chordStorage == L"PAD:LT+RT+Y");
   Hotkey chordParsed = HotkeyFromStorage(chordStorage);
   assert(chordParsed == chordHk);
-  assert(HotkeyDisplay(chordHk) == L"Pad: LT + RT + Y");
+  (void)chordParsed;
+  assert(HotkeyDisplay(chordHk, 0) == L"Pad: LT + RT + Y");
+  assert(HotkeyDisplay(chordHk, 1) == L"Pad: L2 + R2 + Triangle");
+  Hotkey padChordA{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::A};
+  Hotkey padChordB{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::B};
+  Hotkey padChordDPad{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::DPadUp};
+  Hotkey kbA{0x41 /*A*/, Mod::Ctrl};
 
-  std::cout << "  -> KeyNames OK\n";
+  assert(padChordA != padChordB);
+  assert(padChordA != padChordDPad);
+  assert(padChordA.bindingKey() != padChordB.bindingKey());
+  assert(padChordA.bindingKey() != padChordDPad.bindingKey());
+  assert(padChordA.hash() != padChordB.hash());
+  assert(padChordA.hash() != padChordDPad.hash());
+  assert(padChordA.bindingKey() != kbA.bindingKey());
+  assert(padChordA.hash() != kbA.hash());
+
+  std::cout << "  -> KeyNames & BindingKey OK\n";
 }
 
 void TestConfigAndProfiles() {
@@ -164,12 +183,36 @@ void TestConfigAndProfiles() {
   s2->bind = Hotkey{0x32 /*2*/, Mod::Ctrl};
   assert(!pm.SlotHasConflict(1));
 
+  // Test Gamepad chord duplicate detection and separation
+  Hotkey chord1{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::DPadUp};
+  Hotkey chord2{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::A};
+  s1->bind = chord1;
+  s2->bind = chord2;
+  // Different controller chords must NOT conflict!
+  assert(!pm.SlotHasConflict(1));
+  assert(!pm.SlotHasConflict(2));
+  assert(pm.Conflicts().empty());
+
+  // Same controller chord MUST conflict!
+  s2->bind = chord1;
+  assert(pm.SlotHasConflict(1));
+  assert(pm.SlotHasConflict(2));
+  assert(!pm.Conflicts().empty());
+  s2->bind = chord2; // resolve
+
+  // Test SanitizeProfile does not wipe distinct gamepad chords
+  Profile testProf = *pm.Find(cm.config().activeProfileId);
+  SanitizeProfile(testProf);
+  assert(testProf.slots[0].bind == chord1);
+  assert(testProf.slots[1].bind == chord2);
+  std::cout << "  -> Gamepad chord duplicate separation and sanitization OK\n";
   // Test Profile creation
   std::wstring newId = pm.Create(L"Speedy", true);
   assert(!newId.empty());
   Profile* newP = pm.Find(newId);
   assert(newP != nullptr);
   assert(newP->name == L"Speedy");
+  (void)newP;
 
   // Test Profile duplication
   std::wstring dupId = pm.Duplicate(newId);
@@ -177,6 +220,7 @@ void TestConfigAndProfiles() {
   Profile* dupP = pm.Find(dupId);
   assert(dupP != nullptr);
   assert(dupP->name.find(L"Speedy") != std::wstring::npos);
+  (void)dupP;
 
   // Test Profile rename
   assert(pm.Rename(dupId, L"Custom Pro"));
@@ -186,7 +230,56 @@ void TestConfigAndProfiles() {
   assert(pm.Remove(dupId));
   assert(pm.Find(dupId) == nullptr);
 
+  // Test Slot Duplication (Item 16)
+  size_t initialSlots = pm.Find(cm.config().activeProfileId)->slots.size();
+  uint32_t dupSlotId = pm.DuplicateSlot(1);
+  assert(dupSlotId != 0);
+  assert(pm.Find(cm.config().activeProfileId)->slots.size() == initialSlots + 1);
+  QuickChatSlot* dupSlot = pm.FindSlot(dupSlotId);
+  assert(dupSlot != nullptr);
+  assert(dupSlot->name.find(L"Copy") != std::wstring::npos);
+  assert(!dupSlot->bind.valid());
+  (void)initialSlots;
+  (void)dupSlot;
+
+  // Test Slot Copy/Move between profiles (Item 16)
+  std::wstring targetProfId = cm.config().profiles[1].id;
+  size_t targetInitialSlots = pm.Find(targetProfId)->slots.size();
+  assert(pm.CopySlotToProfile(1, targetProfId));
+  assert(pm.Find(targetProfId)->slots.size() == targetInitialSlots + 1);
+  assert(pm.MoveSlotToProfile(dupSlotId, targetProfId));
+  assert(pm.FindSlot(dupSlotId) == nullptr); // removed from active profile
+  assert(pm.Find(targetProfId)->slots.size() == targetInitialSlots + 2);
+  (void)targetInitialSlots;
+  std::cout << "  -> Slot Duplication, Copy, and Move OK\n";
+
   std::cout << "  -> Config and Profiles OK\n";
+}
+
+void TestFullBackupExportImport() {
+  std::cout << "[Test] Full Backup Export/Import...\n";
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  cm.settings().radialScalePercent = 125;
+  cm.settings().radialPositionMode = 2;
+  cm.settings().radialOffsetX = -50;
+  cm.settings().radialOffsetY = 80;
+  std::wstring exportPath = ExecutableDir() + L"\\chatter_test_backup.json";
+  std::wstring err;
+  assert(cm.ExportFullBackup(exportPath, &err));
+  assert(FileExists(exportPath));
+
+  ConfigManager cm2;
+  assert(cm2.ImportFullBackup(exportPath, &err));
+  assert(cm2.config().profiles.size() == cm.config().profiles.size());
+  assert(cm2.config().activeProfileId == cm.config().activeProfileId);
+  assert(cm2.settings().radialScalePercent == 125);
+  assert(cm2.settings().radialPositionMode == 2);
+  assert(cm2.settings().radialOffsetX == -50);
+  assert(cm2.settings().radialOffsetY == 80);
+  assert(cm2.config().profiles[0].slots[0].name == cm.config().profiles[0].slots[0].name);
+  DeleteFileW(exportPath.c_str());
+  std::cout << "  -> Full Backup Export/Import OK\n";
 }
 
 void TestQuickChatManagerTestMode() {
@@ -204,28 +297,40 @@ void TestQuickChatManagerTestMode() {
   // Trigger slot 1 in test mode via UI
   TriggerResult res = qcm.Trigger(1, TriggerSource::Ui);
   assert(res.accepted);
+  (void)res;
 
   // Wait for typing worker to complete
   for (int i = 0; i < 50; ++i) {
     Sleep(50);
     TestSnapshot ts = qcm.TestState();
-    if (!ts.active && !ts.text.empty()) {
+    if (!ts.text.empty()) {
       std::wcout << L"  [Simulated Text]: " << ts.text << L"\n";
       assert(ts.text == L"Nice shot!");
       break;
     }
   }
+  // Wait briefly for Finish() to record activity
+  Sleep(100);
+  assert(qcm.sentCount() == 0); // Real count NOT incremented
+  assert(qcm.testSentCount() == 1); // Test count IS incremented
+  assert(qcm.Status().globalCooldownRemainingMs == 0); // Normal cooldown NOT activated
+  auto acts = qcm.GetActivityHistory();
+  assert(!acts.empty());
+  assert(acts[0].slotName == L"Nice shot!");
+  assert(acts[0].kind == ActivityKind::Simulated);
+  assert(acts[0].source == L"Test");
 
   qcm.Stop();
   std::cout << "  -> QuickChatManager Test Mode OK\n";
 }
 
-int main() {
+int wmain() {
   std::cout << "=== Chatter Smoke Test Suite ===\n";
   TestStringUtil();
   TestJson();
   TestKeyNames();
   TestConfigAndProfiles();
+  TestFullBackupExportImport();
   TestQuickChatManagerTestMode();
   std::cout << "=== ALL TESTS PASSED! ===\n";
   return 0;

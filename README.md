@@ -1,12 +1,12 @@
-# ChatPad
+# Chatter 1.1
 
-A native Windows desktop companion that provides a fully customizable external quick-chat system for Rocket League, with full support for **Controllers (Xbox / XInput)**, **Keyboards**, and **Mouse buttons**.
+A native Windows desktop companion that provides a fully customizable external quick-chat system for Rocket League, with full support for **Controllers (Xbox / PlayStation / Switch / PC Gamepads)**, **Keyboards**, and **Mouse buttons**.
 
 ---
 
 ## What It Is & How It Works
 
-ChatPad is **100% external** to Rocket League:
+Chatter is **100% external** to Rocket League:
 * **No game injection**: Does not inject DLLs into Rocket League.
 * **No function hooking**: Does not hook game functions.
 * **No memory access**: Does not read or write game memory.
@@ -26,30 +26,43 @@ If window focus changes away from Rocket League at any point during typing, the 
 
 ---
 
-## Features
+## Chatter 1.1 Features
 
+* **Dedicated Visual Controller Binding Editor**:
+  * Interactive vector controller diagram for Xbox and PlayStation controllers.
+  * Visual button lighting on physical controller button presses.
+  * Point-and-click chord construction, chord conflict detection, and recommended preset layouts.
+  * Controller naming style toggle (Xbox: `A, B, X, Y, LB, RB, View` vs PlayStation: `Cross, Circle, Square, Triangle, L1, R1, Share`).
+* **Profile-Switch Bindings**:
+  * Configurable hotkeys (default: `Back + RB` / `Back + LB`) to cycle active profiles in-match with instant UI toast and tray feedback.
+* **External Radial Quick-Chat Wheel Overlay**:
+  * Optional transparent circular overlay centered on Rocket League.
+  * Hold activation button, tilt stick or D-pad towards any of the 8 message segments, and release to send.
 * **Full Universal Controller Support (via SDL2 GameController & HIDAPI)**:
   * **PlayStation 5 DualSense**, **PlayStation 4 DualShock 4** (with native touchpad button support!).
   * **Xbox Series X/S**, **Xbox One**, **Xbox 360**, and Elite controllers.
   * **Nintendo Switch Pro**, 8BitDo, and generic DirectInput / HID PC gamepads.
-  * Single buttons (`Back / Share`, `Start / Options`, `Touchpad`, `L3`, `R3`, `LB`, `RB`, etc.) and **button chords** (e.g. `Back + D-Pad Up`, `LB + A`, `LT + RT + Y`).
-  * Dedicated low-overhead background polling thread (100 Hz when active, 1 Hz when idle).
-* **Anti-Spam & Timing**:
-  * Configurable global cooldown and per-message cooldown.
-  * Configurable typing speed and optional random jitter.
-  * Emergency cancel hotkey (default `Ctrl+Shift+X` or any custom bind).
-* **Profiles**:
-  * Six built-in profiles: `Default`, `Ranked`, `Casual`, `Tournament`, `Funny`, `Team`.
-  * Create, duplicate, rename, delete, import, and export profiles.
-* **Test Mode**:
-  * Built-in sandbox allowing players to test and preview quick-chat bindings safely in an internal text buffer without launching Rocket League.
+  * Single buttons and **button chords** (e.g. `Back + D-Pad Up`, `LB + A`, `LT + RT + Y`).
+  * Thread-safe background polling marshalled cleanly to the UI message loop.
+* **Timing Presets & Test Bench**:
+  * Presets for Fast, Balanced (recommended), and Compatibility pacing, with advanced millisecond controls (0 ms allowed).
+  * Isolated internal test bench sandbox for rehearsing messages, Unicode emojis, and timing without launching the game.
+* **Diagnostics & Backup**:
+  * One-click "Copy Diagnostics Report" to clipboard.
+  * Full configuration export and import with `.bak` safety backups.
+  * Automatic and manual update checking via GitHub Releases.
+* **Live Dashboard**:
+  * Real-time metrics for Rocket League focus, controller connectivity, active binds, and session stats.
+  * Live typing progression (Opening chat, Typing X/Y, Pre-send wait, Sending, Cooldown).
+  * Privacy-focused recent activity history (no message contents logged).
 * **Crash-Safe Configuration**:
   * Saved in human-readable JSON at `%APPDATA%\Chatter\config.json`.
-  * Atomic file writes (`.tmp` flush + `.bak` rotation) ensure no corruption on sudden shutdown.
+  * Automatic migration from older `ChatPad` folders if present.
+  * Atomic file writes (`.tmp` flush + `.bak` rotation) ensure zero corruption on sudden power loss.
 * **Native GUI**:
   * Rendered with Direct3D 11, Direct2D, and DirectWrite.
-  * Dark gaming aesthetic with event-driven redraws (0.00% CPU when minimized or idle in tray).
-
+  * Window position & dimension memory with multi-monitor safety.
+  * 0.00% CPU when minimized or idle in tray.
 ---
 
 ## Building from Source

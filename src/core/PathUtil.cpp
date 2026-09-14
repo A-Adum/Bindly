@@ -1,7 +1,11 @@
 #include "PathUtil.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <shlobj.h>
 
@@ -101,7 +105,15 @@ const std::wstring& AppDataDir() {
     PWSTR roaming = nullptr;
     const HRESULT result = SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &roaming);
     std::wstring path;
-    if (SUCCEEDED(result) && roaming) path = std::wstring(roaming) + L"\\Chatter";
+    if (SUCCEEDED(result) && roaming) {
+      std::wstring chatterPath = std::wstring(roaming) + L"\\Chatter";
+      std::wstring oldPath = std::wstring(roaming) + L"\\ChatPad";
+      std::error_code ec;
+      if (!std::filesystem::exists(chatterPath, ec) && std::filesystem::exists(oldPath, ec)) {
+        std::filesystem::copy(oldPath, chatterPath, std::filesystem::copy_options::recursive, ec);
+      }
+      path = chatterPath;
+    }
     CoTaskMemFree(roaming);
     if (!path.empty() && EnsureDirectory(path)) return path;
     return ExecutableDir();

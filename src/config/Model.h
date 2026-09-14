@@ -50,6 +50,32 @@ enum class InputDevice : uint8_t {
   Gamepad = 1,
 };
 
+enum class HotkeyKind { QuickChat, Cancel, NextProfile, PrevProfile, RadialMenu };
+
+enum class AppTheme : int {
+  ElectricBlue = 0,
+  MidnightNebula = 1,
+  EmeraldMint = 2,
+  SunsetEmber = 3,
+  StealthOnyx = 4,
+};
+
+struct Hotkey;
+
+struct BindingKey {
+  uint64_t value = 0;
+
+  constexpr BindingKey() = default;
+  constexpr explicit BindingKey(uint64_t v) : value(v) {}
+  constexpr explicit BindingKey(const Hotkey& hk);
+
+  constexpr bool operator==(const BindingKey& other) const = default;
+  constexpr auto operator<=>(const BindingKey& other) const = default;
+  constexpr explicit operator uint64_t() const { return value; }
+  constexpr bool empty() const { return value == 0; }
+  constexpr bool valid() const { return value != 0; }
+};
+
 struct Hotkey {
   InputDevice device = InputDevice::Keyboard;
   uint32_t    vk = 0;              // For Keyboard/Mouse: virtual-key code.
@@ -62,20 +88,41 @@ struct Hotkey {
   constexpr Hotkey(InputDevice dev, uint32_t v, uint32_t m, uint32_t pad)
       : device(dev), vk(v), mods(m), gamepadButtons(pad) {}
 
-  bool isGamepad() const { return device == InputDevice::Gamepad; }
-  bool valid() const {
+  constexpr bool isGamepad() const { return device == InputDevice::Gamepad; }
+  constexpr bool valid() const {
     return isGamepad() ? (gamepadButtons != 0) : (vk != 0);
   }
 
-  friend bool operator==(const Hotkey& a, const Hotkey& b) {
+  constexpr BindingKey bindingKey() const { return BindingKey(*this); }
+  constexpr uint64_t   hash() const { return BindingKey(*this).value; }
+
+  friend constexpr bool operator==(const Hotkey& a, const Hotkey& b) {
     if (a.device != b.device) return false;
     if (a.isGamepad()) return a.gamepadButtons == b.gamepadButtons;
     return a.vk == b.vk && a.mods == b.mods;
   }
-  friend bool operator!=(const Hotkey& a, const Hotkey& b) { return !(a == b); }
+  friend constexpr bool operator!=(const Hotkey& a, const Hotkey& b) { return !(a == b); }
 };
 
+constexpr BindingKey::BindingKey(const Hotkey& hk) {
+  if (!hk.valid()) {
+    value = 0;
+  } else if (hk.device == InputDevice::Gamepad) {
+    // Tag bit 56 set to distinguish gamepad chords from keyboard/mouse bindings.
+    value = (uint64_t{1} << 56) | static_cast<uint64_t>(hk.gamepadButtons);
+  } else {
+    value = (static_cast<uint64_t>(hk.mods) << 16) | static_cast<uint64_t>(hk.vk);
+  }
+}
+
 enum class ChatChannel : int { All = 0, Team = 1, Party = 2 };
+
+enum class TimingPreset : int {
+  Fast = 0,
+  Balanced = 1,
+  Compatibility = 2,
+  Custom = 3,
+};
 
 // How a character is converted into synthetic keyboard input.
 enum class TypingMode : int {
@@ -83,7 +130,6 @@ enum class TypingMode : int {
   Unicode = 1,     // always KEYEVENTF_UNICODE
   VirtualKey = 2,  // always layout-mapped virtual keys, unmappable characters are skipped
 };
-
 struct QuickChatSlot {
   uint32_t     id = 0;   // stable id, unique inside its profile
   std::wstring name;
@@ -106,15 +152,24 @@ struct Settings {
   Hotkey teamChatKey{0x59 /*Y*/, Mod::None};
   Hotkey partyChatKey{0x55 /*U*/, Mod::None};
 
-  // --- Timing (milliseconds) ---
+  // --- Timing (milliseconds) & Presets ---
+  TimingPreset timingPreset = TimingPreset::Balanced;
   int  charDelayMs = 22;          // per character
   int  charJitterPercent = 35;    // +/- variation applied when randomizeTyping
   bool randomizeTyping = true;
   int  chatOpenDelayMs = 90;      // after pressing the chat key
   int  sendDelayMs = 60;          // after the last character, before Enter
-
   // --- Safety / anti-spam ---
   Hotkey cancelHotkey{0x58 /*X*/, Mod::Ctrl | Mod::Shift};
+  Hotkey nextProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::RB};
+  Hotkey prevProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::LB};
+  Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::Back};
+  bool   enableRadialMenu = true;
+  int    radialDeadzone = 8000;
+  int    radialScalePercent = 100; // 60% to 200% (default 100)
+  int    radialPositionMode = 0;   // 0 = Center, 1 = Top-Center, 2 = Bottom-Center, 3 = Left, 4 = Right, 5 = Custom
+  int    radialOffsetX = 0;        // pixel offset (-1000 .. +1000)
+  int    radialOffsetY = 0;        // pixel offset (-1000 .. +1000)
   int    globalCooldownMs = 600;
   int    perMessageCooldownMs = 1500;
   bool   queueMessages = false;   // disabled by default, on purpose
@@ -129,7 +184,18 @@ struct Settings {
   bool       minimizeToTray = true;
   bool       notifyOnSend = false;
   TypingMode typingMode = TypingMode::Auto;
+  bool       closeToTray = false;
+  int        controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
+  AppTheme   appTheme = AppTheme::ElectricBlue;
 
+  // --- Window & session state ---
+  int  windowX = -1;
+  int  windowY = -1;
+  int  windowWidth = 1040;
+  int  windowHeight = 700;
+  bool windowMaximized = false;
+  bool firstRun = false;
+  bool autoCheckUpdates = true;
   // --- Game detection ---
   std::wstring processName = L"RocketLeague.exe";
   int          detectIntervalMs = 1000;   // window rescan throttle, also UI status refresh
@@ -157,5 +223,11 @@ Config MakeDefaultConfig();
 // 16 by default, but nothing in the code assumes it: slots are a dynamic vector and the
 // UI grows with them.
 constexpr int kDefaultSlotCount = 16;
-
 }  // namespace chatter
+
+template <>
+struct std::hash<chatter::BindingKey> {
+  size_t operator()(const chatter::BindingKey& k) const noexcept {
+    return std::hash<uint64_t>{}(k.value);
+  }
+};

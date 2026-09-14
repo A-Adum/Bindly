@@ -11,10 +11,12 @@
 #include "config/ProfileManager.h"
 #include "game/RocketLeagueWindow.h"
 #include "input/HotkeyManager.h"
+#include "net/UpdateChecker.h"
 #include "ui/Host.h"
 
 namespace chatter::ui {
 class MainWindow;
+class RadialWindow;
 }
 
 namespace chatter {
@@ -33,16 +35,20 @@ class App {
   HotkeyManager&      hotkeys() { return hotkeys_; }
   RocketLeagueWindow& game() { return game_; }
   ui::MainWindow&     window() { return *window_; }
+  ui::RadialWindow*   radialWindow() { return radialWindow_.get(); }
+  net::UpdateChecker& updateChecker() { return updateChecker_; }
   ui::PageContext     pageContext();
-
   // Re-registers every global hotkey from the active profile + the cancel hotkey.
   // Conflicting binds are skipped and reported so the UI can demand a fix.
   void RebindHotkeys();
   void SetMasterEnabled(bool enabled);
   void RequestQuit();
+  void SwitchProfile(bool next);
+  void OpenRadialMenu(bool preview = false);
+  void CloseRadialMenu();
   const std::wstring& bindingIssue() const { return bindingIssue_; }
 
-  inline static constexpr wchar_t kVersion[] = L"1.0.0";
+  inline static constexpr wchar_t kVersion[] = L"1.1.0";
   inline static constexpr wchar_t kAppName[] = L"Chatter";
   inline static constexpr wchar_t kWindowClass[] = L"Chatter.MainWindow";
 
@@ -55,6 +61,8 @@ class App {
   QuickChatManager                    chat_{config_, profiles_, game_};
   HotkeyManager                       hotkeys_;
   std::unique_ptr<ui::MainWindow>     window_;
+  std::unique_ptr<ui::RadialWindow>   radialWindow_;
+  net::UpdateChecker                  updateChecker_;
   HANDLE                              singleInstanceMutex_ = nullptr;
   bool                                quitting_ = false;
   std::wstring                        bindingIssue_;

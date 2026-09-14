@@ -6,9 +6,6 @@
 #include "input/KeyNames.h"
 
 namespace chatter::ui {
-namespace {
-uint64_t BindCode(const Hotkey& key) { return (uint64_t{key.mods} << 32) | key.vk; }
-}
 
 void QuickChatsPage::OpenEditor(uint32_t slotId) {
   editing_ = slotId;
@@ -32,9 +29,15 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   ui.Text(area.CutTop(30), L"Edit messages, channels and hotkeys. Changes save automatically.", {FontRole::Body, theme::kTextDim});
   area.CutTop(12);
   Rect tools = area.CutTop(36);
-  Rect add = tools.CutRight(128);
-  tools.CutRight(12);
+  Rect add = tools.CutRight(110);
+  tools.CutRight(8);
+  Rect resetCdBtn = tools.CutRight(140);
+  tools.CutRight(10);
   ui.TextBox(Hash("slots.filter"), tools, &filter_, {.placeholder = L"Filter by name or message", .maxLength = 256});
+  if (ui.Button(Hash("slots.resetcd"), resetCdBtn, L"Reset Cooldowns")) {
+    ctx.chat.ClearCooldowns();
+    ctx.host.Toast(L"Cooldowns reset to zero.", ToastKind::Info);
+  }
   if (ui.Button(Hash("slots.add"), add, L"Add slot", {.variant = ButtonVariant::Primary})) {
     const uint32_t id = ctx.profiles.AddSlot();
     if (id) { OpenEditor(id); ctx.host.ConfigChanged(true); }
@@ -43,12 +46,12 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
   area.CutTop(14);
   if (!profile) return;
-  std::unordered_map<uint64_t, size_t> bindCounts;
+  std::unordered_map<BindingKey, size_t> bindCounts;
   std::vector<size_t> visible;
   const std::wstring filter = ToLower(Trim(filter_));
   for (size_t i = 0; i < profile->slots.size(); ++i) {
     const auto& slot = profile->slots[i];
-    if (slot.bind.valid()) ++bindCounts[BindCode(slot.bind)];
+    if (slot.bind.valid()) ++bindCounts[slot.bind.bindingKey()];
     if (filter.empty() || ToLower(slot.name).find(filter) != std::wstring::npos || ToLower(slot.message).find(filter) != std::wstring::npos)
       visible.push_back(i);
   }
@@ -57,6 +60,7 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   const float scroll = ui.BeginScroll(Hash("slots.list"), area, static_cast<float>(visible.size()) * 92);
   uint32_t edit = 0;
   uint32_t move = 0;
+  uint32_t duplicateSlotId = 0;
   int delta = 0;
   size_t row = 0;
   for (size_t index : visible) {
@@ -64,18 +68,46 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     Rect card{area.x, area.y - scroll + static_cast<float>(row++) * 92, area.w - 10, 80};
     ui.Card(Id2("slots.row", slot.id), card, false);
     Rect content = card.inset(12);
-    Rect actions = content.CutRight(208);
+    Rect actions = content.CutRight(264);
     Rect toggle = actions.CutLeft(44);
     if (ui.Toggle(Id2("slots.enabled", slot.id), toggle.centeredV(28), &slot.enabled)) ctx.host.ConfigChanged(true);
-    actions.CutLeft(8);
-    if (ui.IconButton(Id2("slots.up", slot.id), actions.CutLeft(32).centeredV(32), icon::kUp,
+    actions.CutLeft(6);
+    if (ui.IconButton(Id2("slots.up", slot.id), actions.CutLeft(30).centeredV(30), icon::kUp,
                       {.enabled = index > 0, .tooltip = L"Move up"})) { move = slot.id; delta = -1; }
     actions.CutLeft(4);
-    if (ui.IconButton(Id2("slots.down", slot.id), actions.CutLeft(32).centeredV(32), icon::kDown,
+    if (ui.IconButton(Id2("slots.down", slot.id), actions.CutLeft(30).centeredV(30), icon::kDown,
                       {.enabled = index + 1 < profile->slots.size(), .tooltip = L"Move down"})) { move = slot.id; delta = 1; }
-    actions.CutLeft(8);
+    actions.CutLeft(4);
+    if (ui.IconButton(Id2("slots.dup", slot.id), actions.CutLeft(30).centeredV(30), icon::kCopy,
+                      {.tooltip = L"Duplicate slot"})) { duplicateSlotId = slot.id; }
+    actions.CutLeft(4);
+    if (ui.IconButton(Id2("slots.padbtn", slot.id), actions.CutLeft(30).centeredV(30), icon::kGame,
+                      {.tooltip = L"Visual Controller Editor"})) {
+      auto* config = &ctx.config;
+      auto* host = &ctx.host;
+      const auto profId = ctx.config.config().activeProfileId;
+      const uint32_t sId = slot.id;
+      ctx.host.BeginControllerEditor([config, host, profId, sId](bool captured, Hotkey key) {
+        if (!captured) return;
+        for (auto& p : config->config().profiles) {
+          if (p.id != profId) continue;
+          for (auto& item : p.slots) {
+            if (item.id != sId) continue;
+            item.bind = key;
+            host->ConfigChanged(true);
+            return;
+          }
+        }
+      }, slot.bind);
+    }
+    actions.CutLeft(6);
     if (ui.Button(Id2("slots.edit", slot.id), actions.centeredV(32), L"Edit")) edit = slot.id;
-    const bool duplicate = slot.bind.valid() && (bindCounts[BindCode(slot.bind)] > 1 || slot.bind == ctx.config.settings().cancelHotkey);
+    const auto& s = ctx.config.settings();
+    const bool duplicate = slot.bind.valid() && (bindCounts[slot.bind.bindingKey()] > 1 ||
+                                                 slot.bind == s.cancelHotkey ||
+                                                 slot.bind == s.nextProfileHotkey ||
+                                                 slot.bind == s.prevProfileHotkey ||
+                                                 (s.enableRadialMenu && slot.bind == s.radialHotkey));
     const std::wstring label = slot.name + L"  ·  " + ChannelShortName(slot.channel) + L"  ·  " + HotkeyDisplay(slot.bind);
     ui.Text(content.CutTop(26), label, {FontRole::BodyStrong, duplicate ? theme::kWarning : theme::kText});
     ui.Text(content, duplicate ? L"Duplicate bind — edit to resolve. " + slot.message : slot.message,
@@ -84,6 +116,13 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   ui.EndScroll();
   if (visible.empty()) ui.Text(area.withH(60), L"No matching slots. Clear the filter or add a slot.", {FontRole::Body, theme::kTextDim});
   if (move && ctx.profiles.MoveSlot(move, delta)) ctx.host.ConfigChanged(false);
+  if (duplicateSlotId) {
+    uint32_t newId = ctx.profiles.DuplicateSlot(duplicateSlotId);
+    if (newId) {
+      ctx.host.ConfigChanged(true);
+      ctx.host.Toast(L"Slot duplicated.", ToastKind::Success);
+    }
+  }
   if (edit) { OpenEditor(edit); ui.ClearFocus(); }
 }
 
@@ -121,11 +160,33 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   form.CutTop(12);
   ui.SectionLabel(form.CutTop(26), L"HOTKEY");
   Rect bindRow = form.CutTop(36);
-  Rect clear = bindRow.CutRight(76);
-  bindRow.CutRight(8);
-  Rect capture = bindRow.CutRight(144);
-  bindRow.CutRight(12);
-  ui.Text(bindRow, HotkeyDisplay(slot->bind), {FontRole::Mono});
+  Rect clear = bindRow.CutRight(72);
+  bindRow.CutRight(6);
+  Rect padBtn = bindRow.CutRight(40);
+  bindRow.CutRight(6);
+  Rect capture = bindRow.CutRight(136);
+  bindRow.CutRight(10);
+  ui.Text(bindRow, HotkeyDisplay(slot->bind, ctx.config.settings().controllerNamingStyle), {FontRole::Mono});
+
+  if (ui.IconButton(Id2("editor.padbtn", slot->id), padBtn, icon::kGame,
+                    {.tooltip = L"Visual Controller Binding Editor"})) {
+    const auto profileId = ctx.config.config().activeProfileId;
+    const uint32_t slotId = slot->id;
+    auto* config = &ctx.config;
+    auto* host = &ctx.host;
+    ctx.host.BeginControllerEditor([config, host, profileId, slotId](bool captured, Hotkey key) {
+      if (!captured) return;
+      for (auto& profile : config->config().profiles) {
+        if (profile.id != profileId) continue;
+        for (auto& item : profile.slots) {
+          if (item.id != slotId) continue;
+          item.bind = key;
+          host->ConfigChanged(true);
+          return;
+        }
+      }
+    }, slot->bind);
+  }
   if (ui.Button(Id2("editor.capture", slot->id), capture, ctx.host.capturingBind() ? L"Press a key…" : L"Set bind",
                 {.enabled = !ctx.host.capturingBind()})) {
     const auto profileId = ctx.config.config().activeProfileId;
@@ -165,7 +226,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   if (!warning.empty()) warning = L"Duplicate bind (including disabled slots): " + warning;
   else if (const auto* registration = ctx.hotkeys.StatusFor(slot->id); registration && !registration->registered && slot->enabled)
     warning = registration->error;
-  ui.Text(form.CutTop(48), warning.empty() ? L"Capture supports keyboard and extra mouse buttons. Escape cancels; capture times out after 8 seconds." : warning,
+  ui.Text(form.CutTop(44), warning.empty() ? L"Capture supports keyboard keys, mouse side buttons, and controller chords.\nEscape cancels; capture times out after 8 seconds." : warning,
           {FontRole::Small, warning.empty() ? theme::kTextDim : theme::kWarning, Align::Left, true, true});
   form.CutTop(8);
   Rect channelRow = form.CutTop(36);
@@ -179,12 +240,56 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   form.CutTop(16);
   if (ui.Checkbox(Id2("editor.enabled", slot->id), form.CutTop(32), &slot->enabled, L"Enable this slot")) ctx.host.ConfigChanged(true);
   form.CutTop(22);
+  form.CutTop(14);
+  ui.SectionLabel(form.CutTop(24), L"TRANSFER TO ANOTHER PROFILE");
+  Rect transRow = form.CutTop(34);
+  std::vector<std::wstring> otherProfileNames;
+  std::vector<std::wstring> otherProfileIds;
+  for (const auto& p : ctx.config.config().profiles) {
+    if (p.id != ctx.config.config().activeProfileId) {
+      otherProfileNames.push_back(p.name);
+      otherProfileIds.push_back(p.id);
+    }
+  }
+  if (!otherProfileNames.empty()) {
+    if (targetMoveProfile_ >= static_cast<int>(otherProfileNames.size())) targetMoveProfile_ = 0;
+    ui.Dropdown(Hash("editor.trans.prof"), transRow.CutLeft(180), &targetMoveProfile_, otherProfileNames);
+    transRow.CutLeft(8);
+    if (ui.Button(Hash("editor.trans.copy"), transRow.CutLeft(110), L"Copy to Profile")) {
+      if (ctx.profiles.CopySlotToProfile(slot->id, otherProfileIds[targetMoveProfile_])) {
+        ctx.host.ConfigChanged(false);
+        ctx.host.Toast(L"Slot copied to " + otherProfileNames[targetMoveProfile_], ToastKind::Success);
+      }
+    }
+    transRow.CutLeft(8);
+    if (ui.Button(Hash("editor.trans.move"), transRow.CutLeft(110), L"Move to Profile")) {
+      std::wstring targetName = otherProfileNames[targetMoveProfile_];
+      if (ctx.profiles.MoveSlotToProfile(slot->id, otherProfileIds[targetMoveProfile_])) {
+        editing_ = 0;
+        ctx.host.ConfigChanged(true);
+        ctx.host.Toast(L"Slot moved to " + targetName, ToastKind::Success);
+      }
+    }
+  } else {
+    ui.Text(transRow, L"Create another profile in the Profiles tab to transfer slots.", {FontRole::Small, theme::kTextDim});
+  }
+
+  form.CutTop(18);
   Rect actions = form.CutTop(34);
-  if (ui.Button(Hash("editor.delete"), actions.CutLeft(130), L"Delete slot", {.variant = ButtonVariant::Danger})) {
+  if (ui.Button(Hash("editor.delete"), actions.CutLeft(120), L"Delete slot", {.variant = ButtonVariant::Danger})) {
     confirmDelete_ = slot->id;
     ui.ClearFocus();
   }
-  actions.CutLeft(16);
+  actions.CutLeft(8);
+  if (ui.Button(Hash("editor.duplicate"), actions.CutLeft(120), L"Duplicate Slot")) {
+    uint32_t newId = ctx.profiles.DuplicateSlot(slot->id);
+    if (newId) {
+      ctx.host.ConfigChanged(true);
+      ctx.host.Toast(L"Slot duplicated.", ToastKind::Success);
+      editing_ = newId;
+    }
+  }
+  actions.CutLeft(14);
   ui.Text(actions, L"This editor never sends messages to the game.", {FontRole::Small, theme::kTextDim});
   ui.EndScroll();
   if (modal) ui.EndInert();

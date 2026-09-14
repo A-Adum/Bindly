@@ -1,82 +1,153 @@
 #include "ui/Pages.h"
 
 #include <algorithm>
+#include <vector>
+
+#include "app/App.h"
 #include "input/KeyNames.h"
 
 namespace chatter::ui {
+
 void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect area = body.inset(theme::kPagePadding);
-  ui.Text(area.CutTop(32), L"Internal test bench", {FontRole::Title});
-  ui.Text(area.CutTop(44), L"A deliberate, local rehearsal. Test mode writes to Chatter’s internal buffer only — no game window, clipboard or synthetic keyboard output.",
+  ui.Text(area.CutTop(32.0f), L"Internal Test Bench", {FontRole::Title});
+  ui.Text(area.CutTop(40.0f),
+          L"A deliberate local rehearsal. Test mode writes only to Chatter’s internal buffer — no game window, clipboard, or keystrokes sent.",
           {FontRole::Body, theme::kTextDim, Align::Left, true, true});
-  area.CutTop(12);
-  Rect modeCard = area.CutTop(82);
-  Rect toggle = ui.SettingRow(modeCard, L"Enable internal test mode", L"While on, registered slot hotkeys also route here. Turn off before using game hotkeys.", 44);
+  area.CutTop(10.0f);
+
+  Rect modeCard = area.CutTop(80.0f);
+  Rect toggle = ui.SettingRow(modeCard, L"Enable internal test mode",
+                              L"While active, configured slot hotkeys route directly here without sending input to the game.", 44);
   bool enabled = ctx.chat.testMode();
   if (ui.Toggle(Hash("test.mode"), toggle.centeredV(28), &enabled)) {
     ctx.chat.SetTestMode(enabled);
     ctx.host.ConfigChanged(true);
-    ctx.host.Toast(enabled ? L"Test mode enabled: output stays inside Chatter." : L"Test mode off: hotkeys require Rocket League foreground.", ToastKind::Info);
+    ctx.host.Toast(enabled ? L"Test mode enabled: keystrokes stay inside Chatter."
+                           : L"Test mode off: hotkeys require Rocket League foreground.", ToastKind::Info);
   }
-  area.CutTop(12);
-  Rect toolbar = area.CutTop(34);
-  ui.Badge(toolbar.CutLeft(enabled ? 142 : 120), enabled ? L"INTERNAL ONLY" : L"TEST MODE OFF",
+  area.CutTop(10.0f);
+
+  Rect toolbar = area.CutTop(36.0f);
+  ui.Badge(toolbar.CutLeft(enabled ? 140 : 120), enabled ? L"INTERNAL ONLY" : L"TEST MODE OFF",
            enabled ? theme::kSuccessSoft : theme::kWarningSoft, enabled ? theme::kSuccess : theme::kWarning);
-  toolbar.CutLeft(12);
-  if (ui.Button(Hash("test.cancel"), toolbar.CutRight(96), L"Cancel test", {.enabled = enabled})) ctx.chat.CancelCurrent(false);
-  toolbar.CutRight(8);
-  if (ui.Button(Hash("test.clear"), toolbar.CutRight(106), L"Clear buffer", {.enabled = enabled})) ctx.chat.ClearTest();
-  area.CutTop(14);
+  toolbar.CutLeft(12.0f);
+
+  if (ui.Button(Hash("test.cancel"), toolbar.CutRight(96.0f), L"Cancel Test", {.enabled = enabled})) {
+    ctx.chat.CancelCurrent(false);
+  }
+  toolbar.CutRight(8.0f);
+  if (ui.Button(Hash("test.clear"), toolbar.CutRight(106.0f), L"Clear Buffer", {.enabled = enabled})) {
+    ctx.chat.ClearTest();
+  }
+  toolbar.CutRight(8.0f);
+  if (ui.Button(Hash("test.radial"), toolbar.CutRight(150.0f), L"Preview Radial Menu")) {
+    ctx.host.PreviewRadialMenu();
+  }
+  area.CutTop(14.0f);
+
   const auto snapshot = ctx.chat.TestState();
   const auto status = ctx.chat.Status();
   const auto* profile = ctx.config.activeProfile();
-  const float innerWidth = std::max(1.0f, area.w - 42);
-  const float outputHeight = std::max(110.0f, ui.Measure(snapshot.text, FontRole::Mono, innerWidth, true).height + 32);
+  const float innerWidth = std::max(1.0f, area.w - 42.0f);
+  const float outputHeight = std::max(100.0f, ui.Measure(snapshot.text, FontRole::Mono, innerWidth, true).height + 28.0f);
+
   std::vector<float> noteHeights;
   float notesHeight = 0;
   for (const auto& note : snapshot.notes) {
-    const float h = std::max(24.0f, ui.Measure(note, FontRole::Small, innerWidth, true).height + 10);
+    const float h = std::max(22.0f, ui.Measure(note, FontRole::Small, innerWidth, true).height + 8.0f);
     noteHeights.push_back(h);
     notesHeight += h;
   }
-  const size_t count = profile ? profile->slots.size() : 0;
-  const float contentHeight = outputHeight + 168 + std::max(32.0f, notesHeight) + static_cast<float>(count) * 68 + 48;
+
+  const size_t slotCount = profile ? profile->slots.size() : 0;
+  const float contentHeight = outputHeight + 680.0f + std::max(30.0f, notesHeight) + static_cast<float>(slotCount) * 66.0f;
   const float scroll = ui.BeginScroll(Hash("test.scroll"), area, contentHeight);
   float y = area.y - scroll;
-  Rect output{area.x, y, area.w - 10, outputHeight + 70};
+
+  // Output card
+  Rect output{area.x, y, area.w - 10.0f, outputHeight + 64.0f};
   ui.Card(Hash("test.output.card"), output, false);
-  Rect inner = output.inset(16);
-  ui.Text(inner.CutTop(26), snapshot.header.empty() ? L"Simulated chat output" : snapshot.header, {FontRole::Heading});
-  ui.Text(inner.CutTop(24), snapshot.aborted ? L"Cancelled — no external output" : snapshot.active ? L"Simulating typing…" : L"Waiting for a test activation",
+  Rect inner = output.inset(14.0f);
+  ui.Text(inner.CutTop(24.0f), snapshot.header.empty() ? L"Simulated Chat Buffer" : snapshot.header, {FontRole::Heading});
+  ui.Text(inner.CutTop(20.0f), snapshot.aborted ? L"Cancelled — no external output" : snapshot.active ? L"Simulating typing…" : L"Ready for test activation",
           {FontRole::Small, snapshot.aborted ? theme::kWarning : theme::kTextDim});
   ui.Text(inner, snapshot.text.empty() ? L"Your simulated message will appear here." : snapshot.text,
           {FontRole::Mono, snapshot.text.empty() ? theme::kTextMuted : theme::kText, Align::Left, false, true, false});
-  y = output.bottom() + 12;
-  ui.Text({area.x, y, area.w - 10, 28}, L"Cooldown: " + std::to_wstring(status.globalCooldownRemainingMs) + L" ms  ·  Queue: " + std::to_wstring(status.queueDepth) +
-          (ctx.chat.lastBlockText().empty() ? L"" : L"  ·  " + ctx.chat.lastBlockText()), {FontRole::Small, theme::kTextDim});
-  y += 34;
-  ui.SectionLabel({area.x, y, area.w - 10, 28}, L"TEST NOTES"); y += 30;
+
+  y = output.bottom() + 10.0f;
+  ui.Text({area.x, y, area.w - 10.0f, 24.0f},
+          L"Cooldown: " + std::to_wstring(status.globalCooldownRemainingMs) + L" ms  ·  Queue: " + std::to_wstring(status.queueDepth) +
+          (ctx.chat.lastBlockText().empty() ? L"" : L"  ·  " + ctx.chat.lastBlockText()),
+          {FontRole::Small, theme::kTextDim});
+  y += 30.0f;
+
+  // Test notes / event history
+  ui.SectionLabel({area.x, y, area.w - 10.0f, 26.0f}, L"TEST EXECUTION LOG");
+  y += 28.0f;
   if (snapshot.notes.empty()) {
-    ui.Text({area.x, y, area.w - 10, 32}, L"Enable test mode, then press a configured hotkey or choose Simulate below.", {FontRole::Small, theme::kTextDim}); y += 32;
+    ui.Text({area.x, y, area.w - 10.0f, 28.0f},
+            L"Enable test mode above, then press any hotkey or click Simulate on any slot below.",
+            {FontRole::Small, theme::kTextDim});
+    y += 28.0f;
   } else {
     for (size_t i = 0; i < snapshot.notes.size(); ++i) {
-      ui.Text({area.x + 8, y, innerWidth, noteHeights[i]}, snapshot.notes[i], {FontRole::Small, theme::kTextDim, Align::Left, true, true});
+      ui.Text({area.x + 8.0f, y, innerWidth, noteHeights[i]}, snapshot.notes[i],
+              {FontRole::Small, theme::kTextDim, Align::Left, true, true});
       y += noteHeights[i];
     }
   }
-  y += 12;
-  ui.SectionLabel({area.x, y, area.w - 10, 30}, L"SIMULATE AN ACTIVE-PROFILE SLOT"); y += 36;
+  y += 14.0f;
+
+  // Troubleshooting Guidance Section (Item 9)
+  ui.SectionLabel({area.x, y, area.w - 10.0f, 26.0f}, L"TIMING GUIDANCE & TROUBLESHOOTING");
+  y += 30.0f;
+
+  struct GuideCard {
+    const wchar_t* symptom;
+    const wchar_t* solution;
+  };
+  const GuideCard guides[] = {
+    {L"Missing characters at the beginning of a message?",
+     L"Increase Chat-Open Delay (Settings → Timing). Rocket League needs a few extra milliseconds to open the chat box before characters can be typed."},
+    {L"Characters missing, dropped, or arriving out of order?",
+     L"Increase Character Delay (Settings → Timing). Some keyboards and game engines drop keystrokes sent faster than 15–20 ms per character."},
+    {L"Message types completely but is never sent / Enter does not submit?",
+     L"Increase Pre-Send Delay (Settings → Timing). The game requires a brief pause after the last character before accepting the Enter key."},
+    {L"Duplicate characters or unintended triggers?",
+     L"Reduce delay randomization (jitter) or ensure you are not physically holding a key down while Chatter types."},
+    {L"Rocket League is open but Chatter says 'Waiting for focus'?",
+     L"Verify Rocket League is running in Borderless or Windowed mode. Exclusive fullscreen blocks external overlays."}
+  };
+
+  size_t gIdx = 0;
+  for (const auto& g : guides) {
+    Rect gCard{area.x, y, area.w - 10.0f, 62.0f};
+    y += 70.0f;
+    ui.Card(Id2("test.guide", gIdx++), gCard, false);
+    Rect gi = gCard.inset(10.0f);
+    ui.Text(gi.CutTop(20.0f), g.symptom, {FontRole::BodyStrong, theme::kWarning});
+    ui.Text(gi, g.solution, {FontRole::Small, theme::kTextDim, Align::Left, true, true});
+  }
+  y += 12.0f;
+
+  // Active Profile Slots Simulation
+  ui.SectionLabel({area.x, y, area.w - 10.0f, 28.0f}, L"SIMULATE ACTIVE-PROFILE SLOTS");
+  y += 32.0f;
+
   if (profile) {
     for (const auto& slot : profile->slots) {
-      Rect card{area.x, y, area.w - 10, 58}; y += 68;
+      Rect card{area.x, y, area.w - 10.0f, 56.0f};
+      y += 64.0f;
       ui.Card(Id2("test.slot", slot.id), card, false);
-      Rect row = card.inset(12);
-      Rect simulate = row.CutRight(110);
-      row.CutRight(12);
-      ui.Text(row, slot.name + L"  ·  " + HotkeyDisplay(slot.bind) + L"  ·  " + ChannelShortName(slot.channel), {FontRole::Body});
+      Rect row = card.inset(12.0f);
+      Rect simulate = row.CutRight(110.0f);
+      row.CutRight(12.0f);
+
+      const std::wstring bindStr = HotkeyDisplay(slot.bind, ctx.config.settings().controllerNamingStyle);
+      ui.Text(row, slot.name + L"  ·  " + bindStr + L"  ·  " + ChannelShortName(slot.channel), {FontRole::Body});
+
       if (ui.Button(Id2("test.simulate", slot.id), simulate, L"Simulate", {.enabled = enabled && slot.enabled})) {
-        // Recheck the service at the action boundary. UI buttons must never enter the
-        // real sender, even if test mode changes while rendering.
         if (ctx.chat.testMode()) {
           const auto result = ctx.chat.Trigger(slot.id, TriggerSource::Ui);
           if (!result.accepted) ctx.host.Toast(BlockReasonText(result.reason), ToastKind::Warning);
@@ -87,4 +158,5 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
   ui.EndScroll();
 }
+
 }  // namespace chatter::ui

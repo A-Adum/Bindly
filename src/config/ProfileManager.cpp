@@ -32,7 +32,6 @@ std::wstring NewId(const Config& config) {
   } while (std::any_of(config.profiles.begin(),config.profiles.end(),[&](const Profile& p) { return p.id == id; }));
   return id;
 }
-uint64_t BindId(const Hotkey& key) { return (static_cast<uint64_t>(key.mods) << 32) | key.vk; }
 bool PositiveId(const json::Value& value) {
   if (!value.isNumber()) return false;
   const auto n = value.asDouble();
@@ -52,7 +51,7 @@ bool ValidateImport(const json::Value& value, const Hotkey& cancel, std::wstring
     return false;
   }
   std::unordered_set<uint32_t> ids;
-  std::unordered_set<uint64_t> binds;
+  std::unordered_set<BindingKey> binds;
   for (const auto& slot : value[L"slots"].items()) {
     if (!slot.isObject() || !PositiveId(slot[L"id"]) || !PlainText(slot[L"name"],80,true) ||
         !PlainText(slot[L"message"],500,false) || !slot[L"bind"].isString() || !slot[L"enabled"].isBool() ||
@@ -68,7 +67,7 @@ bool ValidateImport(const json::Value& value, const Hotkey& cancel, std::wstring
     if ((!token.empty() && !bind.valid()) || !ValidateHotkey(bind).empty()) {
       error = L"Profile contains an invalid or reserved hotkey."; return false;
     }
-    if (bind.valid() && (bind == cancel || !binds.insert(BindId(bind)).second)) {
+    if (bind.valid() && (bind == cancel || !binds.insert(bind.bindingKey()).second)) {
       error = L"Profile contains duplicate hotkeys or conflicts with the cancel hotkey (disabled slots also count).";
       return false;
     }
@@ -242,18 +241,87 @@ void ProfileManager::ResetSlot(uint32_t slotId) {
   *slot = std::move(replacement);
   config_.MarkDirty();
 }
+
+uint32_t ProfileManager::DuplicateSlot(uint32_t slotId) {
+  auto* profile = config_.activeProfile();
+  if (!profile) return 0;
+  const auto it = std::find_if(profile->slots.begin(), profile->slots.end(),
+                               [&](const QuickChatSlot& s) { return s.id == slotId; });
+  if (it == profile->slots.end()) return 0;
+  QuickChatSlot copy = *it;
+
+  std::unordered_set<uint32_t> used;
+  for (const auto& s : profile->slots) used.insert(s.id);
+  uint32_t id = profile->nextSlotId ? profile->nextSlotId : 1;
+  const auto start = id;
+  while (used.count(id)) { id = id == UINT32_MAX ? 1 : id + 1; if (id == start) return 0; }
+
+  copy.id = id;
+  copy.name = copy.name + L" (Copy)";
+  copy.bind = {};
+  profile->slots.push_back(std::move(copy));
+  used.insert(id);
+
+  uint32_t next = id == UINT32_MAX ? 1 : id + 1;
+  while (used.count(next)) { next = next == UINT32_MAX ? 1 : next + 1; if (next == id) { next = 0; break; } }
+  profile->nextSlotId = next;
+  config_.MarkDirty();
+  return id;
+}
+
+bool ProfileManager::CopySlotToProfile(uint32_t slotId, const std::wstring& targetProfileId) {
+  auto* sourceProfile = config_.activeProfile();
+  if (!sourceProfile) return false;
+  const auto it = std::find_if(sourceProfile->slots.begin(), sourceProfile->slots.end(),
+                               [&](const QuickChatSlot& s) { return s.id == slotId; });
+  if (it == sourceProfile->slots.end()) return false;
+  auto* targetProfile = Find(targetProfileId);
+  if (!targetProfile || targetProfile == sourceProfile) return false;
+
+  QuickChatSlot copy = *it;
+  std::unordered_set<uint32_t> used;
+  for (const auto& s : targetProfile->slots) used.insert(s.id);
+  uint32_t id = targetProfile->nextSlotId ? targetProfile->nextSlotId : 1;
+  const auto start = id;
+  while (used.count(id)) { id = id == UINT32_MAX ? 1 : id + 1; if (id == start) return false; }
+
+  copy.id = id;
+  for (const auto& s : targetProfile->slots) {
+    if (s.bind.valid() && s.bind == copy.bind) { copy.bind = {}; break; }
+  }
+  targetProfile->slots.push_back(std::move(copy));
+  used.insert(id);
+
+  uint32_t next = id == UINT32_MAX ? 1 : id + 1;
+  while (used.count(next)) { next = next == UINT32_MAX ? 1 : next + 1; if (next == id) { next = 0; break; } }
+  targetProfile->nextSlotId = next;
+  config_.MarkDirty();
+  return true;
+}
+
+bool ProfileManager::MoveSlotToProfile(uint32_t slotId, const std::wstring& targetProfileId) {
+  if (!CopySlotToProfile(slotId, targetProfileId)) return false;
+  return RemoveSlot(slotId);
+}
 std::vector<BindConflict> ProfileManager::Conflicts() const {
   const auto* profile = config_.activeProfile();
   if (!profile) return {};
   std::vector<BindConflict> groups;
-  std::unordered_map<uint64_t,size_t> indices;
+  std::unordered_map<BindingKey, size_t> indices;
+  const auto& s = config_.settings();
   for (const auto& slot : profile->slots) {
     if (!slot.bind.valid()) continue;
-    const auto [it,inserted] = indices.emplace(BindId(slot.bind),groups.size());
-    if (inserted) groups.push_back({slot.bind,{},slot.bind == config_.settings().cancelHotkey});
+    const bool reserved = (slot.bind == s.cancelHotkey ||
+                           slot.bind == s.nextProfileHotkey ||
+                           slot.bind == s.prevProfileHotkey ||
+                           (s.enableRadialMenu && slot.bind == s.radialHotkey));
+    const auto [it, inserted] = indices.emplace(slot.bind.bindingKey(), groups.size());
+    if (inserted) groups.push_back({slot.bind, {}, reserved});
     groups[it->second].slotIds.push_back(slot.id);
   }
-  groups.erase(std::remove_if(groups.begin(),groups.end(),[](const BindConflict& c) { return !c.withCancel && c.slotIds.size() < 2; }),groups.end());
+  groups.erase(std::remove_if(groups.begin(), groups.end(), [](const BindConflict& c) {
+    return !c.withCancel && c.slotIds.size() < 2;
+  }), groups.end());
   return groups;
 }
 bool ProfileManager::SlotHasConflict(uint32_t slotId) const {
@@ -267,7 +335,11 @@ std::wstring ProfileManager::CanAssignBind(uint32_t slotId, const Hotkey& key) c
   const auto invalid = ValidateHotkey(key);
   if (!invalid.empty()) return invalid;
   if (!key.valid()) return L"";
-  if (key == config_.settings().cancelHotkey) return L"This binding is reserved for Cancel.";
+  const auto& s = config_.settings();
+  if (key == s.cancelHotkey) return L"This binding is reserved for Cancel.";
+  if (key == s.nextProfileHotkey) return L"This binding is reserved for Next Profile.";
+  if (key == s.prevProfileHotkey) return L"This binding is reserved for Previous Profile.";
+  if (s.enableRadialMenu && key == s.radialHotkey) return L"This binding is reserved for the Radial Quick Chat menu.";
   const auto* profile = config_.activeProfile();
   if (!profile) return L"No active profile.";
   for (const auto& slot : profile->slots) if (slot.id != slotId && slot.bind == key)
