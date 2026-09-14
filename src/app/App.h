@@ -53,7 +53,7 @@ class App {
   inline static constexpr wchar_t kWindowClass[] = L"Chatter.MainWindow";
 
  private:
-  void OnHotkey(HotkeyKind kind, uint64_t token);
+  void OnHotkey(HotkeyKind kind);
 
   ConfigManager                       config_;
   ProfileManager                      profiles_{config_};

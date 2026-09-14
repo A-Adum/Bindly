@@ -42,17 +42,17 @@ void AboutPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   struct Section { const wchar_t* title; std::wstring text; };
   const Section sections[] = {
       {L"External input, not game integration",
-       L"Chatter is a standalone native Windows application. A deliberate configured hotkey opens your chosen chat channel, types your message, then presses Enter through Windows SendInput. It does not inject code, hook Rocket League, inspect or modify game memory, or read or edit game files."},
+       L"Chatter is a standalone native Windows application. A deliberate radial menu selection opens your chosen chat channel, types your message, then presses Enter through Windows SendInput. It does not inject code, hook Rocket League, inspect or modify game memory, or read or edit game files."},
       {L"Foreground safety is mandatory",
        L"Real output requires RocketLeague.exe to be the foreground application. Chatter checks focus during output and aborts if it changes. It never brings the game forward or sends into a background game window. Cooldowns and the emergency cancel bind help prevent unwanted repeated messages."},
       {L"What Chatter cannot know",
-       L"There is no game-state or chat-box access. Chatter cannot tell whether you are in a match, menu, replay, or an already-open chat box, and it cannot verify that a message arrived. Only activate a bind when the game is ready for chat. Configure the channel keys to match your in-game settings."},
+       L"There is no game-state or chat-box access. Chatter cannot tell whether you are in a match, menu, replay, or an already-open chat box, and it cannot verify that a message arrived. Only open the radial menu when the game is ready for chat. Configure the channel keys to match your in-game settings."},
       {L"Compatibility and rules",
        L"Keyboard layouts, game input handling, elevated processes and Windows security can affect synthetic input. Auto mode uses layout-aware keys with Unicode fallback; some game characters may still be unsupported. Test mode proves local sequencing, not game compatibility. Chatter is not affiliated with Psyonix or Epic Games and makes no anti-cheat or account-safety guarantees. Follow the game and tournament rules."},
       {L"Hotkeys and privacy",
        L"Keyboard shortcuts use Windows global hotkey registration. Extra mouse-button binds use an external Windows mouse hook; a temporary capture hook exists only while you explicitly set a bind. None of these hooks run inside the game. Raw captured keystrokes are not logged. Configuration and diagnostics are local; configuration contains your saved message text."},
       {L"Internal test mode",
-       L"Enable it deliberately on the Test page. Hotkeys and Simulate buttons then write only to Chatter’s internal test buffer, without synthetic keyboard input or clipboard use. Dashboard cards open editors and never send messages. Turn test mode off before using hotkeys in the game."},
+       L"Enable it deliberately on the Test page. The radial menu and Simulate buttons then write only to Chatter’s internal test buffer, without synthetic keyboard input or clipboard use. Dashboard cards open editors and never send messages. Turn test mode off before sending in the game."},
       {L"What's new in Chatter 1.1",
        L"• Canonical Controller Binding Identity: Fully fixed controller chord hashing and equality bug where different bindings collapsed to the same ID.\n"
        L"• Thread-Safe Gamepad Callbacks: Gamepad polling now posts custom messages to the UI message loop, preventing background-thread UI access.\n"

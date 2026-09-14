@@ -10,6 +10,14 @@ const wchar_t* ChannelDisplayName(ChatChannel c) {
 const wchar_t* TypingModeName(TypingMode m) {
   switch (m) { case TypingMode::Unicode: return L"Unicode"; case TypingMode::VirtualKey: return L"Virtual Key"; default: return L"Auto (layout-aware)"; }
 }
+std::wstring RadialPositionLabel(size_t slotIndex) {
+  static const wchar_t* kSectors[kRadialSectorCount] = {
+    L"Up", L"Up-Right", L"Right", L"Down-Right",
+    L"Down", L"Down-Left", L"Left", L"Up-Left"
+  };
+  return L"Wheel " + std::to_wstring(slotIndex / kRadialSectorCount + 1) + L" · " +
+         kSectors[slotIndex % kRadialSectorCount];
+}
 Config MakeDefaultConfig() {
   Config c;
   const wchar_t* profileNames[] = {L"Default", L"Ranked", L"Casual", L"Tournament", L"Funny", L"Team"};
@@ -29,8 +37,6 @@ Config MakeDefaultConfig() {
       slot.id = static_cast<uint32_t>(i + 1);
       slot.name = messages[i];
       slot.message = messages[i];
-      // Two rows of modified digits: no default bind consumes a driving control.
-      slot.bind = {static_cast<uint32_t>('1' + i % 8), i < 8 ? Mod::Ctrl : Mod::Ctrl | Mod::Shift};
       slot.channel = p == 5 || (i >= 8 && i <= 13) ? ChatChannel::Team : ChatChannel::All;
       profile.slots.push_back(std::move(slot));
     }

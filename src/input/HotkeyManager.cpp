@@ -48,7 +48,7 @@ void HotkeyManager::UnregisterAll() {
   registeredIds_.clear(); status_.clear();
   if (mouseHook_) { UnhookWindowsHookEx(mouseHook_); mouseHook_ = nullptr; }
   gamepad_.ClearBindings();
-  // Stale posted WM_HOTKEY must never resolve to a new profile's slot.
+  // Stale posted WM_HOTKEY must never resolve to a rebound action.
   if (window_) { MSG m; while (PeekMessageW(&m, window_, WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {} }
 }
 void HotkeyManager::SetBindings(std::vector<HotkeyRequest> requests) {
@@ -60,7 +60,7 @@ void HotkeyManager::ApplyBindings() {
   status_.clear(); registeredIds_.clear();
   std::vector<GamepadBind> gpBinds;
   for (const auto& req : requests_) {
-    HotkeyStatus s{req.kind, req.key, req.token, false, ValidateHotkey(req.key)};
+    HotkeyStatus s{req.kind, req.key, false, ValidateHotkey(req.key)};
     if (std::count_if(requests_.begin(), requests_.end(), [&](const auto& b) {
           return b.key == req.key;
         }) > 1) s.error = L"Duplicate binding; resolve every conflict";
@@ -68,7 +68,7 @@ void HotkeyManager::ApplyBindings() {
     if (req.key.isGamepad()) {
       if (s.error.empty()) {
         s.registered = true;
-        gpBinds.push_back({req.key.gamepadButtons, req.token, req.kind});
+        gpBinds.push_back({req.key.gamepadButtons, req.kind});
       }
       status_.push_back(std::move(s));
       registeredIds_.push_back(0);
@@ -101,13 +101,6 @@ void HotkeyManager::RefreshMouseHook() {
   if (needed && !mouseHook_) for (auto& s : status_) if (IsMouseVk(s.key.vk)) {
     s.registered = false; s.error = L"Windows refused side-button registration";
   }
-}
-const HotkeyStatus* HotkeyManager::StatusFor(uint64_t token) const {
-  for (const auto& s : status_) if (s.kind == HotkeyKind::QuickChat && s.token == token) return &s;
-  return nullptr;
-}
-bool HotkeyManager::IsRegistered(uint64_t token) const {
-  auto s = StatusFor(token); return s && s->registered;
 }
 int HotkeyManager::failureCount() const {
   return static_cast<int>(std::count_if(status_.begin(), status_.end(), [](const auto& s) {
@@ -196,7 +189,7 @@ void HotkeyManager::OnHotkey(int id) {
   if (capturing_) return;
   for (size_t i = 0; i < registeredIds_.size(); ++i) if (registeredIds_[i] == id) {
     auto s = status_[i];
-    if (s.registered && onTrigger_) onTrigger_(s.kind, s.token);
+    if (s.registered && onTrigger_) onTrigger_(s.kind);
     return;
   }
 }
@@ -213,11 +206,7 @@ LRESULT HotkeyManager::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_TIMER && wp == kCaptureTimer) { CancelCapture(); return 0; }
   if (msg == kCaptureDone) { FinishCapture(wp != 0 && capturedKey_.valid(), capturedKey_); return 0; }
   if (msg == WM_CHATTER_GAMEPAD_TRIGGER) {
-    if (!capturing_ && onTrigger_) {
-      auto kind = static_cast<HotkeyKind>(wp);
-      uint64_t token = static_cast<uint64_t>(lp);
-      onTrigger_(kind, token);
-    }
+    if (!capturing_ && onTrigger_) onTrigger_(static_cast<HotkeyKind>(wp));
     return 0;
   }
   if (msg == WM_CHATTER_GAMEPAD_CAPTURE) {
@@ -233,7 +222,7 @@ LRESULT HotkeyManager::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
   }
   if (msg == kMouseTrigger) {
     if (!capturing_ && lp == nextId_ && wp < status_.size()) {
-      auto s = status_[wp]; if (s.registered && onTrigger_) onTrigger_(s.kind, s.token);
+      auto s = status_[wp]; if (s.registered && onTrigger_) onTrigger_(s.kind);
     }
     return 0;
   }

@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "app/App.h"
+#include "ui/RadialInput.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
 
@@ -133,6 +134,8 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   currentPage_ = 0;
   totalPages_ = std::max(1, static_cast<int>((slotCount + 7) / 8));
   prevButtons_ = app_.hotkeys().GamepadButtons();
+  sawChordHeld_ = false;
+  openedAtMs_ = GetTickCount64();
   visible_ = true;
 
   // Compute scaled size
@@ -212,6 +215,7 @@ void RadialWindow::Hide() {
   KillTimer(hwnd_, kInputTimer);
   KillTimer(hwnd_, kPreviewTimer);
   ShowWindow(hwnd_, SW_HIDE);
+  app_.hotkeys().ClearRadialOwner();
 }
 
 int RadialWindow::CalculateSector(float x, float y) const {
@@ -236,15 +240,33 @@ void RadialWindow::UpdateInput() {
   }
   prevButtons_ = buttons;
 
-  // Activation chord hold check (unless in preview mode)
-  if (!previewMode_) {
-    const auto& radialKey = app_.config().settings().radialHotkey;
-    if (radialKey.isGamepad()) {
-      if ((buttons & radialKey.gamepadButtons) != radialKey.gamepadButtons) {
-        CloseAndTrigger();
-        return;
-      }
-    }
+  const auto& radialKey = app_.config().settings().radialHotkey;
+  RadialInputSnapshot snap;
+  snap.previewMode = previewMode_;
+  snap.chordIsGamepad = radialKey.isGamepad();
+  snap.ownerConnected = app_.hotkeys().IsRadialOwnerConnected();
+  snap.chordHeld = snap.chordIsGamepad && radialKey.gamepadButtons != 0 &&
+                   (buttons & radialKey.gamepadButtons) == radialKey.gamepadButtons;
+  snap.sawChordHeld = sawChordHeld_;
+  snap.elapsedMs = GetTickCount64() - openedAtMs_;
+  if (snap.chordHeld) sawChordHeld_ = true;
+
+  if (RadialOwnerLost(snap)) {
+    LogInfo(L"radial", L"Owning controller lost; cancelling radial interaction");
+    Hide();
+    return;
+  }
+  switch (DecideRadial(snap)) {
+    case RadialDecision::Send:
+      CloseAndTrigger();
+      return;
+    case RadialDecision::Cancel:
+      LogDebug(L"radial", L"Activation chord never held within %llu ms; closing",
+               snap.graceMs);
+      Hide();
+      return;
+    case RadialDecision::Keep:
+      break;
   }
 
   int prev = selectedSegment_;

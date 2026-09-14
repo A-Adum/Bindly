@@ -1,13 +1,13 @@
 // Chatter - message execution.
 //
 // One worker thread, one message at a time. Every gate is evaluated on the UI thread in
-// Trigger() (master switch, slot state, bind conflicts, cooldowns, busy/queue policy),
-// then an immutable job carrying its own copy of the relevant settings is handed to the
-// worker, so the worker never reads live configuration.
+// Trigger() (master switch, slot state, cooldowns, busy/queue policy), then an immutable
+// job carrying its own copy of the relevant settings is handed to the worker, so the
+// worker never reads live configuration.
 //
 // Nothing here can send a message without an explicit user activation: there is no timer,
-// no schedule, no game-event trigger. Trigger() is only ever called from a registered
-// hotkey, a tray command, or a button the user clicked.
+// no schedule, no game-event trigger. Trigger() is only ever called from the radial menu
+// the user opened, or from a Test-mode Simulate button the user clicked.
 #pragma once
 
 #include <windows.h>
@@ -31,7 +31,8 @@
 
 namespace chatter {
 
-enum class TriggerSource { Hotkey, Controller, Radial, Ui, Tray };
+// Quick chats are radial-only in production. Ui exists solely for Test mode simulation.
+enum class TriggerSource { Radial, Ui };
 
 enum class ExecPhase { Idle, OpeningChat, Typing, WaitingBeforeSend, Sending, Complete, Cancelled, Cooldown };
 
@@ -51,8 +52,6 @@ enum class BlockReason {
   None,
   MasterDisabled,
   SlotDisabled,
-  NoBind,
-  BindConflict,
   EmptyMessage,
   Busy,
   QueueFull,
@@ -133,9 +132,8 @@ class QuickChatManager {
     Hotkey       chatKey;
     Settings     settings;
     bool         test = false;
-    TriggerSource source = TriggerSource::Hotkey;
+    TriggerSource source = TriggerSource::Radial;
     std::wstring cooldownKey;
-    Hotkey triggerKey;
     HWND target = nullptr;
     uint64_t generation = 0;
   };

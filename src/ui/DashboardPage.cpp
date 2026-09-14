@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "app/App.h"
-#include "input/KeyNames.h"
 
 namespace chatter::ui {
 
@@ -88,11 +87,11 @@ void DashboardPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   metricsRow.CutLeft(cardGap);
   ui.Card(Hash("dash.m3"), c3, false);
   Rect c3In = c3.inset(12.0f);
-  ui.Text(c3In.CutTop(18.0f), L"ACTIVE BINDS", {FontRole::Caption, theme::kTextMuted});
+  ui.Text(c3In.CutTop(18.0f), L"CONTROL BINDS", {FontRole::Caption, theme::kTextMuted});
   int failCount = ctx.hotkeys.failureCount();
   ui.Text(c3In.CutTop(24.0f), std::to_wstring(ctx.hotkeys.status().size()) + L" registered",
           {FontRole::Heading, failCount > 0 ? theme::kWarning : theme::kText});
-  ui.Text(c3In, failCount > 0 ? std::to_wstring(failCount) + L" conflicts disabled" : L"All bindings ready",
+  ui.Text(c3In, failCount > 0 ? std::to_wstring(failCount) + L" conflicts disabled" : L"Radial, profiles, cancel",
           {FontRole::Small, failCount > 0 ? theme::kWarning : theme::kTextDim});
 
   // Card 4: Session Activity
@@ -163,7 +162,7 @@ void DashboardPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
         phaseLabel = L"Internal Test Mode active — output simulated locally";
         phaseColor = theme::kAccent;
       } else if (!game.foreground) {
-        phaseLabel = game.running ? L"Waiting for Rocket League focus to activate hotkeys" : L"Launch Rocket League to send quick chats";
+        phaseLabel = game.running ? L"Waiting for Rocket League focus to activate the radial menu" : L"Launch Rocket League to send quick chats";
         phaseColor = theme::kTextDim;
       } else {
         phaseLabel = L"Ready for hotkey activation";
@@ -196,7 +195,7 @@ void DashboardPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect actInner = actCard.inset(10.0f);
 
   if (activities.empty()) {
-    ui.Text(actInner, L"No messages sent yet this session. Press any configured hotkey in-game.",
+    ui.Text(actInner, L"No messages sent yet this session. Hold the radial chord in-game.",
             {FontRole::Small, theme::kTextDim, Align::Center});
   } else {
     const float aScroll = ui.BeginScroll(Hash("dash.act.scroll"), actInner, static_cast<float>(activities.size()) * 26.0f);
@@ -252,11 +251,9 @@ void DashboardPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     ui.Text(content.CutTop(25), slot.name, {FontRole::Heading});
     ui.Text(content.CutTop(36), slot.message.empty() ? L"Add your message…" : slot.message,
             {FontRole::Body, slot.enabled ? theme::kTextDim : theme::kTextMuted});
-    const std::wstring bind = slot.enabled
-        ? HotkeyDisplay(slot.bind, config.settings.controllerNamingStyle)
-        : L"Disabled";
-    ui.Badge({content.x, content.y + 8, std::min(content.w * 0.65f, ui.BadgeWidth(bind)), 23},
-             bind, theme::kAccentSoft, theme::kAccent);
+    const std::wstring position = slot.enabled ? RadialPositionLabel(i) : L"Disabled";
+    ui.Badge({content.x, content.y + 8, std::min(content.w * 0.65f, ui.BadgeWidth(position)), 23},
+             position, theme::kAccentSoft, theme::kAccent);
     ui.Text({content.x + content.w * 0.65f, content.y + 8, content.w * 0.35f, 23}, ChannelShortName(slot.channel),
             {FontRole::Small, theme::kTextDim, Align::Right});
   }

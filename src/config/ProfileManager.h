@@ -9,13 +9,6 @@
 
 namespace chatter {
 
-// A bind used by more than one slot (including disabled slots), or the cancel hotkey.
-struct BindConflict {
-  Hotkey                key;
-  std::vector<uint32_t> slotIds;       // offending slots inside the active profile
-  bool                  withCancel = false;
-};
-
 class ProfileManager {
  public:
   explicit ProfileManager(ConfigManager& config) : config_(config) {}
@@ -43,12 +36,6 @@ class ProfileManager {
   uint32_t       DuplicateSlot(uint32_t slotId);
   bool           CopySlotToProfile(uint32_t slotId, const std::wstring& targetProfileId);
   bool           MoveSlotToProfile(uint32_t slotId, const std::wstring& targetProfileId);
-  // --- validation ---
-  // All bound slots count, including disabled slots. These queries never log.
-  std::vector<BindConflict> Conflicts() const;
-  bool                      SlotHasConflict(uint32_t slotId) const;
-  // Empty when assignable; excludes the slot being edited. An empty bind unbinds it.
-  std::wstring              CanAssignBind(uint32_t slotId, const Hotkey& key) const;
 
  private:
   ConfigManager& config_;

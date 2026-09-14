@@ -14,7 +14,10 @@ Chatter is **100% external** to Rocket League:
 * **No BakkesMod requirement**: Works standalone.
 * **No anti-cheat bypass**: Rocket League is treated like any standard foreground Windows application.
 
-When a configured quick-chat binding (keyboard hotkey, mouse side button, or controller button/chord) is triggered:
+Quick chats are sent from the radial wheel: hold the radial activation chord, tilt the stick or D-pad to a
+segment, and release. Only the control actions (radial activation, next/previous profile, emergency cancel)
+and the in-game chat channel keys are individually bindable, so a profile can hold far more messages than a
+keyboard could ever bind. When a message is selected:
 1. **Foreground Verification**: Confirms `RocketLeague.exe` is the currently active foreground application.
 2. **Chat Opener**: Sends the configured in-game chat key (default `T` for All Chat, `Y` for Team Chat).
 3. **Pacing Delay**: Waits a configurable delay (`chatOpenDelayMs`).
@@ -28,13 +31,19 @@ If window focus changes away from Rocket League at any point during typing, the 
 
 ## Chatter 1.1 Features
 
-* **Dedicated Visual Controller Binding Editor**:
+* **Radial-Only Quick Chats**:
+  * Messages have no individual hotkeys; a slot's order in the profile is its wheel position (8 per wheel, unlimited wheels).
+  * Add as many messages as you like without ever running out of free keys or conflicting with driving controls.
+* **Dedicated Visual Controller Binding Editor** (for the four control binds):
   * Interactive vector controller diagram for Xbox and PlayStation controllers.
   * Visual button lighting on physical controller button presses.
   * Point-and-click chord construction, chord conflict detection, and recommended preset layouts.
   * Controller naming style toggle (Xbox: `A, B, X, Y, LB, RB, View` vs PlayStation: `Cross, Circle, Square, Triangle, L1, R1, Share`).
+* **Deterministic Chord Resolution**:
+  * A short (≈50 ms) window resolves overlapping chords, so `Back` never fires when you meant `Back + RB`.
+  * Per-controller state keyed by SDL instance ID, analog trigger hysteresis, and radial ownership locked to the controller that opened the wheel.
 * **Profile-Switch Bindings**:
-  * Configurable hotkeys (default: `Back + RB` / `Back + LB`) to cycle active profiles in-match with instant UI toast and tray feedback.
+  * Configurable binds (default: `Back + RB` / `Back + LB`) to cycle active profiles in-match with instant UI toast and tray feedback.
 * **External Radial Quick-Chat Wheel Overlay**:
   * Optional transparent circular overlay centered on Rocket League.
   * Hold activation button, tilt stick or D-pad towards any of the 8 message segments, and release to send.
@@ -52,7 +61,7 @@ If window focus changes away from Rocket League at any point during typing, the 
   * Full configuration export and import with `.bak` safety backups.
   * Automatic and manual update checking via GitHub Releases.
 * **Live Dashboard**:
-  * Real-time metrics for Rocket League focus, controller connectivity, active binds, and session stats.
+  * Real-time metrics for Rocket League focus, controller connectivity, control binds, and session stats.
   * Live typing progression (Opening chat, Typing X/Y, Pre-send wait, Sending, Cooldown).
   * Privacy-focused recent activity history (no message contents logged).
 * **Crash-Safe Configuration**:

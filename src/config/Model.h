@@ -50,7 +50,7 @@ enum class InputDevice : uint8_t {
   Gamepad = 1,
 };
 
-enum class HotkeyKind { QuickChat, Cancel, NextProfile, PrevProfile, RadialMenu };
+enum class HotkeyKind { Cancel, NextProfile, PrevProfile, RadialMenu };
 
 enum class AppTheme : int {
   ElectricBlue = 0,
@@ -130,11 +130,14 @@ enum class TypingMode : int {
   Unicode = 1,     // always KEYEVENTF_UNICODE
   VirtualKey = 2,  // always layout-mapped virtual keys, unmappable characters are skipped
 };
+// A quick chat lives at a position on the radial wheel. Its index inside the profile's
+// slot vector is its wheel position: wheel = index / 8, sector = index % 8.
+// Quick chats are intentionally NOT individually bindable; the radial menu is the only
+// way to send them, so a profile can hold far more messages than a keyboard could bind.
 struct QuickChatSlot {
   uint32_t     id = 0;   // stable id, unique inside its profile
   std::wstring name;
   std::wstring message;
-  Hotkey       bind;
   ChatChannel  channel = ChatChannel::All;
   bool         enabled = true;
 };
@@ -185,8 +188,9 @@ struct Settings {
   bool       notifyOnSend = false;
   TypingMode typingMode = TypingMode::Auto;
   bool       closeToTray = false;
-  int        controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
-  AppTheme   appTheme = AppTheme::ElectricBlue;
+  int          controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
+  std::wstring preferredController = L"auto"; // "auto" or specific device name
+  AppTheme     appTheme = AppTheme::ElectricBlue;
 
   // --- Window & session state ---
   int  windowX = -1;
@@ -214,6 +218,10 @@ struct Config {
 
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"
 const wchar_t* ChannelDisplayName(ChatChannel c); // "All Chat" / "Team Chat" / "Party Chat"
+// "Wheel 1 · Up" — where this slot index sits on the radial menu.
+std::wstring RadialPositionLabel(size_t slotIndex);
+// 8 sectors per radial wheel page.
+constexpr size_t kRadialSectorCount = 8;
 const wchar_t* TypingModeName(TypingMode m);
 
 // Builds the stock configuration: six profiles (Default, Ranked, Casual, Tournament,

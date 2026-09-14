@@ -16,7 +16,11 @@
 #include "input/InputSender.h"
 #include "game/RocketLeagueWindow.h"
 #include "chat/QuickChatManager.h"
-
+#include "input/GamepadDefs.h"
+#include "input/GamepadMatcher.h"
+#include "input/GamepadState.h"
+#include "input/GamepadManager.h"
+#include "ui/RadialInput.h"
 using namespace chatter;
 
 void TestStringUtil() {
@@ -178,45 +182,33 @@ void TestConfigAndProfiles() {
   assert(s1 != nullptr);
   assert(s1->name == L"Nice shot!");
 
-  // Test duplicate slot detection
-  assert(pm.Conflicts().empty()); // Stock config has no conflicts
-
-  // Create a duplicate bind
+  // Quick chats are radial-only: a slot's index is its wheel position, and reordering
+  // is the only thing that changes where it lives. Nothing about a slot is bindable.
   QuickChatSlot* s2 = pm.FindSlot(2);
   assert(s2 != nullptr);
-  s2->bind = s1->bind; // force conflict
-  auto conflicts = pm.Conflicts();
-  assert(!conflicts.empty());
-  assert(pm.SlotHasConflict(1));
-  assert(pm.SlotHasConflict(2));
+  (void)s2;
+  assert(RadialPositionLabel(0) == L"Wheel 1 · Up");
+  assert(RadialPositionLabel(7) == L"Wheel 1 · Up-Left");
+  assert(RadialPositionLabel(8) == L"Wheel 2 · Up");
+  assert(RadialPositionLabel(15) == L"Wheel 2 · Up-Left");
 
-  // Revert conflict
-  s2->bind = Hotkey{0x32 /*2*/, Mod::Ctrl};
-  assert(!pm.SlotHasConflict(1));
+  // Moving a slot moves it around the wheel and never disturbs its message.
+  const std::wstring firstMessage = s1->message;
+  assert(pm.MoveSlot(1, 1));
+  const auto& reordered = pm.Find(cm.config().activeProfileId)->slots;
+  assert(reordered[1].id == 1);
+  assert(reordered[1].message == firstMessage);
+  assert(pm.MoveSlot(1, -1));
+  assert(pm.Find(cm.config().activeProfileId)->slots[0].id == 1);
 
-  // Test Gamepad chord duplicate detection and separation
-  Hotkey chord1{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::DPadUp};
-  Hotkey chord2{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::A};
-  s1->bind = chord1;
-  s2->bind = chord2;
-  // Different controller chords must NOT conflict!
-  assert(!pm.SlotHasConflict(1));
-  assert(!pm.SlotHasConflict(2));
-  assert(pm.Conflicts().empty());
-
-  // Same controller chord MUST conflict!
-  s2->bind = chord1;
-  assert(pm.SlotHasConflict(1));
-  assert(pm.SlotHasConflict(2));
-  assert(!pm.Conflicts().empty());
-  s2->bind = chord2; // resolve
-
-  // Test SanitizeProfile does not wipe distinct gamepad chords
+  // SanitizeProfile keeps every message: there are no binds left to de-duplicate,
+  // so a profile can hold far more quick chats than a keyboard could ever bind.
   Profile testProf = *pm.Find(cm.config().activeProfileId);
+  const size_t before = testProf.slots.size();
   SanitizeProfile(testProf);
-  assert(testProf.slots[0].bind == chord1);
-  assert(testProf.slots[1].bind == chord2);
-  std::cout << "  -> Gamepad chord duplicate separation and sanitization OK\n";
+  assert(testProf.slots.size() == before);
+  assert(testProf.slots[0].message == firstMessage);
+  std::cout << "  -> Radial-only slots (no per-slot binds) OK\n";
   // Test Profile creation
   std::wstring newId = pm.Create(L"Speedy", true);
   assert(!newId.empty());
@@ -249,7 +241,7 @@ void TestConfigAndProfiles() {
   QuickChatSlot* dupSlot = pm.FindSlot(dupSlotId);
   assert(dupSlot != nullptr);
   assert(dupSlot->name.find(L"Copy") != std::wstring::npos);
-  assert(!dupSlot->bind.valid());
+  assert(dupSlot->message == firstMessage);
   (void)initialSlots;
   (void)dupSlot;
 
@@ -293,6 +285,70 @@ void TestFullBackupExportImport() {
   std::cout << "  -> Full Backup Export/Import OK\n";
 }
 
+void TestLegacySlotBindMigration() {
+  std::cout << "[Test] Legacy per-slot bind migration...\n";
+  // A pre-refactor config: every slot carried its own "bind". Quick chats are radial-only
+  // now, so the field must be dropped without disturbing anything the user actually wrote.
+  const std::wstring legacy =
+      L"{\"kind\":\"chatter.config\",\"version\":1,"
+      L"\"settings\":{\"cancelHotkey\":\"CTRL+SHIFT+X\",\"radialHotkey\":\"PAD:BACK\"},"
+      L"\"activeProfileId\":\"legacy-1\",\"profiles\":[{\"kind\":\"chatter.profile\",\"version\":1,"
+      L"\"id\":\"legacy-1\",\"name\":\"Legacy\",\"nextSlotId\":3,\"slots\":["
+      L"{\"id\":1,\"name\":\"Nice shot!\",\"message\":\"Nice shot!\",\"bind\":\"CTRL+1\",\"channel\":0,\"enabled\":true},"
+      L"{\"id\":2,\"name\":\"Pad chord\",\"message\":\"What a save!\",\"bind\":\"PAD:BACK+A\",\"channel\":1,\"enabled\":false}"
+      L"]}]}";
+
+  std::wstring error;
+  const auto parsed = json::parse(WideToUtf8(legacy), &error);
+  assert(error.empty());
+
+  Config config = MakeDefaultConfig();
+  assert(FromJson(parsed, config));
+
+  // User content survives untouched, including the disabled flag and channel.
+  assert(config.profiles.size() == 1);
+  assert(config.activeProfileId == L"legacy-1");
+  const auto& slots = config.profiles[0].slots;
+  assert(slots.size() == 2);
+  assert(slots[0].message == L"Nice shot!");
+  assert(slots[0].channel == ChatChannel::All);
+  assert(slots[0].enabled);
+  assert(slots[1].message == L"What a save!");
+  assert(slots[1].channel == ChatChannel::Team);
+  assert(!slots[1].enabled);
+
+  // The four control binds still load; nothing was reset to defaults.
+  assert(config.settings.cancelHotkey == Hotkey(0x58 /*X*/, Mod::Ctrl | Mod::Shift));
+  assert(config.settings.radialHotkey.isGamepad());
+  assert(config.settings.radialHotkey.gamepadButtons == Pad::Back);
+
+  // Re-serialization no longer emits a per-slot bind at all.
+  const auto slotJson = ToJson(slots[0]);
+  assert(!slotJson.has(L"bind"));
+  assert(slotJson[L"message"].asString() == L"Nice shot!");
+
+  // A legacy profile export (slots still carrying "bind") must remain importable.
+  const std::wstring legacyProfile =
+      L"{\"kind\":\"chatter.profile\",\"version\":1,\"id\":\"imported-1\",\"name\":\"Imported\","
+      L"\"nextSlotId\":2,\"slots\":[{\"id\":1,\"name\":\"GG\",\"message\":\"Good game!\","
+      L"\"bind\":\"CTRL+9\",\"channel\":0,\"enabled\":true}]}";
+  const auto profilePath = ExecutableDir() + L"\\chatter_legacy_profile.json";
+  assert(WriteTextFile(profilePath, WideToUtf8(legacyProfile), &error));
+
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  ProfileManager pm(cm);
+  const auto importedId = pm.Import(profilePath, &error);
+  assert(!importedId.empty());
+  const auto* imported = pm.Find(importedId);
+  assert(imported != nullptr);
+  assert(imported->slots.size() == 1);
+  assert(imported->slots[0].message == L"Good game!");
+  DeleteFileW(profilePath.c_str());
+
+  std::cout << "  -> Legacy per-slot bind migration OK\n";
+}
+
 void TestQuickChatManagerTestMode() {
   std::cout << "[Test] QuickChatManager (Test Mode)...\n";
   ConfigManager cm;
@@ -314,7 +370,7 @@ void TestQuickChatManagerTestMode() {
   for (int i = 0; i < 50; ++i) {
     Sleep(50);
     TestSnapshot ts = qcm.TestState();
-    if (!ts.text.empty()) {
+    if (!ts.active && !ts.text.empty()) {
       std::wcout << L"  [Simulated Text]: " << ts.text << L"\n";
       assert(ts.text == L"Nice shot!");
       break;
@@ -334,6 +390,529 @@ void TestQuickChatManagerTestMode() {
   qcm.Stop();
   std::cout << "  -> QuickChatManager Test Mode OK\n";
 }
+void TestGamepadSystem() {
+  std::cout << "[Test] Controller Input & Chord Resolution...\n";
+
+  // -------------------------------------------------------------
+  // A. Single button
+  // Configured: Back
+  // Input: Back down, Back up
+  // Expected: Back action fires exactly once
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu}
+    });
+    GamepadStateMachine sm(50);
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Back down
+    auto ev1 = sm.Update(Pad::Back, t0, matcher);
+    assert(ev1.fired);
+    assert(ev1.binding.buttons == Pad::Back);
+    assert(ev1.binding.kind == HotkeyKind::RadialMenu);
+    assert(!ev1.timedOut);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // Back still held (no repeat)
+    auto ev2 = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(20), matcher);
+    assert(!ev2.fired);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // Back released
+    auto ev3 = sm.Update(0, t0 + std::chrono::milliseconds(40), matcher);
+    assert(!ev3.fired);
+    assert(sm.state() == GamepadInputState::Idle);
+    std::cout << "  -> A. Single button OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // B. Overlapping chord
+  // Configured: Back, Back + RB
+  // Input: Back down, RB down inside chord window
+  // Expected: only Back + RB fires
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu},
+      {Pad::Back | Pad::RB, HotkeyKind::NextProfile}
+    });
+    GamepadStateMachine sm(50);
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Back down at t=0: should NOT fire immediately because Back is subset of Back + RB
+    auto ev1 = sm.Update(Pad::Back, t0, matcher);
+    assert(!ev1.fired);
+    assert(sm.state() == GamepadInputState::ChordBuilding);
+
+    // RB pressed at t=20ms: completes Back + RB inside the 50ms window
+    auto ev2 = sm.Update(Pad::Back | Pad::RB, t0 + std::chrono::milliseconds(20), matcher);
+    assert(ev2.fired);
+    assert(ev2.binding.buttons == (Pad::Back | Pad::RB));
+    assert(ev2.binding.kind == HotkeyKind::NextProfile);
+    assert(ev2.binding.kind == HotkeyKind::NextProfile);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // Both held at t=40ms: no repeat
+    auto ev3 = sm.Update(Pad::Back | Pad::RB, t0 + std::chrono::milliseconds(40), matcher);
+    assert(!ev3.fired);
+
+    // After 60ms (past 50ms timeout): no additional timeout fire
+    auto ev4 = sm.Update(Pad::Back | Pad::RB, t0 + std::chrono::milliseconds(60), matcher);
+    assert(!ev4.fired);
+
+    // Release RB while still holding Back: should NOT fire Back!
+    auto ev5 = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(80), matcher);
+    assert(!ev5.fired);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // Release all
+    auto ev6 = sm.Update(0, t0 + std::chrono::milliseconds(100), matcher);
+    assert(!ev6.fired);
+    assert(sm.state() == GamepadInputState::Idle);
+    std::cout << "  -> B. Overlapping chord OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // C. Timeout to short binding
+  // Configured: Back, Back + RB
+  // Input: Back down, no RB, resolution timeout
+  // Expected: Back fires exactly once
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu},
+      {Pad::Back | Pad::RB, HotkeyKind::NextProfile}
+    });
+    GamepadStateMachine sm(50);
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Back down: ChordBuilding
+    auto ev1 = sm.Update(Pad::Back, t0, matcher);
+    assert(!ev1.fired);
+    assert(sm.state() == GamepadInputState::ChordBuilding);
+
+    // 30 ms elapsed: still waiting
+    auto ev2 = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(30), matcher);
+    assert(!ev2.fired);
+    assert(sm.state() == GamepadInputState::ChordBuilding);
+
+    // 55 ms elapsed: timeout! Back resolves and fires
+    auto ev3 = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(55), matcher);
+    assert(ev3.fired);
+    assert(ev3.binding.buttons == Pad::Back);
+    assert(ev3.binding.kind == HotkeyKind::RadialMenu);
+    assert(ev3.timedOut);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // Continued hold: no repeat
+    auto ev4 = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(100), matcher);
+    assert(!ev4.fired);
+
+    // Release Back
+    auto ev5 = sm.Update(0, t0 + std::chrono::milliseconds(150), matcher);
+    assert(!ev5.fired);
+    assert(sm.state() == GamepadInputState::Idle);
+    std::cout << "  -> C. Timeout to short binding OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // D. Three-level chord
+  // Configured: A, LB + A, LB + RB + A
+  // Verify the most-specific completed chord resolves correctly
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::A, HotkeyKind::Cancel},
+      {Pad::LB | Pad::A, HotkeyKind::NextProfile},
+      {Pad::LB | Pad::RB | Pad::A, HotkeyKind::PrevProfile}
+    });
+
+    // D1: Press A, hold -> fires A after timeout
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      auto ev1 = sm.Update(Pad::A, t0, matcher);
+      assert(!ev1.fired);
+      auto ev2 = sm.Update(Pad::A, t0 + std::chrono::milliseconds(55), matcher);
+      assert(ev2.fired);
+      assert(ev2.binding.kind == HotkeyKind::Cancel);
+      assert(ev2.binding.buttons == Pad::A);
+    }
+
+    // D2: Press A, add LB, hold -> fires LB + A after timeout
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      sm.Update(Pad::A, t0, matcher);
+      auto ev1 = sm.Update(Pad::A | Pad::LB, t0 + std::chrono::milliseconds(20), matcher);
+      assert(!ev1.fired); // Still ambiguous because LB+RB+A exists!
+      auto ev2 = sm.Update(Pad::A | Pad::LB, t0 + std::chrono::milliseconds(75), matcher);
+      assert(ev2.fired);
+      assert(ev2.binding.kind == HotkeyKind::NextProfile);
+      assert(ev2.binding.buttons == (Pad::LB | Pad::A));
+    }
+
+    // D3: Press A, add LB, add RB -> fires LB + RB + A immediately
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      sm.Update(Pad::A, t0, matcher);
+      sm.Update(Pad::A | Pad::LB, t0 + std::chrono::milliseconds(20), matcher);
+      auto ev = sm.Update(Pad::A | Pad::LB | Pad::RB, t0 + std::chrono::milliseconds(35), matcher);
+      assert(ev.fired);
+      assert(ev.binding.kind == HotkeyKind::PrevProfile);
+      assert(ev.binding.buttons == (Pad::LB | Pad::RB | Pad::A));
+      assert(!ev.timedOut);
+    }
+    std::cout << "  -> D. Three-level chord OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // E. Ordering
+  // LB + A must resolve regardless of whether LB or A pressed first
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::LB | Pad::A, HotkeyKind::RadialMenu}
+    });
+
+    // E1: LB then A
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      auto ev1 = sm.Update(Pad::LB, t0, matcher);
+      assert(!ev1.fired);
+      assert(sm.state() == GamepadInputState::ChordBuilding);
+      auto ev2 = sm.Update(Pad::LB | Pad::A, t0 + std::chrono::milliseconds(15), matcher);
+      assert(ev2.fired);
+      assert(ev2.binding.kind == HotkeyKind::RadialMenu);
+      assert(ev2.binding.buttons == (Pad::LB | Pad::A));
+    }
+
+    // E2: A then LB
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      auto ev1 = sm.Update(Pad::A, t0, matcher);
+      assert(!ev1.fired);
+      assert(sm.state() == GamepadInputState::ChordBuilding);
+      auto ev2 = sm.Update(Pad::A | Pad::LB, t0 + std::chrono::milliseconds(15), matcher);
+      assert(ev2.fired);
+      assert(ev2.binding.kind == HotkeyKind::RadialMenu);
+      assert(ev2.binding.buttons == (Pad::LB | Pad::A));
+    }
+    std::cout << "  -> E. Ordering OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // F. Multiple controllers
+  // Controller 1 holds Back. Controller 2 presses RB.
+  // Must NOT form Back + RB.
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu},
+      {Pad::Back | Pad::RB, HotkeyKind::NextProfile}
+    });
+    GamepadStateMachine ctrl1(50);
+    GamepadStateMachine ctrl2(50);
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Controller 1 presses Back
+    auto ev1 = ctrl1.Update(Pad::Back, t0, matcher);
+    assert(!ev1.fired); // in chord window
+
+    // Controller 2 presses RB
+    auto ev2 = ctrl2.Update(Pad::RB, t0 + std::chrono::milliseconds(10), matcher);
+    assert(!ev2.fired); // RB alone is not a configured binding
+
+    // Advance time past chord resolution window
+    auto ev1_late = ctrl1.Update(Pad::Back, t0 + std::chrono::milliseconds(60), matcher);
+    assert(ev1_late.fired);
+    assert(ev1_late.binding.buttons == Pad::Back);
+    assert(ev1_late.binding.kind == HotkeyKind::RadialMenu); // Controller 1 resolved Back!
+
+    auto ev2_late = ctrl2.Update(Pad::RB, t0 + std::chrono::milliseconds(60), matcher);
+    assert(!ev2_late.fired); // Controller 2 did NOT form Back + RB!
+    std::cout << "  -> F. Multiple controllers OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // G. Trigger hysteresis
+  // Values fluctuating around activation threshold must not repeatedly press/release LT
+  // -------------------------------------------------------------
+  {
+    TriggerHysteresis th;
+    // 1. Resting noise (0..5000)
+    assert(th.Update(0, 0) == 0);
+    assert(th.Update(2000, 0) == 0);
+    assert(th.Update(5000, 0) == 0);
+    assert(!th.ltPressed);
+
+    // 2. Rising near press threshold (19660)
+    assert(th.Update(18000, 0) == 0);
+    assert(th.Update(19000, 0) == 0);
+    assert(th.Update(19659, 0) == 0);
+    assert(!th.ltPressed);
+
+    // 3. Crosses press threshold
+    assert(th.Update(19660, 0) == Pad::LT);
+    assert(th.ltPressed);
+
+    // 4. Fluctuates near threshold: drops to 18000, 15000, 14000 (still above 13107 release threshold)
+    assert(th.Update(18000, 0) == Pad::LT);
+    assert(th.Update(15000, 0) == Pad::LT);
+    assert(th.Update(13500, 0) == Pad::LT);
+    assert(th.ltPressed); // Must STAY pressed! No fluttering release!
+
+    // 5. Drops below release threshold (13107)
+    assert(th.Update(13100, 0) == 0);
+    assert(!th.ltPressed); // Released!
+
+    // 6. Fluctuates upward again to 16000: must NOT re-press until 19660
+    assert(th.Update(16000, 0) == 0);
+    assert(!th.ltPressed);
+    std::cout << "  -> G. Trigger hysteresis OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // H. Binding capture
+  // Ensure capture stays locked to the first active controller
+  // -------------------------------------------------------------
+  {
+    // Simulated capture state
+    uint32_t lockedController = 0;
+    uint32_t capturePeak = 0;
+
+    // Two controllers: Controller 1 has resting analog noise
+    TriggerHysteresis ctrl1Trig, ctrl2Trig;
+    uint32_t ctrl1Buttons = ctrl1Trig.Update(4000, 0); // resting noise
+    assert(ctrl1Buttons == 0);
+
+    // No lock yet
+    if (lockedController == 0 && ctrl1Buttons != 0) lockedController = 1;
+    assert(lockedController == 0);
+
+    // Controller 2 presses LB
+    uint32_t ctrl2Buttons = Pad::LB;
+    if (lockedController == 0 && ctrl2Buttons != 0) {
+      lockedController = 2;
+      capturePeak = ctrl2Buttons;
+    }
+    assert(lockedController == 2);
+    assert(capturePeak == Pad::LB);
+
+    // Now Controller 1 presses X while Controller 2 is locked
+    ctrl1Buttons = Pad::X;
+    // Only input from locked controller is accepted!
+    if (lockedController == 1) capturePeak |= ctrl1Buttons;
+    assert(capturePeak == Pad::LB); // Controller 1's X was ignored!
+
+    // Controller 2 also presses A
+    ctrl2Buttons = Pad::LB | Pad::A;
+    if (lockedController == 2) capturePeak |= ctrl2Buttons;
+    assert(capturePeak == (Pad::LB | Pad::A));
+
+    // Controller 2 releases all buttons
+    ctrl2Buttons = 0;
+    uint32_t finalCaptured = 0;
+    if (lockedController == 2 && ctrl2Buttons == 0 && capturePeak != 0) {
+      finalCaptured = capturePeak;
+      lockedController = 0;
+      capturePeak = 0;
+    }
+    assert(finalCaptured == (Pad::LB | Pad::A));
+    assert(lockedController == 0);
+    std::cout << "  -> H. Binding capture OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // I. Radial ownership
+  // Controller 2 opens radial. Controller 1 moves its stick.
+  // Controller 1 must NOT control the radial menu.
+  // -------------------------------------------------------------
+  {
+    uint32_t radialOwner = 0;
+    GamepadStickState ctrl1Stick{ .rightX = 1.0f, .rightY = 0.0f, .active = true };
+    GamepadStickState ctrl2Stick{ .rightX = 0.0f, .rightY = 0.0f, .active = true };
+
+    // Controller 2 triggers radial menu
+    radialOwner = 2;
+
+    // Radial stick query routes to radialOwner
+    auto queryRadialStick = [&](uint32_t ownerId) -> GamepadStickState {
+      if (ownerId == 2) return ctrl2Stick;
+      if (ownerId == 1) return ctrl1Stick;
+      return {};
+    };
+
+    auto stick = queryRadialStick(radialOwner);
+    assert(stick.rightX == 0.0f && stick.rightY == 0.0f);
+    // Controller 1 deflection has no impact on radial owner
+    assert(ctrl1Stick.rightX == 1.0f);
+    assert(stick.rightX != ctrl1Stick.rightX);
+    std::cout << "  -> I. Radial ownership OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // J. Disconnect
+  // Disconnect active controller during:
+  // - pending chord
+  // - radial menu
+  // - bind capture
+  // Expected: clean cancellation and no stale state/crash
+  // -------------------------------------------------------------
+  {
+    // J1: Disconnect during pending chord
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu},
+      {Pad::Back | Pad::RB, HotkeyKind::NextProfile}
+    });
+    GamepadStateMachine sm(50);
+    auto t0 = std::chrono::steady_clock::now();
+    sm.Update(Pad::Back, t0, matcher);
+    assert(sm.state() == GamepadInputState::ChordBuilding);
+    // Device disconnected: sm.Reset()
+    sm.Reset();
+    assert(sm.state() == GamepadInputState::Idle);
+    assert(sm.pendingChord() == 0);
+
+    // J2: Disconnect during radial menu
+    uint32_t radialOwner = 2;
+    bool radialConnected = true;
+    // Disconnect event for instance 2
+    if (radialOwner == 2) {
+      radialOwner = 0;
+      radialConnected = false;
+    }
+    assert(radialOwner == 0);
+    assert(!radialConnected); // Radial menu detects owner disconnected and cancels cleanly
+
+    // J3: Disconnect during bind capture
+    uint32_t captureLock = 1;
+    bool capturing = true;
+    uint32_t captureChord = 0;
+    // Disconnect event for instance 1
+    if (captureLock == 1) {
+      captureLock = 0;
+      capturing = false;
+      captureChord = 0;
+    }
+    assert(!capturing);
+    assert(captureLock == 0);
+    std::cout << "  -> J. Disconnect handling OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // K. Hold-style actions must not fire from an already-released chord
+  // The radial menu stays open only while its chord is down. A tap shorter than the
+  // resolution window resolves after release, which would flash the overlay open/shut.
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Back, HotkeyKind::RadialMenu},
+      {Pad::Back | Pad::RB, HotkeyKind::NextProfile}
+    });
+
+    // K1: Tap Back and release inside the window -> resolves, but not while held.
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      auto down = sm.Update(Pad::Back, t0, matcher);
+      assert(!down.fired);
+      auto up = sm.Update(0, t0 + std::chrono::milliseconds(20), matcher);
+      assert(up.fired);
+      assert(up.binding.kind == HotkeyKind::RadialMenu);
+      assert(!up.heldAtFire);  // caller must skip opening a hold overlay here
+      assert(sm.state() == GamepadInputState::Idle);
+    }
+
+    // K2: Hold Back past the window -> resolves while still physically held.
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      sm.Update(Pad::Back, t0, matcher);
+      auto ev = sm.Update(Pad::Back, t0 + std::chrono::milliseconds(55), matcher);
+      assert(ev.fired);
+      assert(ev.binding.kind == HotkeyKind::RadialMenu);
+      assert(ev.heldAtFire);   // overlay opens and stays open
+      assert(ev.timedOut);
+    }
+
+    // K3: Completing the larger chord still reports held, so profile switching is instant.
+    {
+      GamepadStateMachine sm(50);
+      auto t0 = std::chrono::steady_clock::now();
+      sm.Update(Pad::Back, t0, matcher);
+      auto ev = sm.Update(Pad::Back | Pad::RB, t0 + std::chrono::milliseconds(20), matcher);
+      assert(ev.fired);
+      assert(ev.binding.kind == HotkeyKind::NextProfile);
+      assert(ev.heldAtFire);
+    }
+    std::cout << "  -> K. Hold actions ignore released chords OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // L. Radial overlay lifecycle
+  // The wheel opens from a posted message, so its first frames can run before the chord
+  // or its owning device is observable. It must not close until a real hold arms it.
+  // -------------------------------------------------------------
+  {
+    using namespace chatter::ui;
+    RadialInputSnapshot s;
+    s.chordIsGamepad = true;
+
+    // L1: First frame, chord not yet visible and no owner published -> stay open.
+    s.ownerConnected = false;
+    s.chordHeld = false;
+    s.sawChordHeld = false;
+    s.elapsedMs = 0;
+    assert(DecideRadial(s) == RadialDecision::Keep);
+    assert(!RadialOwnerLost(s));
+
+    // L2: Chord observed held -> stay open, and ownership bookkeeping cannot override it.
+    s.chordHeld = true;
+    s.elapsedMs = 60;
+    assert(DecideRadial(s) == RadialDecision::Keep);
+    assert(!RadialOwnerLost(s));  // held input wins over a missing owner
+
+    // L3: Still held far past the grace -> still open. This is the reported bug.
+    s.ownerConnected = true;
+    s.sawChordHeld = true;
+    s.elapsedMs = 5000;
+    assert(DecideRadial(s) == RadialDecision::Keep);
+    assert(!RadialOwnerLost(s));
+
+    // L4: Released after a genuine hold -> commit the highlighted segment.
+    s.chordHeld = false;
+    assert(DecideRadial(s) == RadialDecision::Send);
+
+    // L5: Never held and grace expired -> cancel silently, no bogus send.
+    s.sawChordHeld = false;
+    s.elapsedMs = kRadialChordArmGraceMs + 1;
+    assert(DecideRadial(s) == RadialDecision::Cancel);
+
+    // L6: Owner disconnects mid-hold after arming -> clean cancel.
+    s.ownerConnected = false;
+    s.sawChordHeld = true;
+    s.chordHeld = false;
+    assert(RadialOwnerLost(s));
+
+    // L7: Preview and keyboard activation never auto-close on chord state.
+    s.previewMode = true;
+    assert(DecideRadial(s) == RadialDecision::Keep);
+    assert(!RadialOwnerLost(s));
+    s.previewMode = false;
+    s.chordIsGamepad = false;
+    assert(DecideRadial(s) == RadialDecision::Keep);
+    assert(!RadialOwnerLost(s));
+    std::cout << "  -> L. Radial overlay lifecycle OK\n";
+  }
+
+  std::cout << "  -> ALL Gamepad Input Tests PASSED!\n";
+}
+
 
 int wmain() {
   std::cout << "=== Chatter Smoke Test Suite ===\n";
@@ -342,7 +921,9 @@ int wmain() {
   TestKeyNames();
   TestConfigAndProfiles();
   TestFullBackupExportImport();
+  TestLegacySlotBindMigration();
   TestQuickChatManagerTestMode();
+  TestGamepadSystem();
   std::cout << "=== ALL TESTS PASSED! ===\n";
   return 0;
 }

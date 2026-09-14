@@ -2,8 +2,6 @@
 
 #include <shellapi.h>
 #include <algorithm>
-#include <limits>
-#include <unordered_set>
 #include <vector>
 
 #include "core/Logger.h"
@@ -77,9 +75,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   radialWindow_ = std::make_unique<ui::RadialWindow>(*this);
   radialWindow_->Create(instance);
   chat_.Start(window_->hwnd());
-  hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind, uint64_t token) {
-    OnHotkey(kind, token);
-  });
+  hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
   if (!loaded || !config_.lastError().empty())
     window_->Toast(config_.lastError().empty() ? L"Default configuration created." : config_.lastError(),
@@ -112,38 +108,22 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
 
 void App::RebindHotkeys() {
   if (!window_ || quitting_ || !hotkeysReady_) return;
+  hotkeys_.SetPreferredController(config_.settings().preferredController);
   const std::wstring previous = bindingIssue_;
   bindingIssue_.clear();
-  const auto conflicts = profiles_.Conflicts();
-  std::unordered_set<BindingKey> conflictingKeys;
-  for (const auto& conflict : conflicts) conflictingKeys.insert(conflict.key.bindingKey());
+
+  // Only the four control actions are bindable. Quick chat messages are reached exclusively
+  // through the radial menu, so a profile can hold far more of them than keys exist.
+  // HotkeyManager refuses every duplicate combination, which is the conflict check.
   std::vector<HotkeyRequest> requests;
   const auto& s = config_.settings();
-  const auto cancel = s.cancelHotkey;
-  if (cancel.valid() && !conflictingKeys.contains(cancel.bindingKey()))
-    requests.push_back({HotkeyKind::Cancel, cancel, 0});
-  const auto nextProf = s.nextProfileHotkey;
-  if (nextProf.valid() && !conflictingKeys.contains(nextProf.bindingKey()))
-    requests.push_back({HotkeyKind::NextProfile, nextProf, 0});
-  const auto prevProf = s.prevProfileHotkey;
-  if (prevProf.valid() && !conflictingKeys.contains(prevProf.bindingKey()))
-    requests.push_back({HotkeyKind::PrevProfile, prevProf, 0});
-  const auto radial = s.radialHotkey;
-  if (s.enableRadialMenu && radial.valid() && !conflictingKeys.contains(radial.bindingKey()))
-    requests.push_back({HotkeyKind::RadialMenu, radial, 0});
-
-  if (!window_->bindingsSuspended() && s.quickChatEnabled) {
-    if (const auto* profile = config_.activeProfile()) {
-      requests.reserve(profile->slots.size() + requests.size());
-      for (const auto& slot : profile->slots)
-        if (slot.enabled && slot.bind.valid() && !conflictingKeys.contains(slot.bind.bindingKey()))
-          requests.push_back({HotkeyKind::QuickChat, slot.bind, slot.id});
-    }
-  }
+  if (s.cancelHotkey.valid()) requests.push_back({HotkeyKind::Cancel, s.cancelHotkey});
+  if (s.nextProfileHotkey.valid()) requests.push_back({HotkeyKind::NextProfile, s.nextProfileHotkey});
+  if (s.prevProfileHotkey.valid()) requests.push_back({HotkeyKind::PrevProfile, s.prevProfileHotkey});
+  if (s.enableRadialMenu && s.radialHotkey.valid())
+    requests.push_back({HotkeyKind::RadialMenu, s.radialHotkey});
   hotkeys_.SetBindings(std::move(requests));
-  if (!conflicts.empty())
-    bindingIssue_ = std::to_wstring(conflicts.size()) +
-                    L" conflicting bind(s) disabled, including cancel when conflicting. Fix in Quick Chats / Settings.";
+
   for (const auto& status : hotkeys_.status()) {
     if (status.registered) continue;
     if (!bindingIssue_.empty()) bindingIssue_ += L"  ";
@@ -157,15 +137,14 @@ void App::RebindHotkeys() {
   window_->RequestRepaint();
 }
 
-void App::OnHotkey(HotkeyKind kind, uint64_t token) {
+void App::OnHotkey(HotkeyKind kind) {
   if (quitting_) return;
-  if (kind == HotkeyKind::Cancel) { chat_.CancelCurrent(true); return; }
-  if (kind == HotkeyKind::NextProfile) { SwitchProfile(true); return; }
-  if (kind == HotkeyKind::PrevProfile) { SwitchProfile(false); return; }
-  if (kind == HotkeyKind::RadialMenu) { OpenRadialMenu(); return; }
-  if (!window_ || window_->bindingsSuspended() || token > std::numeric_limits<uint32_t>::max()) return;
-  const auto result = chat_.Trigger(static_cast<uint32_t>(token), TriggerSource::Hotkey);
-  if (!result.accepted) window_->Toast(BlockReasonText(result.reason), ui::ToastKind::Warning);
+  switch (kind) {
+    case HotkeyKind::Cancel:      chat_.CancelCurrent(true); break;
+    case HotkeyKind::NextProfile: SwitchProfile(true); break;
+    case HotkeyKind::PrevProfile: SwitchProfile(false); break;
+    case HotkeyKind::RadialMenu:  OpenRadialMenu(); break;
+  }
 }
 
 void App::SetMasterEnabled(bool enabled) {

@@ -36,7 +36,7 @@ Value ToJson(const QuickChatSlot& slot) {
   auto v = Value::Object();
   v.set(L"id", Value(static_cast<double>(slot.id)));
   v.set(L"name", Value(slot.name)); v.set(L"message", Value(slot.message));
-  v.set(L"bind", ToJson(slot.bind)); v.set(L"channel", Value(static_cast<int>(slot.channel)));
+  v.set(L"channel", Value(static_cast<int>(slot.channel)));
   v.set(L"enabled", Value(slot.enabled));
   return v;
 }
@@ -79,6 +79,7 @@ Value ToJson(const Settings& settings) {
   v.set(L"logLevel", Value(s.logLevel));
   v.set(L"closeToTray", Value(s.closeToTray));
   v.set(L"controllerNamingStyle", Value(s.controllerNamingStyle));
+  v.set(L"preferredController", Value(s.preferredController));
   v.set(L"appTheme", Value(static_cast<int>(s.appTheme)));
   v.set(L"windowX", Value(s.windowX)); v.set(L"windowY", Value(s.windowY));
   v.set(L"windowWidth", Value(s.windowWidth)); v.set(L"windowHeight", Value(s.windowHeight));
@@ -104,7 +105,9 @@ void FromJson(const Value& v, Hotkey& out) {
 bool FromJson(const Value& v, QuickChatSlot& out) {
   if (!v.isObject()) return false;
   out.id = ReadId(v[L"id"], out.id);
-  Read(v,L"name",out.name); Read(v,L"message",out.message); Read(v,L"bind",out.bind); Read(v,L"enabled",out.enabled);
+  // Legacy configs carry a per-slot "bind" field. Quick chats are radial-only now, so the
+  // field is deliberately ignored; messages, names, channels and enable flags still load.
+  Read(v,L"name",out.name); Read(v,L"message",out.message); Read(v,L"enabled",out.enabled);
   int channel = static_cast<int>(out.channel); Read(v,L"channel",channel);
   out.channel = channel >= 0 && channel <= 2 ? static_cast<ChatChannel>(channel) : ChatChannel::All;
   return true;
@@ -153,6 +156,8 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"minimizeToTray",out.minimizeToTray); Read(v,L"notifyOnSend",out.notifyOnSend);
     Read(v,L"detectIntervalMs",out.detectIntervalMs); Read(v,L"logToFile",out.logToFile); Read(v,L"logLevel",out.logLevel);
     Read(v,L"closeToTray",out.closeToTray); Read(v,L"controllerNamingStyle",out.controllerNamingStyle);
+    Read(v,L"preferredController",out.preferredController);
+    if (out.preferredController.empty()) out.preferredController = L"auto";
     int themeVal = static_cast<int>(out.appTheme); Read(v,L"appTheme",themeVal);
     out.appTheme = (themeVal >= 0 && themeVal <= 4) ? static_cast<AppTheme>(themeVal) : AppTheme::ElectricBlue;
     Read(v,L"windowX",out.windowX); Read(v,L"windowY",out.windowY);
@@ -189,7 +194,6 @@ bool FromJson(const Value& v, Config& out) {
       do { p.id = L"repaired-" + std::to_wstring(idCounter++); } while (reserved.count(p.id));
       reserved.insert(p.id); seen.insert(p.id);
     }
-    for (auto& slot : p.slots) if (slot.bind == parsed.settings.cancelHotkey) slot.bind = {};
   }
   if (std::none_of(parsed.profiles.begin(), parsed.profiles.end(), [&](const Profile& p) { return p.id == parsed.activeProfileId; }))
     parsed.activeProfileId = parsed.profiles.front().id;
@@ -235,7 +239,6 @@ void SanitizeProfile(Profile& p) {
   if (p.name.empty()) p.name = L"Profile";
   p.id = Trim(SanitizeMessage(p.id)); BoundText(p.id,128);
   std::unordered_set<uint32_t> reserved, seen;
-  std::unordered_set<BindingKey> bindings;
   uint32_t highest = 0;
   for (const auto& slot : p.slots) if (slot.id) { reserved.insert(slot.id); highest = std::max(highest,slot.id); }
   uint32_t next = p.nextSlotId ? p.nextSlotId : 1;
@@ -256,7 +259,6 @@ void SanitizeProfile(Profile& p) {
     if (slot.name.empty()) slot.name = L"Message " + std::to_wstring(slot.id);
     slot.message = SanitizeMessage(slot.message); BoundText(slot.message,500);
     if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
-    if (!ValidateHotkey(slot.bind).empty() || (slot.bind.valid() && !bindings.insert(slot.bind.bindingKey()).second)) slot.bind = {};
   }
   p.nextSlotId = unused();
 }

@@ -19,6 +19,8 @@ add_executable(Chatter
     src/input/HotkeyManager.cpp
     src/input/InputSender.cpp
     src/input/KeyNames.cpp
+    src/input/GamepadMatcher.cpp
+    src/input/GamepadState.cpp
     src/input/GamepadManager.cpp
     src/game/RocketLeagueWindow.cpp
     src/chat/QuickChatManager.cpp
@@ -89,6 +91,8 @@ add_executable(smoke_test
     src/input/HotkeyManager.cpp
     src/input/InputSender.cpp
     src/input/KeyNames.cpp
+    src/input/GamepadMatcher.cpp
+    src/input/GamepadState.cpp
     src/input/GamepadManager.cpp
     src/game/RocketLeagueWindow.cpp
     src/chat/QuickChatManager.cpp

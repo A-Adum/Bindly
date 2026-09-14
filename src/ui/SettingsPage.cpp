@@ -163,16 +163,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       ctx.host.BeginBindCapture([config, host, kind](bool captured, Hotkey capturedKey) {
         if (!captured) return;
         auto& model = config->settings();
-        if (kind == 4) {
-          for (const auto& profile : config->config().profiles) {
-            for (const auto& slot : profile.slots) {
-              if (slot.bind.valid() && slot.bind == capturedKey) {
-                host->Toast(L"Cancel must not share a bind with any slot.", ToastKind::Warning);
-                return;
-              }
-            }
-          }
-        }
+        // Duplicates between the four control binds are refused by HotkeyManager.
         if (kind == 1) model.allChatKey = capturedKey;
         else if (kind == 2) model.teamChatKey = capturedKey;
         else if (kind == 3) model.partyChatKey = capturedKey;
@@ -231,6 +222,26 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
            padCount > 0 ? theme::kSuccess : theme::kSurface,
            padCount > 0 ? theme::kTextOnAccent : theme::kTextDim);
 
+  auto controllers = ctx.hotkeys.ConnectedControllers();
+  std::vector<std::wstring> ctrlOptions = { L"Auto (Use first active controller)" };
+  int selectedCtrlIdx = 0;
+  for (size_t i = 0; i < controllers.size(); ++i) {
+    ctrlOptions.push_back(controllers[i].name);
+    if (!settings.preferredController.empty() &&
+        settings.preferredController != L"auto" &&
+        settings.preferredController == controllers[i].name) {
+      selectedCtrlIdx = static_cast<int>(i + 1);
+    }
+  }
+  if (ui.Dropdown(Hash("settings.pad.active"), row(L"Active controller", L"Chooses which controller Chatter accepts inputs from."), &selectedCtrlIdx, ctrlOptions)) {
+    if (selectedCtrlIdx == 0) {
+      settings.preferredController = L"auto";
+    } else if (static_cast<size_t>(selectedCtrlIdx - 1) < controllers.size()) {
+      settings.preferredController = controllers[selectedCtrlIdx - 1].name;
+    }
+    ctx.hotkeys.SetPreferredController(settings.preferredController);
+    ctx.host.ConfigChanged(false);
+  }
   int styleIdx = settings.controllerNamingStyle;
   static const std::vector<std::wstring> namingOptions{L"Xbox (A, B, X, Y, LB, RB, View)", L"PlayStation (Cross, Circle, Square, L1, Share)"};
   if (ui.Dropdown(Hash("settings.pad.naming"), row(L"Button naming style", L"Chooses button labels used in chord displays and editor."), &styleIdx, namingOptions)) {

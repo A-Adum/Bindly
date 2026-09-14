@@ -4,13 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <unordered_map>
 #include <unordered_set>
 #include "config/Serialize.h"
 #include "core/Json.h"
 #include "core/PathUtil.h"
 #include "core/StringUtil.h"
-#include "input/KeyNames.h"
 
 namespace chatter {
 namespace {
@@ -42,7 +40,8 @@ bool PlainText(const json::Value& value, size_t max, bool nonempty) {
   const auto text = value.asString();
   return text.size() <= max && (!nonempty || !Trim(text).empty()) && SanitizeMessage(text) == text;
 }
-bool ValidateImport(const json::Value& value, const Hotkey& cancel, std::wstring& error) {
+// Legacy profiles may still carry a per-slot "bind" string; it is accepted and ignored.
+bool ValidateImport(const json::Value& value, std::wstring& error) {
   if (!value.isObject() || value[L"kind"].asString() != L"chatter.profile" ||
       !value[L"version"].isNumber() || value[L"version"].asDouble() != 1 ||
       !PlainText(value[L"id"],128,true) || !PlainText(value[L"name"],80,true) ||
@@ -51,26 +50,16 @@ bool ValidateImport(const json::Value& value, const Hotkey& cancel, std::wstring
     return false;
   }
   std::unordered_set<uint32_t> ids;
-  std::unordered_set<BindingKey> binds;
   for (const auto& slot : value[L"slots"].items()) {
     if (!slot.isObject() || !PositiveId(slot[L"id"]) || !PlainText(slot[L"name"],80,true) ||
-        !PlainText(slot[L"message"],500,false) || !slot[L"bind"].isString() || !slot[L"enabled"].isBool() ||
+        !PlainText(slot[L"message"],500,false) || !slot[L"enabled"].isBool() ||
         !slot[L"channel"].isNumber() || slot[L"channel"].asDouble() < 0 || slot[L"channel"].asDouble() > 2 ||
         slot[L"channel"].asDouble() != std::floor(slot[L"channel"].asDouble())) {
-      error = L"Profile contains an invalid slot. Text, IDs, bindings, enabled flags and channels must be valid.";
+      error = L"Profile contains an invalid slot. Text, IDs, enabled flags and channels must be valid.";
       return false;
     }
     const uint32_t id = static_cast<uint32_t>(slot[L"id"].asDouble());
     if (!ids.insert(id).second) { error = L"Profile contains duplicate slot IDs."; return false; }
-    const auto token = slot[L"bind"].asString();
-    const auto bind = HotkeyFromStorage(token);
-    if ((!token.empty() && !bind.valid()) || !ValidateHotkey(bind).empty()) {
-      error = L"Profile contains an invalid or reserved hotkey."; return false;
-    }
-    if (bind.valid() && (bind == cancel || !binds.insert(bind.bindingKey()).second)) {
-      error = L"Profile contains duplicate hotkeys or conflicts with the cancel hotkey (disabled slots also count).";
-      return false;
-    }
   }
   if (ids.count(static_cast<uint32_t>(value[L"nextSlotId"].asDouble()))) {
     error = L"Profile nextSlotId is already in use."; return false;
@@ -103,7 +92,6 @@ std::wstring ProfileManager::Create(const std::wstring& name, bool withDefaultSl
   if (withDefaultSlots) profile = std::move(MakeDefaultConfig().profiles.front());
   profile.id = NewId(config_.config());
   profile.name = UniqueName(name);
-  for (auto& slot : profile.slots) if (slot.bind == config_.settings().cancelHotkey) slot.bind = {};
   const auto id = profile.id;
   config_.config().profiles.push_back(std::move(profile));
   config_.config().activeProfileId = id;
@@ -117,7 +105,6 @@ std::wstring ProfileManager::Duplicate(const std::wstring& id) {
   copy.id = NewId(config_.config());
   copy.name = UniqueName(source->name + L" Copy");
   SanitizeProfile(copy);
-  for (auto& slot : copy.slots) if (slot.bind == config_.settings().cancelHotkey) slot.bind = {};
   const auto newId = copy.id;
   config_.config().profiles.push_back(std::move(copy));
   config_.config().activeProfileId = newId;
@@ -150,7 +137,7 @@ bool ProfileManager::Export(const std::wstring& id, const std::wstring& path, st
   try {
     const auto value = ToJson(*profile);
     std::wstring validationError;
-    if (!ValidateImport(value,config_.settings().cancelHotkey,validationError)) {
+    if (!ValidateImport(value,validationError)) {
       if (error) *error = validationError;
       return false;
     }
@@ -167,7 +154,7 @@ std::wstring ProfileManager::Import(const std::wstring& path, std::wstring* erro
     if (!ReadTextFile(path,text)) { if (error) *error = L"Unable to read the profile file."; return L""; }
     std::wstring why;
     const auto value = json::parse(text,&why);
-    if (!why.empty() || !ValidateImport(value,config_.settings().cancelHotkey,why)) {
+    if (!why.empty() || !ValidateImport(value,why)) {
       if (error) *error = why;
       return L"";
     }
@@ -237,7 +224,6 @@ void ProfileManager::ResetSlot(uint32_t slotId) {
   QuickChatSlot replacement;
   if (slotId >= 1 && slotId <= kDefaultSlotCount) replacement = MakeDefaultConfig().profiles.front().slots[slotId - 1];
   else { replacement.id = slotId; replacement.name = L"Message " + std::to_wstring(slotId); }
-  if (!CanAssignBind(slotId,replacement.bind).empty()) replacement.bind = {};
   *slot = std::move(replacement);
   config_.MarkDirty();
 }
@@ -258,7 +244,6 @@ uint32_t ProfileManager::DuplicateSlot(uint32_t slotId) {
 
   copy.id = id;
   copy.name = copy.name + L" (Copy)";
-  copy.bind = {};
   profile->slots.push_back(std::move(copy));
   used.insert(id);
 
@@ -286,9 +271,6 @@ bool ProfileManager::CopySlotToProfile(uint32_t slotId, const std::wstring& targ
   while (used.count(id)) { id = id == UINT32_MAX ? 1 : id + 1; if (id == start) return false; }
 
   copy.id = id;
-  for (const auto& s : targetProfile->slots) {
-    if (s.bind.valid() && s.bind == copy.bind) { copy.bind = {}; break; }
-  }
   targetProfile->slots.push_back(std::move(copy));
   used.insert(id);
 
@@ -302,48 +284,5 @@ bool ProfileManager::CopySlotToProfile(uint32_t slotId, const std::wstring& targ
 bool ProfileManager::MoveSlotToProfile(uint32_t slotId, const std::wstring& targetProfileId) {
   if (!CopySlotToProfile(slotId, targetProfileId)) return false;
   return RemoveSlot(slotId);
-}
-std::vector<BindConflict> ProfileManager::Conflicts() const {
-  const auto* profile = config_.activeProfile();
-  if (!profile) return {};
-  std::vector<BindConflict> groups;
-  std::unordered_map<BindingKey, size_t> indices;
-  const auto& s = config_.settings();
-  for (const auto& slot : profile->slots) {
-    if (!slot.bind.valid()) continue;
-    const bool reserved = (slot.bind == s.cancelHotkey ||
-                           slot.bind == s.nextProfileHotkey ||
-                           slot.bind == s.prevProfileHotkey ||
-                           (s.enableRadialMenu && slot.bind == s.radialHotkey));
-    const auto [it, inserted] = indices.emplace(slot.bind.bindingKey(), groups.size());
-    if (inserted) groups.push_back({slot.bind, {}, reserved});
-    groups[it->second].slotIds.push_back(slot.id);
-  }
-  groups.erase(std::remove_if(groups.begin(), groups.end(), [](const BindConflict& c) {
-    return !c.withCancel && c.slotIds.size() < 2;
-  }), groups.end());
-  return groups;
-}
-bool ProfileManager::SlotHasConflict(uint32_t slotId) const {
-  const auto* profile = config_.activeProfile();
-  if (!profile) return false;
-  const auto it = std::find_if(profile->slots.begin(),profile->slots.end(),[&](const QuickChatSlot& s) { return s.id == slotId; });
-  if (it == profile->slots.end() || !it->bind.valid()) return false;
-  return !CanAssignBind(slotId,it->bind).empty();
-}
-std::wstring ProfileManager::CanAssignBind(uint32_t slotId, const Hotkey& key) const {
-  const auto invalid = ValidateHotkey(key);
-  if (!invalid.empty()) return invalid;
-  if (!key.valid()) return L"";
-  const auto& s = config_.settings();
-  if (key == s.cancelHotkey) return L"This binding is reserved for Cancel.";
-  if (key == s.nextProfileHotkey) return L"This binding is reserved for Next Profile.";
-  if (key == s.prevProfileHotkey) return L"This binding is reserved for Previous Profile.";
-  if (s.enableRadialMenu && key == s.radialHotkey) return L"This binding is reserved for the Radial Quick Chat menu.";
-  const auto* profile = config_.activeProfile();
-  if (!profile) return L"No active profile.";
-  for (const auto& slot : profile->slots) if (slot.id != slotId && slot.bind == key)
-    return L"This binding is already assigned to " + slot.name + L" (disabled slots also reserve their bindings).";
-  return L"";
 }
 }  // namespace chatter

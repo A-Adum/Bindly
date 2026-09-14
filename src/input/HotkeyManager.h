@@ -27,22 +27,20 @@ namespace chatter {
 
 
 struct HotkeyRequest {
-  HotkeyKind kind = HotkeyKind::QuickChat;
+  HotkeyKind kind = HotkeyKind::Cancel;
   Hotkey     key;
-  uint64_t   token = 0;  // slot id for QuickChat, 0 for Cancel
 };
 
 struct HotkeyStatus {
-  HotkeyKind   kind = HotkeyKind::QuickChat;
+  HotkeyKind   kind = HotkeyKind::Cancel;
   Hotkey       key;
-  uint64_t     token = 0;
   bool         registered = false;
   std::wstring error;  // e.g. "Already used by another application"
 };
 
 class HotkeyManager {
  public:
-  using TriggerFn = std::function<void(HotkeyKind kind, uint64_t token)>;
+  using TriggerFn = std::function<void(HotkeyKind kind)>;
   using CaptureFn = std::function<void(bool captured, Hotkey key)>;
 
   ~HotkeyManager();
@@ -55,14 +53,21 @@ class HotkeyManager {
   void UnregisterAll();
 
   const std::vector<HotkeyStatus>& status() const { return status_; }
-  bool                             IsRegistered(uint64_t token) const;
-  const HotkeyStatus*              StatusFor(uint64_t token) const;
   int                              failureCount() const;
   int                              ConnectedGamepadCount() const { return gamepad_.ConnectedCount(); }
   std::wstring                     ConnectedGamepadName() const { return gamepad_.FirstControllerName(); }
+  std::vector<ControllerDeviceInfo> ConnectedControllers() const { return gamepad_.ConnectedControllers(); }
+  void                             SetPreferredController(const std::wstring& name) { gamepad_.SetPreferredController(name); }
+  std::wstring                     GetPreferredController() const { return gamepad_.GetPreferredController(); }
+  std::wstring                     GetActiveControllerName() const { return gamepad_.GetActiveControllerName(); }
   bool                             IsGamepadAvailable() const { return gamepad_.IsAvailable(); }
   GamepadStickState                GamepadStick() const { return gamepad_.GetStickState(); }
   uint32_t                         GamepadButtons() const { return gamepad_.GetCurrentButtons(); }
+  bool                             IsRadialOwnerConnected() const { return gamepad_.IsRadialOwnerConnected(); }
+  void                             ClearRadialOwner() { gamepad_.ClearRadialOwner(); }
+  uint32_t                         GetCaptureLiveChord() const { return gamepad_.GetCaptureLiveChord(); }
+  std::wstring                     GetCaptureControllerName() const { return gamepad_.GetCaptureControllerName(); }
+  void                             SetGamepadChordResolutionMs(uint32_t ms) { gamepad_.SetChordResolutionMs(ms); }
   // Bind capture. While capturing, all registered hotkeys are suspended so the user can
   // assign a key that is already bound.
   void BeginCapture(CaptureFn callback);

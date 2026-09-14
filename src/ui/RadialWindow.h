@@ -54,6 +54,10 @@ class RadialWindow {
   int                          currentPage_ = 0;
   int                          totalPages_ = 1;
   uint32_t                     prevButtons_ = 0;
+  // Opened from a posted message, so the first frames can land before the activation
+  // chord or its owning device is observable. See ui/RadialInput.h for the rules.
+  bool                         sawChordHeld_ = false;
+  uint64_t                     openedAtMs_ = 0;
   float                        currentScale_ = 1.0f;
   int                          winWidth_ = 540;
   int                          winHeight_ = 540;

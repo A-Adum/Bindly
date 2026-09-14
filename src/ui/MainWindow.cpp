@@ -215,8 +215,10 @@ void MainWindow::BeginBindCapture(std::function<void(bool, Hotkey)> done) {
   ui_.ClearFocus();
   input_ = {};
   capturing_ = true;
+  UpdateTimers();
   app_.hotkeys().BeginCapture([this, done = std::move(done)](bool captured, Hotkey key) mutable {
     capturing_ = false;
+    UpdateTimers();
     input_ = {};
     if (closing_) return;
     if (done) done(captured, key);
@@ -383,7 +385,7 @@ void MainWindow::UpdateTimers() {
   };
   const bool shown = visible();
   update(kCaretTimer, shown && !modalDialog_ && ui_.wantsCaretTimer(), caretTimerOn_, 500);
-  update(kAnimTimer, shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_), animTimerOn_, 33);
+  update(kAnimTimer, shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ || capturing_ || controllerEditorOpen_), animTimerOn_, 33);
   update(kStatusTimer, shown, statusTimerOn_, 1000);
 }
 
@@ -452,14 +454,25 @@ void MainWindow::DrawFrame(Context& ui) {
       ui.Defer([this, bounds] {
         if (!capturing_) return;
         ui_.DimBackground();
-        Rect card{bounds.cx() - 250, bounds.cy() - 100, 500, 200};
+        Rect card{bounds.cx() - 250, bounds.cy() - 110, 500, 220};
         ui_.FillRound(card, theme::kRadiusCard, theme::kSurface);
         ui_.StrokeRound(card, theme::kRadiusCard, theme::kBorderStrong);
         ui_.Text({card.x + 24, card.y + 22, card.w - 48, 32}, L"Set Binding", Style(FontRole::Title));
-        ui_.Text({card.x + 24, card.y + 65, card.w - 48, 45},
+        ui_.Text({card.x + 24, card.y + 60, card.w - 48, 45},
                  L"Press any keyboard key, mouse button, or hold a controller chord.\nEscape cancels. Capture expires after 8 seconds.",
                  TextStyle{FontRole::Body, theme::kTextDim, Align::Left, true, true});
-        if (ui_.Button(Hash("capture.cancel"), {card.right() - 124, card.bottom() - 55, 100, 32}, L"Cancel"))
+        uint32_t liveChord = app_.hotkeys().GetCaptureLiveChord();
+        std::wstring lockedCtrl = app_.hotkeys().GetCaptureControllerName();
+        if (liveChord != 0) {
+          std::wstring chordDesc = L"Building Chord: " + HotkeyDisplay(Hotkey{InputDevice::Gamepad, 0, 0, liveChord}, app_.config().settings().controllerNamingStyle);
+          if (!lockedCtrl.empty()) {
+            chordDesc += L"  (" + lockedCtrl + L")";
+          }
+          ui_.Text({card.x + 24, card.y + 112, card.w - 48, 28}, chordDesc, Style(FontRole::BodyStrong, theme::kAccent, Align::Left));
+        } else if (!lockedCtrl.empty()) {
+          ui_.Text({card.x + 24, card.y + 112, card.w - 48, 28}, L"Locked to: " + lockedCtrl, Style(FontRole::Small, theme::kTextMuted, Align::Left));
+        }
+        if (ui_.Button(Hash("capture.cancel"), {card.right() - 124, card.bottom() - 50, 100, 32}, L"Cancel"))
           app_.hotkeys().CancelCapture();
       });
     } else if (controllerEditorOpen_) {
@@ -660,17 +673,6 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
     else if (hk == s.nextProfileHotkey) conflictWarning = L"Conflicts with: Next Profile";
     else if (hk == s.prevProfileHotkey) conflictWarning = L"Conflicts with: Previous Profile";
     else if (s.enableRadialMenu && hk == s.radialHotkey) conflictWarning = L"Conflicts with: Radial Menu";
-    else {
-      const auto* prof = app_.config().activeProfile();
-      if (prof) {
-        for (const auto& slot : prof->slots) {
-          if (slot.bind == hk) {
-            conflictWarning = L"Conflicts with: " + slot.name;
-            break;
-          }
-        }
-      }
-    }
   }
 
   if (!conflictWarning.empty()) {

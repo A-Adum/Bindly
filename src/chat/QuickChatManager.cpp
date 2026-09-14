@@ -26,8 +26,6 @@ const wchar_t* BlockReasonText(BlockReason r) {
     case BlockReason::None: return L"Ready";
     case BlockReason::MasterDisabled: return L"Quick chats are disabled";
     case BlockReason::SlotDisabled: return L"This quick chat is disabled";
-    case BlockReason::NoBind: return L"Assign a hotkey first";
-    case BlockReason::BindConflict: return L"Resolve the conflicting binding first";
     case BlockReason::EmptyMessage: return L"Enter a valid, single-line Unicode message";
     case BlockReason::Busy: return L"A message is already being typed";
     case BlockReason::QueueFull: return L"The message queue is full";
@@ -94,9 +92,7 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
       act.profileName = p ? p->name : L"";
       act.channel = s ? ChannelShortName(s->channel) : L"";
       act.status = BlockReasonText(reason);
-      act.source = (source == TriggerSource::Controller ? L"Controller" :
-                    source == TriggerSource::Radial ? L"Radial" :
-                    source == TriggerSource::Ui ? L"UI" : L"Hotkey");
+      act.source = (source == TriggerSource::Radial ? L"Radial" : L"UI");
       act.kind = ActivityKind::Blocked;
       activityHistory_.push_front(std::move(act));
       if (activityHistory_.size() > 20) activityHistory_.pop_back();
@@ -108,11 +104,10 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   Settings settings = config_.settings(); ClampSettings(settings);
   if (!settings.quickChatEnabled || stopping_) return block(BlockReason::MasterDisabled);
   const bool test = testMode();
-  // No production-send UI buttons or tray sends. Only a configured physical hotkey.
-  if (!test && source != TriggerSource::Hotkey && source != TriggerSource::Controller && source != TriggerSource::Radial)
+  // No production-send UI buttons or tray sends.
+  // Radial menu is the only production path that can produce keyboard output.
+  if (!test && source != TriggerSource::Radial)
     return block(BlockReason::GameNotForeground);
-  if ((source == TriggerSource::Hotkey || source == TriggerSource::Controller) && !slot->bind.valid()) return block(BlockReason::NoBind);
-  if (profiles_.SlotHasConflict(slotId)) return block(BlockReason::BindConflict);
   if (slot->message.empty() || SanitizeMessage(slot->message) != slot->message ||
       CodePointCount(slot->message) > static_cast<size_t>(settings.maxMessageLength))
     return block(BlockReason::EmptyMessage);
@@ -141,7 +136,7 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   Job job;
   job.slotId = slotId; job.slotName = slot->name; job.message = slot->message;
   job.channel = slot->channel; job.settings = settings; job.test = test;
-  job.source = source; job.cooldownKey = std::move(key); job.triggerKey = slot->bind;
+  job.source = source; job.cooldownKey = std::move(key);
   job.target = window; job.generation = generation_;
   switch (job.channel) {
     case ChatChannel::All: job.chatKey = settings.allChatKey; break;
@@ -153,8 +148,8 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   }
   queue_.push_back(std::move(job));
   lastBlockText_.clear(); lock.unlock();
-  LogInfo(L"hotkey", L"Activation accepted for slot %u (%ls)", slotId,
-          source == TriggerSource::Hotkey ? L"configured hotkey" : L"test button");
+  LogInfo(L"chat", L"Activation accepted for slot %u (%ls)", slotId,
+          source == TriggerSource::Radial ? L"radial menu" : L"test button");
   cv_.notify_one(); Notify(ChatterEvent::StateChanged, slotId);
   return {true, BlockReason::None, 0};
 }
@@ -254,9 +249,9 @@ void QuickChatManager::Execute(const Job& job) {
   if (!WaitOrAbort(wait, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
   if (!job.test) {
     uint64_t until = GetTickCount64() + 1500;
-    while (InputSender::PhysicalModifiersDown() ||
-           (!job.triggerKey.isGamepad() && job.source == TriggerSource::Hotkey &&
-            (GetAsyncKeyState(job.triggerKey.vk) & 0x8000))) {
+    // Radial activation is a controller chord, so only stuck physical keyboard modifiers
+    // can corrupt the synthetic keystrokes that follow.
+    while (InputSender::PhysicalModifiersDown()) {
       if (!WaitOrAbort(8, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
       if (GetTickCount64() >= until) { Finish(job, false, L"Release the activation key and modifiers"); return; }
     }
@@ -340,10 +335,7 @@ void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reaso
     act.profileName = prof ? prof->name : L"";
     act.channel = ChannelShortName(job.channel);
     act.status = success ? (job.test ? L"Simulated" : L"Sent") : (job.test ? L"Test Aborted" : L"Cancelled");
-    act.source = (job.test ? L"Test" :
-                  job.triggerKey.isGamepad() ? L"Controller" :
-                  job.source == TriggerSource::Radial ? L"Radial" :
-                  job.source == TriggerSource::Ui ? L"UI" : L"Hotkey");
+    act.source = (job.test ? L"Test" : job.source == TriggerSource::Radial ? L"Radial" : L"UI");
     act.kind = success ? (job.test ? ActivityKind::Simulated : ActivityKind::Sent) : (job.test ? ActivityKind::Aborted : ActivityKind::Cancelled);
     activityHistory_.push_front(std::move(act));
     if (activityHistory_.size() > 20) activityHistory_.pop_back();

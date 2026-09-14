@@ -27,7 +27,7 @@ if not exist "%WINDRES%" (
 echo [Chatter] Using compiler: %CXX%
 if not exist "build\mingw" mkdir "build\mingw"
 
-set "SRCS=src\main.cpp src\app\App.cpp src\core\StringUtil.cpp src\core\PathUtil.cpp src\core\Json.cpp src\core\Logger.cpp src\config\Model.cpp src\config\Serialize.cpp src\config\ConfigManager.cpp src\config\ProfileManager.cpp src\input\KeyNames.cpp src\input\InputSender.cpp src\input\GamepadManager.cpp src\input\HotkeyManager.cpp src\game\RocketLeagueWindow.cpp src\chat\QuickChatManager.cpp src\net\UpdateChecker.cpp src\ui\RadialWindow.cpp src\ui\Renderer.cpp src\ui\Ui.cpp src\ui\MainWindow.cpp src\ui\Tray.cpp src\ui\DashboardPage.cpp src\ui\QuickChatsPage.cpp src\ui\ProfilesPage.cpp src\ui\SettingsPage.cpp src\ui\TestPage.cpp src\ui\AboutPage.cpp"
+set "SRCS=src\main.cpp src\app\App.cpp src\core\StringUtil.cpp src\core\PathUtil.cpp src\core\Json.cpp src\core\Logger.cpp src\config\Model.cpp src\config\Serialize.cpp src\config\ConfigManager.cpp src\config\ProfileManager.cpp src\input\KeyNames.cpp src\input\GamepadMatcher.cpp src\input\GamepadState.cpp src\input\InputSender.cpp src\input\GamepadManager.cpp src\input\HotkeyManager.cpp src\game\RocketLeagueWindow.cpp src\chat\QuickChatManager.cpp src\net\UpdateChecker.cpp src\ui\RadialWindow.cpp src\ui\Renderer.cpp src\ui\Ui.cpp src\ui\MainWindow.cpp src\ui\Tray.cpp src\ui\DashboardPage.cpp src\ui\QuickChatsPage.cpp src\ui\ProfilesPage.cpp src\ui\SettingsPage.cpp src\ui\TestPage.cpp src\ui\AboutPage.cpp"
 "%WINDRES%" -i res\Chatter.rc -I res -o build\mingw\Chatter.res.o
 if errorlevel 1 goto :failed
 

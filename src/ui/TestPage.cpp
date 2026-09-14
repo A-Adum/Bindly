@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "app/App.h"
-#include "input/KeyNames.h"
 
 namespace chatter::ui {
 
@@ -18,7 +17,7 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
   Rect modeCard = area.CutTop(80.0f);
   Rect toggle = ui.SettingRow(modeCard, L"Enable internal test mode",
-                              L"While active, configured slot hotkeys route directly here without sending input to the game.", 44);
+                              L"While active, radial menu selections route directly here without sending input to the game.", 44);
   bool enabled = ctx.chat.testMode();
   if (ui.Toggle(Hash("test.mode"), toggle.centeredV(28), &enabled)) {
     ctx.chat.SetTestMode(enabled);
@@ -87,7 +86,7 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   y += 28.0f;
   if (snapshot.notes.empty()) {
     ui.Text({area.x, y, area.w - 10.0f, 28.0f},
-            L"Enable test mode above, then press any hotkey or click Simulate on any slot below.",
+            L"Enable test mode above, then open the radial menu or click Simulate on any slot below.",
             {FontRole::Small, theme::kTextDim});
     y += 28.0f;
   } else {
@@ -136,7 +135,8 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   y += 32.0f;
 
   if (profile) {
-    for (const auto& slot : profile->slots) {
+    for (size_t i = 0; i < profile->slots.size(); ++i) {
+      const auto& slot = profile->slots[i];
       Rect card{area.x, y, area.w - 10.0f, 56.0f};
       y += 64.0f;
       ui.Card(Id2("test.slot", slot.id), card, false);
@@ -144,8 +144,8 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       Rect simulate = row.CutRight(110.0f);
       row.CutRight(12.0f);
 
-      const std::wstring bindStr = HotkeyDisplay(slot.bind, ctx.config.settings().controllerNamingStyle);
-      ui.Text(row, slot.name + L"  ·  " + bindStr + L"  ·  " + ChannelShortName(slot.channel), {FontRole::Body});
+      ui.Text(row, slot.name + L"  ·  " + RadialPositionLabel(i) + L"  ·  " + ChannelShortName(slot.channel),
+              {FontRole::Body});
 
       if (ui.Button(Id2("test.simulate", slot.id), simulate, L"Simulate", {.enabled = enabled && slot.enabled})) {
         if (ctx.chat.testMode()) {
