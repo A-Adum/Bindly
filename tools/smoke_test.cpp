@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -170,54 +171,125 @@ void TestConfigAndProfiles() {
   Config cfg = MakeDefaultConfig();
   assert(cfg.profiles.size() == 6);
   assert(cfg.profiles[0].name == L"Default");
-  assert(cfg.profiles[0].slots.size() == 16);
+  assert(cfg.profiles[0].wheels.size() == 2);
+  assert(ProfileSlotCount(cfg.profiles[0]) == 16);
+  assert(cfg.profiles[0].wheels[0].name == L"Compliments");
+  assert(cfg.profiles[0].wheels[1].name == L"Callouts");
+  // Stock slots ship with more than one phrasing so repeats are not byte-identical.
+  assert(cfg.profiles[0].wheels[0].slots[0].variantCount() > 1);
 
   ConfigManager cm;
-  // Test in-memory operations with default config
   cm.config() = cfg;
   ProfileManager pm(cm);
 
-  // Test slot lookup
   QuickChatSlot* s1 = pm.FindSlot(1);
   assert(s1 != nullptr);
   assert(s1->name == L"Nice shot!");
+  assert(s1->primaryMessage() == L"Nice shot!");
 
-  // Quick chats are radial-only: a slot's index is its wheel position, and reordering
-  // is the only thing that changes where it lives. Nothing about a slot is bindable.
-  QuickChatSlot* s2 = pm.FindSlot(2);
-  assert(s2 != nullptr);
-  (void)s2;
-  assert(RadialPositionLabel(0) == L"Wheel 1 · Up");
-  assert(RadialPositionLabel(7) == L"Wheel 1 · Up-Left");
-  assert(RadialPositionLabel(8) == L"Wheel 2 · Up");
-  assert(RadialPositionLabel(15) == L"Wheel 2 · Up-Left");
+  // Wheels are a real, named, reorderable page list; a slot's sector is its index inside
+  // its own wheel, so position is now addressable rather than implied by a flat index.
+  const auto at = pm.LocateSlot(1);
+  assert(at.found && at.wheel == 0 && at.sector == 0);
+  assert(RadialSectorName(0) == L"Up");
+  assert(RadialSectorName(7) == L"Up-Left");
+  assert(RadialPositionLabel(cfg.profiles[0].wheels[0], 0) == L"Compliments · Up");
+  assert(RadialPositionLabel(cfg.profiles[0].wheels[1], 4) == L"Callouts · Down");
 
-  // Moving a slot moves it around the wheel and never disturbs its message.
-  const std::wstring firstMessage = s1->message;
+  // Renaming a page is independent of its contents.
+  assert(pm.RenameWheel(1, L"Salt"));
+  assert(pm.FindWheel(1)->name == L"Salt");
+  // A blank name falls back to a positional default rather than rendering empty.
+  assert(pm.RenameWheel(1, L"   "));
+  assert(pm.FindWheel(1)->name == L"Wheel 2");
+  assert(pm.RenameWheel(1, L"Callouts"));
+
+  // Reordering whole pages moves every slot with them.
+  const uint32_t firstOfSecondWheel = pm.FindWheel(1)->slots.front().id;
+  assert(pm.MoveWheel(1, -1));
+  assert(pm.FindWheel(0)->name == L"Callouts");
+  assert(pm.LocateSlot(firstOfSecondWheel).wheel == 0);
+  assert(pm.MoveWheel(0, 1));
+  assert(pm.FindWheel(0)->name == L"Compliments");
+
+  // Adding and removing pages; a profile always keeps one.
+  const size_t wheelsBefore = pm.WheelCount();
+  const size_t added = pm.AddWheel();
+  assert(added == wheelsBefore);
+  assert(pm.WheelCount() == wheelsBefore + 1);
+  assert(pm.FindWheel(added)->slots.empty());
+  assert(pm.RemoveWheel(added));
+  assert(pm.WheelCount() == wheelsBefore);
+
+  // Reordering inside a wheel changes the sector and never disturbs the content.
+  const std::wstring firstMessage = pm.FindSlot(1)->primaryMessage();
+  const size_t variantsBefore = pm.FindSlot(1)->variantCount();
   assert(pm.MoveSlot(1, 1));
-  const auto& reordered = pm.Find(cm.config().activeProfileId)->slots;
-  assert(reordered[1].id == 1);
-  assert(reordered[1].message == firstMessage);
+  assert(pm.LocateSlot(1).sector == 1);
+  assert(pm.FindSlot(1)->primaryMessage() == firstMessage);
+  assert(pm.FindSlot(1)->variantCount() == variantsBefore);
   assert(pm.MoveSlot(1, -1));
-  assert(pm.Find(cm.config().activeProfileId)->slots[0].id == 1);
+  assert(pm.LocateSlot(1).sector == 0);
 
-  // SanitizeProfile keeps every message: there are no binds left to de-duplicate,
-  // so a profile can hold far more quick chats than a keyboard could ever bind.
+  // A wheel holds exactly eight sectors: the ninth is unreachable in the overlay.
+  assert(pm.FindWheel(0)->slots.size() == kRadialSectorCount);
+  assert(pm.AddSlot(0) == 0);
+  const size_t freshWheel = pm.AddWheel();
+  const uint32_t freshSlot = pm.AddSlot(freshWheel);
+  assert(freshSlot != 0);
+  assert(pm.LocateSlot(freshSlot).wheel == freshWheel);
+
+  // Moving between pages respects the sector cap and preserves content.
+  assert(!pm.MoveSlotToWheel(freshSlot, 0));            // wheel 0 is full
+  assert(pm.MoveSlotToWheel(1, freshWheel));            // slot 1 -> the new page
+  assert(pm.LocateSlot(1).wheel == freshWheel);
+  assert(pm.FindSlot(1)->primaryMessage() == firstMessage);
+  assert(pm.MoveSlotToWheel(1, 0));                     // wheel 0 now has a free sector
+  assert(pm.LocateSlot(1).wheel == 0);
+  // It appends, so it lands on the wheel's last sector rather than its old one.
+  assert(pm.LocateSlot(1).sector == pm.FindWheel(0)->slots.size() - 1);
+  assert(pm.RemoveWheel(freshWheel));
+  assert(pm.WheelCount() == wheelsBefore);
+
+  // SanitizeProfile preserves every wheel, slot and variant, and names unnamed pages.
   Profile testProf = *pm.Find(cm.config().activeProfileId);
-  const size_t before = testProf.slots.size();
+  testProf.wheels[1].name.clear();
+  const size_t slotsBefore = ProfileSlotCount(testProf);
+  const size_t pagesBefore = testProf.wheels.size();
   SanitizeProfile(testProf);
-  assert(testProf.slots.size() == before);
-  assert(testProf.slots[0].message == firstMessage);
-  std::cout << "  -> Radial-only slots (no per-slot binds) OK\n";
-  // Test Profile creation
+  assert(ProfileSlotCount(testProf) == slotsBefore);
+  assert(testProf.wheels.size() == pagesBefore);
+  assert(testProf.wheels[1].name == L"Wheel 2");
+  const auto* keptSlot = FindProfileSlot(testProf, 1);
+  assert(keptSlot != nullptr && keptSlot->primaryMessage() == firstMessage);
+
+  // An overfull wheel spills into a following page instead of hiding slots.
+  Profile overfull = *pm.Find(cm.config().activeProfileId);
+  overfull.wheels.resize(1);
+  for (uint32_t i = 0; i < 5; ++i)
+    overfull.wheels[0].slots.push_back({1000 + i, L"Extra", {L"extra"}, ChatChannel::All, true});
+  SanitizeProfile(overfull);
+  assert(overfull.wheels.size() == 2);
+  assert(overfull.wheels[0].slots.size() == kRadialSectorCount);
+  assert(overfull.wheels[1].slots.size() == 5);
+
+  // Blank variants are dropped: a random pick must never land on an empty string.
+  Profile blanks = *pm.Find(cm.config().activeProfileId);
+  blanks.wheels[0].slots[0].messages = {L"kept", L"", L"   also kept"};
+  SanitizeProfile(blanks);
+  const auto& cleaned = blanks.wheels[0].slots[0].messages;
+  assert(cleaned.size() == 2);
+  for (const auto& message : cleaned) assert(!message.empty());
+  std::cout << "  -> Wheels and message variants OK\n";
+
   std::wstring newId = pm.Create(L"Speedy", true);
   assert(!newId.empty());
   Profile* newP = pm.Find(newId);
   assert(newP != nullptr);
   assert(newP->name == L"Speedy");
+  assert(newP->wheels.size() == 2);
   (void)newP;
 
-  // Test Profile duplication
   std::wstring dupId = pm.Duplicate(newId);
   assert(!dupId.empty());
   Profile* dupP = pm.Find(dupId);
@@ -225,34 +297,33 @@ void TestConfigAndProfiles() {
   assert(dupP->name.find(L"Speedy") != std::wstring::npos);
   (void)dupP;
 
-  // Test Profile rename
   assert(pm.Rename(dupId, L"Custom Pro"));
   assert(dupP->name == L"Custom Pro");
 
-  // Test Profile delete
   assert(pm.Remove(dupId));
   assert(pm.Find(dupId) == nullptr);
 
-  // Test Slot Duplication (Item 16)
-  size_t initialSlots = pm.Find(cm.config().activeProfileId)->slots.size();
+  // Duplicating from a full wheel still lands somewhere reachable.
+  size_t initialSlots = ProfileSlotCount(*pm.Find(cm.config().activeProfileId));
   uint32_t dupSlotId = pm.DuplicateSlot(1);
   assert(dupSlotId != 0);
-  assert(pm.Find(cm.config().activeProfileId)->slots.size() == initialSlots + 1);
+  assert(ProfileSlotCount(*pm.Find(cm.config().activeProfileId)) == initialSlots + 1);
   QuickChatSlot* dupSlot = pm.FindSlot(dupSlotId);
   assert(dupSlot != nullptr);
   assert(dupSlot->name.find(L"Copy") != std::wstring::npos);
-  assert(dupSlot->message == firstMessage);
+  assert(dupSlot->primaryMessage() == firstMessage);
+  assert(pm.LocateSlot(dupSlotId).found);
+  assert(pm.LocateSlot(dupSlotId).sector < kRadialSectorCount);
   (void)initialSlots;
   (void)dupSlot;
 
-  // Test Slot Copy/Move between profiles (Item 16)
   std::wstring targetProfId = cm.config().profiles[1].id;
-  size_t targetInitialSlots = pm.Find(targetProfId)->slots.size();
+  size_t targetInitialSlots = ProfileSlotCount(*pm.Find(targetProfId));
   assert(pm.CopySlotToProfile(1, targetProfId));
-  assert(pm.Find(targetProfId)->slots.size() == targetInitialSlots + 1);
+  assert(ProfileSlotCount(*pm.Find(targetProfId)) == targetInitialSlots + 1);
   assert(pm.MoveSlotToProfile(dupSlotId, targetProfId));
   assert(pm.FindSlot(dupSlotId) == nullptr); // removed from active profile
-  assert(pm.Find(targetProfId)->slots.size() == targetInitialSlots + 2);
+  assert(ProfileSlotCount(*pm.Find(targetProfId)) == targetInitialSlots + 2);
   (void)targetInitialSlots;
   std::cout << "  -> Slot Duplication, Copy, and Move OK\n";
 
@@ -280,23 +351,28 @@ void TestFullBackupExportImport() {
   assert(cm2.settings().radialPositionMode == 2);
   assert(cm2.settings().radialOffsetX == -50);
   assert(cm2.settings().radialOffsetY == 80);
-  assert(cm2.config().profiles[0].slots[0].name == cm.config().profiles[0].slots[0].name);
+  assert(cm2.config().profiles[0].wheels[0].slots[0].name == cm.config().profiles[0].wheels[0].slots[0].name);
+  assert(cm2.config().profiles[0].wheels[0].name == cm.config().profiles[0].wheels[0].name);
   DeleteFileW(exportPath.c_str());
   std::cout << "  -> Full Backup Export/Import OK\n";
 }
 
-void TestLegacySlotBindMigration() {
-  std::cout << "[Test] Legacy per-slot bind migration...\n";
-  // A pre-refactor config: every slot carried its own "bind". Quick chats are radial-only
-  // now, so the field must be dropped without disturbing anything the user actually wrote.
-  const std::wstring legacy =
+void TestLegacyConfigMigration() {
+  std::cout << "[Test] Legacy config migration...\n";
+  // A pre-refactor config: a flat "slots" array with one "message" each and a per-slot
+  // "bind". Wheels were implicit (index / 8) and quick chats were individually bindable.
+  // Nine slots proves the flat list is chunked into pages rather than truncated.
+  std::wstring legacy =
       L"{\"kind\":\"chatter.config\",\"version\":1,"
       L"\"settings\":{\"cancelHotkey\":\"CTRL+SHIFT+X\",\"radialHotkey\":\"PAD:BACK\"},"
       L"\"activeProfileId\":\"legacy-1\",\"profiles\":[{\"kind\":\"chatter.profile\",\"version\":1,"
-      L"\"id\":\"legacy-1\",\"name\":\"Legacy\",\"nextSlotId\":3,\"slots\":["
+      L"\"id\":\"legacy-1\",\"name\":\"Legacy\",\"nextSlotId\":20,\"slots\":["
       L"{\"id\":1,\"name\":\"Nice shot!\",\"message\":\"Nice shot!\",\"bind\":\"CTRL+1\",\"channel\":0,\"enabled\":true},"
-      L"{\"id\":2,\"name\":\"Pad chord\",\"message\":\"What a save!\",\"bind\":\"PAD:BACK+A\",\"channel\":1,\"enabled\":false}"
-      L"]}]}";
+      L"{\"id\":2,\"name\":\"Pad chord\",\"message\":\"What a save!\",\"bind\":\"PAD:BACK+A\",\"channel\":1,\"enabled\":false}";
+  for (int i = 3; i <= 9; ++i)
+    legacy += L",{\"id\":" + std::to_wstring(i) + L",\"name\":\"Slot " + std::to_wstring(i) +
+              L"\",\"message\":\"Line " + std::to_wstring(i) + L"\",\"channel\":0,\"enabled\":true}";
+  legacy += L"]}]}";
 
   std::wstring error;
   const auto parsed = json::parse(WideToUtf8(legacy), &error);
@@ -304,49 +380,87 @@ void TestLegacySlotBindMigration() {
 
   Config config = MakeDefaultConfig();
   assert(FromJson(parsed, config));
-
-  // User content survives untouched, including the disabled flag and channel.
   assert(config.profiles.size() == 1);
   assert(config.activeProfileId == L"legacy-1");
-  const auto& slots = config.profiles[0].slots;
-  assert(slots.size() == 2);
-  assert(slots[0].message == L"Nice shot!");
-  assert(slots[0].channel == ChatChannel::All);
-  assert(slots[0].enabled);
-  assert(slots[1].message == L"What a save!");
-  assert(slots[1].channel == ChatChannel::Team);
-  assert(!slots[1].enabled);
+
+  // The flat list became real pages of 8, in order, with nothing lost.
+  const auto& wheels = config.profiles[0].wheels;
+  assert(wheels.size() == 2);
+  assert(wheels[0].slots.size() == kRadialSectorCount);
+  assert(wheels[1].slots.size() == 1);
+  assert(ProfileSlotCount(config.profiles[0]) == 9);
+  assert(wheels[0].name == L"Wheel 1");
+  assert(wheels[1].name == L"Wheel 2");
+  // Sector order is preserved, so nothing moves under the user's thumb.
+  assert(wheels[0].slots[0].id == 1);
+  assert(wheels[1].slots[0].id == 9);
+
+  // Each single "message" became a one-entry variant list; content is untouched.
+  assert(wheels[0].slots[0].variantCount() == 1);
+  assert(wheels[0].slots[0].primaryMessage() == L"Nice shot!");
+  assert(wheels[0].slots[0].channel == ChatChannel::All);
+  assert(wheels[0].slots[0].enabled);
+  assert(wheels[0].slots[1].primaryMessage() == L"What a save!");
+  assert(wheels[0].slots[1].channel == ChatChannel::Team);
+  assert(!wheels[0].slots[1].enabled);
 
   // The four control binds still load; nothing was reset to defaults.
   assert(config.settings.cancelHotkey == Hotkey(0x58 /*X*/, Mod::Ctrl | Mod::Shift));
   assert(config.settings.radialHotkey.isGamepad());
   assert(config.settings.radialHotkey.gamepadButtons == Pad::Back);
 
-  // Re-serialization no longer emits a per-slot bind at all.
-  const auto slotJson = ToJson(slots[0]);
+  // Re-serialization emits wheels and variants, and no per-slot bind or message string.
+  const auto slotJson = ToJson(wheels[0].slots[0]);
   assert(!slotJson.has(L"bind"));
-  assert(slotJson[L"message"].asString() == L"Nice shot!");
+  assert(!slotJson.has(L"message"));
+  assert(slotJson[L"messages"].isArray());
+  assert(slotJson[L"messages"][0].asString() == L"Nice shot!");
+  const auto profileJson = ToJson(config.profiles[0]);
+  assert(profileJson[L"wheels"].isArray());
+  assert(!profileJson.has(L"slots"));
 
-  // A legacy profile export (slots still carrying "bind") must remain importable.
+  // A round trip through the new format is stable.
+  Config reloaded = MakeDefaultConfig();
+  assert(FromJson(ToJson(config), reloaded));
+  assert(reloaded.profiles[0].wheels.size() == 2);
+  assert(reloaded.profiles[0].wheels[1].slots[0].id == 9);
+  assert(reloaded.profiles[0].wheels[0].slots[0].primaryMessage() == L"Nice shot!");
+
+  // Legacy (v1, flat slots) and current (v2, wheels) profile exports both import.
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  ProfileManager pm(cm);
+
   const std::wstring legacyProfile =
       L"{\"kind\":\"chatter.profile\",\"version\":1,\"id\":\"imported-1\",\"name\":\"Imported\","
       L"\"nextSlotId\":2,\"slots\":[{\"id\":1,\"name\":\"GG\",\"message\":\"Good game!\","
       L"\"bind\":\"CTRL+9\",\"channel\":0,\"enabled\":true}]}";
-  const auto profilePath = ExecutableDir() + L"\\chatter_legacy_profile.json";
-  assert(WriteTextFile(profilePath, WideToUtf8(legacyProfile), &error));
+  const auto legacyPath = ExecutableDir() + L"\\chatter_legacy_profile.json";
+  assert(WriteTextFile(legacyPath, WideToUtf8(legacyProfile), &error));
+  const auto legacyId = pm.Import(legacyPath, &error);
+  assert(!legacyId.empty());
+  const auto* legacyImported = pm.Find(legacyId);
+  assert(legacyImported != nullptr);
+  assert(legacyImported->wheels.size() == 1);
+  assert(legacyImported->wheels[0].slots[0].primaryMessage() == L"Good game!");
+  DeleteFileW(legacyPath.c_str());
 
-  ConfigManager cm;
-  cm.config() = MakeDefaultConfig();
-  ProfileManager pm(cm);
-  const auto importedId = pm.Import(profilePath, &error);
-  assert(!importedId.empty());
-  const auto* imported = pm.Find(importedId);
-  assert(imported != nullptr);
-  assert(imported->slots.size() == 1);
-  assert(imported->slots[0].message == L"Good game!");
-  DeleteFileW(profilePath.c_str());
+  const std::wstring modernProfile =
+      L"{\"kind\":\"chatter.profile\",\"version\":2,\"id\":\"imported-2\",\"name\":\"Modern\","
+      L"\"nextSlotId\":2,\"wheels\":[{\"name\":\"Salt\",\"slots\":[{\"id\":1,\"name\":\"GG\","
+      L"\"messages\":[\"gg\",\"good game\"],\"channel\":0,\"enabled\":true}]}]}";
+  const auto modernPath = ExecutableDir() + L"\\chatter_modern_profile.json";
+  assert(WriteTextFile(modernPath, WideToUtf8(modernProfile), &error));
+  const auto modernId = pm.Import(modernPath, &error);
+  assert(!modernId.empty());
+  const auto* modernImported = pm.Find(modernId);
+  assert(modernImported != nullptr);
+  assert(modernImported->wheels.size() == 1);
+  assert(modernImported->wheels[0].name == L"Salt");
+  assert(modernImported->wheels[0].slots[0].variantCount() == 2);
+  DeleteFileW(modernPath.c_str());
 
-  std::cout << "  -> Legacy per-slot bind migration OK\n";
+  std::cout << "  -> Legacy config migration OK\n";
 }
 
 void TestQuickChatManagerTestMode() {
@@ -372,7 +486,10 @@ void TestQuickChatManagerTestMode() {
     TestSnapshot ts = qcm.TestState();
     if (!ts.active && !ts.text.empty()) {
       std::wcout << L"  [Simulated Text]: " << ts.text << L"\n";
-      assert(ts.text == L"Nice shot!");
+      // A slot holds several phrasings, so assert membership rather than one fixed line.
+      const auto* slot = pm.FindSlot(1);
+      assert(slot != nullptr);
+      assert(std::find(slot->messages.begin(), slot->messages.end(), ts.text) != slot->messages.end());
       break;
     }
   }
@@ -389,6 +506,48 @@ void TestQuickChatManagerTestMode() {
 
   qcm.Stop();
   std::cout << "  -> QuickChatManager Test Mode OK\n";
+}
+
+
+void TestMessageVariantSelection() {
+  std::cout << "[Test] Message variant selection...\n";
+  // Policy is pure: the caller supplies the random roll, so the rules are observable.
+  const std::vector<size_t> one{4};
+  const std::vector<size_t> three{0, 1, 2};
+
+  // A single variant always sends, even when it is what was sent last time.
+  assert(PickMessageVariant(one, kNoPreviousVariant, 0) == 4);
+  assert(PickMessageVariant(one, 4, 7) == 4);
+
+  // The roll selects, and it wraps rather than going out of range.
+  assert(PickMessageVariant(three, kNoPreviousVariant, 0) == 0);
+  assert(PickMessageVariant(three, kNoPreviousVariant, 1) == 1);
+  assert(PickMessageVariant(three, kNoPreviousVariant, 2) == 2);
+  assert(PickMessageVariant(three, kNoPreviousVariant, 5) == 2);
+
+  // The core guarantee: never repeat the previous line when an alternative exists.
+  for (size_t previous = 0; previous < 3; ++previous)
+    for (size_t roll = 0; roll < 12; ++roll)
+      assert(PickMessageVariant(three, previous, roll) != previous);
+
+  // Every alternative stays reachable: avoiding a repeat must not collapse to one line.
+  std::vector<bool> seen(3, false);
+  for (size_t roll = 0; roll < 12; ++roll) seen[PickMessageVariant(three, 0, roll)] = true;
+  assert(!seen[0] && seen[1] && seen[2]);
+
+  // Non-contiguous candidate sets (some variants unsendable) behave identically.
+  const std::vector<size_t> sparse{1, 5};
+  assert(PickMessageVariant(sparse, 1, 0) == 5);
+  assert(PickMessageVariant(sparse, 5, 1) == 1);
+
+  // Alternating forever, which is the whole point.
+  size_t previous = kNoPreviousVariant;
+  for (int i = 0; i < 20; ++i) {
+    const size_t next = PickMessageVariant(sparse, previous, static_cast<size_t>(i));
+    assert(next != previous);
+    previous = next;
+  }
+  std::cout << "  -> Message variant selection OK\n";
 }
 void TestGamepadSystem() {
   std::cout << "[Test] Controller Input & Chord Resolution...\n";
@@ -921,8 +1080,9 @@ int wmain() {
   TestKeyNames();
   TestConfigAndProfiles();
   TestFullBackupExportImport();
-  TestLegacySlotBindMigration();
+  TestLegacyConfigMigration();
   TestQuickChatManagerTestMode();
+  TestMessageVariantSelection();
   TestGamepadSystem();
   std::cout << "=== ALL TESTS PASSED! ===\n";
   return 0;

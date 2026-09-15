@@ -130,23 +130,36 @@ enum class TypingMode : int {
   Unicode = 1,     // always KEYEVENTF_UNICODE
   VirtualKey = 2,  // always layout-mapped virtual keys, unmappable characters are skipped
 };
-// A quick chat lives at a position on the radial wheel. Its index inside the profile's
-// slot vector is its wheel position: wheel = index / 8, sector = index % 8.
-// Quick chats are intentionally NOT individually bindable; the radial menu is the only
-// way to send them, so a profile can hold far more messages than a keyboard could bind.
+// A quick chat occupies one sector of one radial wheel. Quick chats are intentionally NOT
+// individually bindable; the radial menu is the only way to send them, so a profile can
+// hold far more messages than a keyboard could ever bind.
+//
+// A slot carries several interchangeable messages. One is picked per send so repeated use
+// does not emit a byte-identical line every time.
 struct QuickChatSlot {
-  uint32_t     id = 0;   // stable id, unique inside its profile
-  std::wstring name;
-  std::wstring message;
-  ChatChannel  channel = ChatChannel::All;
-  bool         enabled = true;
+  uint32_t                  id = 0;   // stable id, unique inside its profile
+  std::wstring              name;
+  std::vector<std::wstring> messages;
+  ChatChannel               channel = ChatChannel::All;
+  bool                      enabled = true;
+
+  // First non-empty variant, or an empty string. Used for previews and list rows.
+  const std::wstring& primaryMessage() const;
+  bool                hasMessage() const { return !primaryMessage().empty(); }
+  size_t              variantCount() const { return messages.size(); }
+};
+
+// A radial page. Its index is the page order; a slot's index inside it is its sector.
+struct QuickChatWheel {
+  std::wstring               name;   // user facing, e.g. "Callouts"
+  std::vector<QuickChatSlot> slots;  // at most kRadialSectorCount
 };
 
 struct Profile {
-  std::wstring               id;    // stable, generated once
-  std::wstring               name;
-  std::vector<QuickChatSlot> slots;
-  uint32_t                   nextSlotId = 1;
+  std::wstring                id;    // stable, generated once
+  std::wstring                name;
+  std::vector<QuickChatWheel> wheels;
+  uint32_t                    nextSlotId = 1;
 };
 
 struct Settings {
@@ -218,18 +231,48 @@ struct Config {
 
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"
 const wchar_t* ChannelDisplayName(ChatChannel c); // "All Chat" / "Team Chat" / "Party Chat"
-// "Wheel 1 · Up" — where this slot index sits on the radial menu.
-std::wstring RadialPositionLabel(size_t slotIndex);
-// 8 sectors per radial wheel page.
-constexpr size_t kRadialSectorCount = 8;
 const wchar_t* TypingModeName(TypingMode m);
 
+// 8 sectors per radial wheel page.
+constexpr size_t kRadialSectorCount = 8;
+// Upper bound on interchangeable messages per slot. Generous, but bounded so a corrupt
+// config cannot allocate without limit.
+constexpr size_t kMaxMessageVariants = 12;
+
+// Selection policy for message variants, kept pure so it is testable without sending.
+// `candidates` are indices into a slot's message list and must be non-empty. `roll` is an
+// externally supplied random number; `previous` is the last index this slot sent, or
+// kNoPreviousVariant. Returns a candidate, avoiding `previous` whenever an alternative
+// exists: repeating a line verbatim is what makes an external chat tool obvious.
+constexpr size_t kNoPreviousVariant = static_cast<size_t>(-1);
+size_t PickMessageVariant(const std::vector<size_t>& candidates, size_t previous, size_t roll);
+
+// "Up", "Up-Right", ... for a sector index. Empty for out-of-range input.
+std::wstring RadialSectorName(size_t sector);
+// "Callouts · Up" — where a slot sits, using the wheel's own name.
+std::wstring RadialPositionLabel(const QuickChatWheel& wheel, size_t sector);
+// Default page name for a newly created or migrated wheel ("Wheel 3").
+std::wstring DefaultWheelName(size_t wheelIndex);
+
+// Total slots across every wheel.
+size_t ProfileSlotCount(const Profile& profile);
+QuickChatSlot*       FindProfileSlot(Profile& profile, uint32_t slotId);
+const QuickChatSlot* FindProfileSlot(const Profile& profile, uint32_t slotId);
+
+// Where a slot lives. `found` is false when the id is unknown.
+struct SlotLocation {
+  bool   found = false;
+  size_t wheel = 0;
+  size_t sector = 0;
+};
+SlotLocation LocateProfileSlot(const Profile& profile, uint32_t slotId);
+
 // Builds the stock configuration: six profiles (Default, Ranked, Casual, Tournament,
-// Funny, Team), the first one populated with 16 ready-to-edit quick-chat slots.
+// Funny, Team), the first one populated with two ready-to-edit radial wheels.
 Config MakeDefaultConfig();
 
-// 16 by default, but nothing in the code assumes it: slots are a dynamic vector and the
-// UI grows with them.
+// 16 stock slots across two wheels, but nothing in the code assumes it: wheels and slots
+// are dynamic vectors and the UI grows with them.
 constexpr int kDefaultSlotCount = 16;
 }  // namespace chatter
 

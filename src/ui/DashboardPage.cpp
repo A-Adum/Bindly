@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "app/App.h"
+#include "core/StringUtil.h"
 
 namespace chatter::ui {
 
@@ -235,27 +236,48 @@ void DashboardPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     return;
   }
 
-  ui.SectionLabel(area.CutTop(24.0f), profile->name + L"  /  " + std::to_wstring(profile->slots.size()) + L" SLOTS");
+  ui.SectionLabel(area.CutTop(24.0f), profile->name + L"  /  " +
+                  std::to_wstring(ProfileSlotCount(*profile)) + L" SLOTS  /  " +
+                  std::to_wstring(profile->wheels.size()) + L" WHEELS");
   const int columns = std::max(1, static_cast<int>((area.w + 12) / 250));
   const float width = (area.w - (columns - 1) * 12 - 10) / columns;
-  const size_t rows = (profile->slots.size() + columns - 1) / columns;
-  const float scroll = ui.BeginScroll(Hash("dashboard.slots"), area, static_cast<float>(rows) * 144);
-  uint32_t edit = 0;
 
-  for (size_t i = 0; i < profile->slots.size(); ++i) {
-    const auto& slot = profile->slots[i];
-    Rect card{area.x + static_cast<float>(i % columns) * (width + 12),
-              area.y - scroll + static_cast<float>(i / columns) * 144, width, 132};
-    if (ui.Card(Id2("dashboard.slot", slot.id), card, true)) edit = slot.id;
-    Rect content = card.inset(14);
-    ui.Text(content.CutTop(25), slot.name, {FontRole::Heading});
-    ui.Text(content.CutTop(36), slot.message.empty() ? L"Add your message…" : slot.message,
-            {FontRole::Body, slot.enabled ? theme::kTextDim : theme::kTextMuted});
-    const std::wstring position = slot.enabled ? RadialPositionLabel(i) : L"Disabled";
-    ui.Badge({content.x, content.y + 8, std::min(content.w * 0.65f, ui.BadgeWidth(position)), 23},
-             position, theme::kAccentSoft, theme::kAccent);
-    ui.Text({content.x + content.w * 0.65f, content.y + 8, content.w * 0.35f, 23}, ChannelShortName(slot.channel),
-            {FontRole::Small, theme::kTextDim, Align::Right});
+  // Each wheel gets a labelled band of cards, so the page layout mirrors the overlay.
+  constexpr float kWheelLabelH = 28.0f;
+  constexpr float kCardPitch = 144.0f;
+  float contentH = 0.0f;
+  for (const auto& wheel : profile->wheels) {
+    const size_t rows = (wheel.slots.size() + columns - 1) / columns;
+    contentH += kWheelLabelH + static_cast<float>(std::max<size_t>(rows, 1)) * kCardPitch;
+  }
+  const float scroll = ui.BeginScroll(Hash("dashboard.slots"), area, contentH);
+  uint32_t edit = 0;
+  float y = area.y - scroll;
+
+  for (size_t w = 0; w < profile->wheels.size(); ++w) {
+    const auto& wheel = profile->wheels[w];
+    ui.SectionLabel({area.x, y, area.w - 10, kWheelLabelH - 4},
+                    ToUpper(wheel.name) + L"  ·  WHEEL " + std::to_wstring(w + 1));
+    y += kWheelLabelH;
+    for (size_t i = 0; i < wheel.slots.size(); ++i) {
+      const auto& slot = wheel.slots[i];
+      Rect card{area.x + static_cast<float>(i % columns) * (width + 12),
+                y + static_cast<float>(i / columns) * kCardPitch, width, 132};
+      if (ui.Card(Id2("dashboard.slot", slot.id), card, true)) edit = slot.id;
+      Rect content = card.inset(14);
+      ui.Text(content.CutTop(25), slot.name, {FontRole::Heading});
+      ui.Text(content.CutTop(36), slot.hasMessage() ? slot.primaryMessage() : L"Add your message…",
+              {FontRole::Body, slot.enabled ? theme::kTextDim : theme::kTextMuted});
+      std::wstring badge = slot.enabled ? RadialSectorName(i) : L"Disabled";
+      if (slot.enabled && slot.variantCount() > 1)
+        badge += L" · " + std::to_wstring(slot.variantCount()) + L"x";
+      ui.Badge({content.x, content.y + 8, std::min(content.w * 0.65f, ui.BadgeWidth(badge)), 23},
+               badge, theme::kAccentSoft, theme::kAccent);
+      ui.Text({content.x + content.w * 0.65f, content.y + 8, content.w * 0.35f, 23}, ChannelShortName(slot.channel),
+              {FontRole::Small, theme::kTextDim, Align::Right});
+    }
+    const size_t rows = (wheel.slots.size() + columns - 1) / columns;
+    y += static_cast<float>(std::max<size_t>(rows, 1)) * kCardPitch;
   }
   ui.EndScroll();
 

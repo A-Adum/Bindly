@@ -35,19 +35,30 @@ Value ToJson(const Hotkey& hk) { return Value(HotkeyStorage(hk)); }
 Value ToJson(const QuickChatSlot& slot) {
   auto v = Value::Object();
   v.set(L"id", Value(static_cast<double>(slot.id)));
-  v.set(L"name", Value(slot.name)); v.set(L"message", Value(slot.message));
+  v.set(L"name", Value(slot.name));
+  auto messages = Value::Array();
+  for (const auto& message : slot.messages) messages.push(Value(message));
+  v.set(L"messages", std::move(messages));
   v.set(L"channel", Value(static_cast<int>(slot.channel)));
   v.set(L"enabled", Value(slot.enabled));
   return v;
 }
+Value ToJson(const QuickChatWheel& wheel) {
+  auto v = Value::Object();
+  v.set(L"name", Value(wheel.name));
+  auto slots = Value::Array();
+  for (const auto& slot : wheel.slots) slots.push(ToJson(slot));
+  v.set(L"slots", std::move(slots));
+  return v;
+}
 Value ToJson(const Profile& profile) {
   auto v = Value::Object();
-  v.set(L"kind", Value(L"chatter.profile")); v.set(L"version", Value(1));
+  v.set(L"kind", Value(L"chatter.profile")); v.set(L"version", Value(2));
   v.set(L"id", Value(profile.id)); v.set(L"name", Value(profile.name));
   v.set(L"nextSlotId", Value(static_cast<double>(profile.nextSlotId)));
-  auto slots = Value::Array();
-  for (const auto& slot : profile.slots) slots.push(ToJson(slot));
-  v.set(L"slots", std::move(slots));
+  auto wheels = Value::Array();
+  for (const auto& wheel : profile.wheels) wheels.push(ToJson(wheel));
+  v.set(L"wheels", std::move(wheels));
   return v;
 }
 Value ToJson(const Settings& settings) {
@@ -105,26 +116,62 @@ void FromJson(const Value& v, Hotkey& out) {
 bool FromJson(const Value& v, QuickChatSlot& out) {
   if (!v.isObject()) return false;
   out.id = ReadId(v[L"id"], out.id);
-  // Legacy configs carry a per-slot "bind" field. Quick chats are radial-only now, so the
-  // field is deliberately ignored; messages, names, channels and enable flags still load.
-  Read(v,L"name",out.name); Read(v,L"message",out.message); Read(v,L"enabled",out.enabled);
+  Read(v,L"name",out.name);
+  Read(v,L"enabled",out.enabled);
+  // Slots used to hold a single "message" string; they now hold interchangeable variants.
+  // Legacy configs also carry a per-slot "bind", which is radial-only now and ignored.
+  if (v.has(L"messages") && v[L"messages"].isArray()) {
+    out.messages.clear();
+    for (const auto& item : v[L"messages"].items())
+      if (item.isString()) out.messages.push_back(item.asString());
+  } else if (v.has(L"message")) {
+    std::wstring single;
+    Read(v,L"message",single);
+    out.messages.assign(1, single);
+  }
   int channel = static_cast<int>(out.channel); Read(v,L"channel",channel);
   out.channel = channel >= 0 && channel <= 2 ? static_cast<ChatChannel>(channel) : ChatChannel::All;
   return true;
 }
+bool FromJson(const Value& v, QuickChatWheel& out) {
+  if (!v.isObject() || (v.has(L"slots") && !v[L"slots"].isArray())) return false;
+  Read(v,L"name",out.name);
+  if (v.has(L"slots")) {
+    out.slots.clear();
+    out.slots.reserve(v[L"slots"].size());
+    for (const auto& value : v[L"slots"].items()) {
+      QuickChatSlot slot;
+      if (!FromJson(value,slot)) return false;
+      out.slots.push_back(std::move(slot));
+    }
+  }
+  return true;
+}
 bool FromJson(const Value& v, Profile& out) {
   if (!v.isObject() || (v.has(L"kind") && v[L"kind"].asString() != L"chatter.profile")) return false;
+  if (v.has(L"wheels") && !v[L"wheels"].isArray()) return false;
   if (v.has(L"slots") && !v[L"slots"].isArray()) return false;
   Profile parsed = out;
   Read(v,L"id",parsed.id); Read(v,L"name",parsed.name);
   parsed.nextSlotId = ReadId(v[L"nextSlotId"], parsed.nextSlotId);
-  if (v.has(L"slots")) {
-    parsed.slots.clear();
-    parsed.slots.reserve(v[L"slots"].size());
+  if (v.has(L"wheels")) {
+    parsed.wheels.clear();
+    parsed.wheels.reserve(v[L"wheels"].size());
+    for (const auto& value : v[L"wheels"].items()) {
+      QuickChatWheel wheel;
+      if (!FromJson(value,wheel)) return false;
+      parsed.wheels.push_back(std::move(wheel));
+    }
+  } else if (v.has(L"slots")) {
+    // Migration: wheels used to be implicit (wheel = index / 8). Chunk the flat slot list
+    // into pages of kRadialSectorCount, preserving order so every slot keeps its sector.
+    parsed.wheels.clear();
     for (const auto& value : v[L"slots"].items()) {
       QuickChatSlot slot;
       if (!FromJson(value,slot)) return false;
-      parsed.slots.push_back(std::move(slot));
+      if (parsed.wheels.empty() || parsed.wheels.back().slots.size() >= kRadialSectorCount)
+        parsed.wheels.push_back({DefaultWheelName(parsed.wheels.size()), {}});
+      parsed.wheels.back().slots.push_back(std::move(slot));
     }
   }
   SanitizeProfile(parsed);
@@ -238,9 +285,30 @@ void SanitizeProfile(Profile& p) {
   BoundText(p.name,80);
   if (p.name.empty()) p.name = L"Profile";
   p.id = Trim(SanitizeMessage(p.id)); BoundText(p.id,128);
+
+  // A wheel holds at most kRadialSectorCount slots: anything beyond the eighth sector is
+  // unreachable in the overlay, so overflow spills into a following page instead.
+  std::vector<QuickChatWheel> repaired;
+  for (auto& wheel : p.wheels) {
+    wheel.name = Trim(SanitizeMessage(wheel.name)); BoundText(wheel.name,40);
+    for (size_t i = 0; i < wheel.slots.size(); i += kRadialSectorCount) {
+      QuickChatWheel page;
+      page.name = i == 0 ? wheel.name : std::wstring{};
+      const size_t end = std::min(i + kRadialSectorCount, wheel.slots.size());
+      page.slots.assign(std::make_move_iterator(wheel.slots.begin() + i),
+                        std::make_move_iterator(wheel.slots.begin() + end));
+      repaired.push_back(std::move(page));
+    }
+  }
+  p.wheels = std::move(repaired);
+  for (size_t w = 0; w < p.wheels.size(); ++w)
+    if (p.wheels[w].name.empty()) p.wheels[w].name = DefaultWheelName(w);
+
   std::unordered_set<uint32_t> reserved, seen;
   uint32_t highest = 0;
-  for (const auto& slot : p.slots) if (slot.id) { reserved.insert(slot.id); highest = std::max(highest,slot.id); }
+  for (const auto& wheel : p.wheels)
+    for (const auto& slot : wheel.slots)
+      if (slot.id) { reserved.insert(slot.id); highest = std::max(highest,slot.id); }
   uint32_t next = p.nextSlotId ? p.nextSlotId : 1;
   if (highest != UINT32_MAX) next = std::max(next,highest + 1);
   auto unused = [&]() {
@@ -251,14 +319,19 @@ void SanitizeProfile(Profile& p) {
     }
     return next;
   };
-  for (auto& slot : p.slots) {
-    if (!slot.id || !seen.insert(slot.id).second) {
-      slot.id = unused(); reserved.insert(slot.id); seen.insert(slot.id);
+  for (auto& wheel : p.wheels) {
+    for (auto& slot : wheel.slots) {
+      if (!slot.id || !seen.insert(slot.id).second) {
+        slot.id = unused(); reserved.insert(slot.id); seen.insert(slot.id);
+      }
+      slot.name = Trim(SanitizeMessage(slot.name)); BoundText(slot.name,80);
+      if (slot.name.empty()) slot.name = L"Message " + std::to_wstring(slot.id);
+      for (auto& message : slot.messages) { message = SanitizeMessage(message); BoundText(message,500); }
+      // Blank variants would make the random pick silently do nothing.
+      std::erase_if(slot.messages, [](const std::wstring& m) { return m.empty(); });
+      if (slot.messages.size() > kMaxMessageVariants) slot.messages.resize(kMaxMessageVariants);
+      if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
     }
-    slot.name = Trim(SanitizeMessage(slot.name)); BoundText(slot.name,80);
-    if (slot.name.empty()) slot.name = L"Message " + std::to_wstring(slot.id);
-    slot.message = SanitizeMessage(slot.message); BoundText(slot.message,500);
-    if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
   }
   p.nextSlotId = unused();
 }

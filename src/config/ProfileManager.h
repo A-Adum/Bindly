@@ -27,11 +27,23 @@ class ProfileManager {
   bool     NameTaken(const std::wstring& name, const std::wstring& exceptId = L"") const;
   std::wstring UniqueName(const std::wstring& base) const;
 
+  // --- wheels (active profile) ---
+  QuickChatWheel* FindWheel(size_t wheelIndex);
+  size_t          WheelCount() const;
+  size_t          AddWheel();                                    // index of the new page
+  bool            RemoveWheel(size_t wheelIndex);                // refuses the last page
+  bool            MoveWheel(size_t wheelIndex, int delta);       // reorder whole pages
+  bool            RenameWheel(size_t wheelIndex, const std::wstring& name);
+
   // --- slots (active profile) ---
   QuickChatSlot* FindSlot(uint32_t slotId);
-  uint32_t       AddSlot();                 // dynamic growth; 0 only on ID exhaustion
+  SlotLocation   LocateSlot(uint32_t slotId) const;
+  // Appends to the given wheel. 0 when the page is full or ids are exhausted.
+  uint32_t       AddSlot(size_t wheelIndex);
   bool           RemoveSlot(uint32_t slotId);
+  // Reorders inside the slot's own wheel.
   bool           MoveSlot(uint32_t slotId, int delta);
+  bool           MoveSlotToWheel(uint32_t slotId, size_t wheelIndex);
   void           ResetSlot(uint32_t slotId);
   uint32_t       DuplicateSlot(uint32_t slotId);
   bool           CopySlotToProfile(uint32_t slotId, const std::wstring& targetProfileId);

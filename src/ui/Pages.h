@@ -32,6 +32,7 @@ class QuickChatsPage {
   std::wstring filter_;
   std::wstring editingProfile_;
   int          targetMoveProfile_ = 0;
+  int          targetMoveWheel_ = 0;
 };
 
 class ProfilesPage {

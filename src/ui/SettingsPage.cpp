@@ -45,7 +45,8 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   const auto* active = ctx.config.activeProfile();
   r += L"Active Profile: " + (active ? active->name : L"None") + L"\n";
   r += L"Total Profiles: " + std::to_wstring(ctx.config.config().profiles.size()) + L"\n";
-  r += L"Active Profile Slots: " + std::to_wstring(active ? active->slots.size() : 0) + L"\n";
+  r += L"Active Profile Slots: " + std::to_wstring(active ? ProfileSlotCount(*active) : 0) + L"\n";
+  r += L"Active Profile Wheels: " + std::to_wstring(active ? active->wheels.size() : 0) + L"\n";
   r += L"Registered Hotkeys: " + std::to_wstring(ctx.hotkeys.status().size()) + L"\n";
   r += L"Binding Conflicts: " + std::to_wstring(ctx.hotkeys.failureCount()) + L"\n";
   r += L"\n";

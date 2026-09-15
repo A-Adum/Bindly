@@ -59,7 +59,7 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     notesHeight += h;
   }
 
-  const size_t slotCount = profile ? profile->slots.size() : 0;
+  const size_t slotCount = profile ? ProfileSlotCount(*profile) : 0;
   const float contentHeight = outputHeight + 680.0f + std::max(30.0f, notesHeight) + static_cast<float>(slotCount) * 66.0f;
   const float scroll = ui.BeginScroll(Hash("test.scroll"), area, contentHeight);
   float y = area.y - scroll;
@@ -135,23 +135,28 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   y += 32.0f;
 
   if (profile) {
-    for (size_t i = 0; i < profile->slots.size(); ++i) {
-      const auto& slot = profile->slots[i];
-      Rect card{area.x, y, area.w - 10.0f, 56.0f};
-      y += 64.0f;
-      ui.Card(Id2("test.slot", slot.id), card, false);
-      Rect row = card.inset(12.0f);
-      Rect simulate = row.CutRight(110.0f);
-      row.CutRight(12.0f);
+    for (size_t w = 0; w < profile->wheels.size(); ++w) {
+      const auto& wheel = profile->wheels[w];
+      for (size_t i = 0; i < wheel.slots.size(); ++i) {
+        const auto& slot = wheel.slots[i];
+        Rect card{area.x, y, area.w - 10.0f, 56.0f};
+        y += 64.0f;
+        ui.Card(Id2("test.slot", slot.id), card, false);
+        Rect row = card.inset(12.0f);
+        Rect simulate = row.CutRight(110.0f);
+        row.CutRight(12.0f);
 
-      ui.Text(row, slot.name + L"  ·  " + RadialPositionLabel(i) + L"  ·  " + ChannelShortName(slot.channel),
-              {FontRole::Body});
+        std::wstring label = slot.name + L"  ·  " + RadialPositionLabel(wheel, i) +
+                             L"  ·  " + ChannelShortName(slot.channel);
+        if (slot.variantCount() > 1) label += L"  ·  " + std::to_wstring(slot.variantCount()) + L" variants";
+        ui.Text(row, label, {FontRole::Body});
 
-      if (ui.Button(Id2("test.simulate", slot.id), simulate, L"Simulate", {.enabled = enabled && slot.enabled})) {
-        if (ctx.chat.testMode()) {
-          const auto result = ctx.chat.Trigger(slot.id, TriggerSource::Ui);
-          if (!result.accepted) ctx.host.Toast(BlockReasonText(result.reason), ToastKind::Warning);
-          ctx.host.RequestRepaint();
+        if (ui.Button(Id2("test.simulate", slot.id), simulate, L"Simulate", {.enabled = enabled && slot.enabled})) {
+          if (ctx.chat.testMode()) {
+            const auto result = ctx.chat.Trigger(slot.id, TriggerSource::Ui);
+            if (!result.accepted) ctx.host.Toast(BlockReasonText(result.reason), ToastKind::Warning);
+            ctx.host.RequestRepaint();
+          }
         }
       }
     }

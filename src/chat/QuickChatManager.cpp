@@ -69,6 +69,14 @@ void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LO
 void QuickChatManager::Notify(ChatterEvent tag, uint32_t slot) {
   if (uiWindow_) PostMessageW(uiWindow_, WM_CHATTER_EVENT, static_cast<WPARAM>(tag), slot);
 }
+size_t QuickChatManager::PickVariant(uint32_t slotId, const std::vector<size_t>& candidates) {
+  const auto previous = lastVariant_.find(slotId);
+  const size_t last = previous == lastVariant_.end() ? kNoPreviousVariant : previous->second;
+  const auto roll = static_cast<size_t>(RandomInt(0, static_cast<int>(candidates.size()) - 1));
+  const size_t chosen = PickMessageVariant(candidates, last, roll);
+  lastVariant_[slotId] = chosen;
+  return chosen;
+}
 TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   auto block = [&](BlockReason reason, int ms = 0) {
     lastBlockText_ = BlockReasonText(reason);
@@ -108,11 +116,18 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   // Radial menu is the only production path that can produce keyboard output.
   if (!test && source != TriggerSource::Radial)
     return block(BlockReason::GameNotForeground);
-  if (slot->message.empty() || SanitizeMessage(slot->message) != slot->message ||
-      CodePointCount(slot->message) > static_cast<size_t>(settings.maxMessageLength))
-    return block(BlockReason::EmptyMessage);
-  try { (void)WideToUtf8(slot->message); }
-  catch (...) { return block(BlockReason::EmptyMessage); }
+  // A slot holds interchangeable phrasings. Collect the ones that are actually sendable,
+  // then pick one, so a single over-long or unencodable variant does not block the slot.
+  std::vector<size_t> sendable;
+  for (size_t i = 0; i < slot->messages.size(); ++i) {
+    const auto& candidate = slot->messages[i];
+    if (candidate.empty() || SanitizeMessage(candidate) != candidate) continue;
+    if (CodePointCount(candidate) > static_cast<size_t>(settings.maxMessageLength)) continue;
+    try { (void)WideToUtf8(candidate); } catch (...) { continue; }
+    sendable.push_back(i);
+  }
+  if (sendable.empty()) return block(BlockReason::EmptyMessage);
+  const std::wstring& chosen = slot->messages[PickVariant(slotId, sendable)];
   HWND window = test ? nullptr : game_.Window();
   if (!test && !window) return block(BlockReason::GameNotRunning);
   if (!test && (!foregroundHook_ || GetForegroundWindow() != window))
@@ -134,7 +149,7 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
     if (queue_.size() >= static_cast<size_t>(settings.maxQueueLength)) return block(BlockReason::QueueFull);
   }
   Job job;
-  job.slotId = slotId; job.slotName = slot->name; job.message = slot->message;
+  job.slotId = slotId; job.slotName = slot->name; job.message = chosen;
   job.channel = slot->channel; job.settings = settings; job.test = test;
   job.source = source; job.cooldownKey = std::move(key);
   job.target = window; job.generation = generation_;

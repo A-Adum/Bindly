@@ -138,6 +138,11 @@ class QuickChatManager {
     uint64_t generation = 0;
   };
 
+  // Chooses which message variant to send for this slot. Avoids repeating the previous
+  // pick when the slot offers an alternative, so repeated use does not look scripted.
+  // UI thread only, like Trigger().
+  size_t PickVariant(uint32_t slotId, const std::vector<size_t>& candidates);
+
   void WorkerMain();
   void Execute(const Job& job);
   void Finish(const Job& job, bool success, const wchar_t* reason);
@@ -172,6 +177,7 @@ class QuickChatManager {
   uint64_t     globalCooldownUntil_ = 0;
   int          globalCooldownTotal_ = 0;
   std::unordered_map<std::wstring, uint64_t> slotCooldownUntil_;
+  std::unordered_map<uint32_t, size_t>       lastVariant_;
   TestSnapshot test_;
   std::wstring lastBlockText_;
   std::atomic<uint64_t> sentCount_{0};

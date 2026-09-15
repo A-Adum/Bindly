@@ -40,7 +40,8 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       Rect badge = title.CutRight(68);
       ui.Badge(badge.centeredV(23), L"ACTIVE", theme::kSuccessSoft, theme::kSuccess);
     }
-    ui.Text(title, profile.name + L"  ·  " + std::to_wstring(profile.slots.size()) + L" slots", {FontRole::Heading});
+    ui.Text(title, profile.name + L"  ·  " + std::to_wstring(ProfileSlotCount(profile)) + L" slots  ·  " +
+                   std::to_wstring(profile.wheels.size()) + L" wheels", {FontRole::Heading});
     inner.CutTop(17);
     Rect buttons = inner.CutTop(32);
     const float width = std::min(105.0f, (buttons.w - 32) / 5);
@@ -95,7 +96,7 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   if (naming) {
     ui.Text(inner.CutTop(32), L"Choose a unique, descriptive name.", {FontRole::Body, theme::kTextDim});
     ui.TextBox(Hash("profiles.name"), inner.CutTop(38), &nameBuffer_, {.placeholder = L"Profile name", .maxLength = 80, .selectAllOnFocus = true});
-    ui.Text(inner.CutTop(56), modal_ == Modal::Create ? L"The new profile starts with 16 editable slots and becomes active. You can add more slots at any time." : L"Messages and binds are preserved.",
+    ui.Text(inner.CutTop(56), modal_ == Modal::Create ? L"The new profile starts with two named wheels of 8 messages and becomes active. You can add wheels and slots at any time." : L"Messages, variants and wheels are preserved.",
             {FontRole::Small, theme::kTextDim, Align::Left, true, true});
   } else {
     const std::wstring description = modal_ == Modal::Delete

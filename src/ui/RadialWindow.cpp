@@ -127,12 +127,11 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
 
   const auto& s = app_.config().settings();
   const auto* profile = app_.config().activeProfile();
-  size_t slotCount = profile ? profile->slots.size() : 0;
 
   previewMode_ = previewMode;
   selectedSegment_ = -1;
   currentPage_ = 0;
-  totalPages_ = std::max(1, static_cast<int>((slotCount + 7) / 8));
+  totalPages_ = std::max<int>(1, profile ? static_cast<int>(profile->wheels.size()) : 1);
   prevButtons_ = app_.hotkeys().GamepadButtons();
   sawChordHeld_ = false;
   openedAtMs_ = GetTickCount64();
@@ -312,11 +311,12 @@ void RadialWindow::CloseAndTrigger() {
   Hide();
 
   if (!previewMode_ && choice >= 0) {
-    int slotIndex = currentPage_ * 8 + choice;
     const auto* profile = app_.config().activeProfile();
-    if (profile && static_cast<size_t>(slotIndex) < profile->slots.size()) {
-      const auto& slot = profile->slots[slotIndex];
-      if (slot.enabled && !slot.message.empty()) {
+    const auto page = static_cast<size_t>(currentPage_);
+    const auto sector = static_cast<size_t>(choice);
+    if (profile && page < profile->wheels.size() && sector < profile->wheels[page].slots.size()) {
+      const auto& slot = profile->wheels[page].slots[sector];
+      if (slot.enabled && slot.hasMessage()) {
         app_.chat().Trigger(slot.id, TriggerSource::Radial);
       }
     }
@@ -358,7 +358,10 @@ void RadialWindow::Paint() {
   float cardW = 122.0f * scale;
   float cardH = 50.0f * scale;
 
-  int startSlot = currentPage_ * 8;
+  // The current wheel is the source of truth for this page's eight sectors.
+  const auto page = static_cast<size_t>(currentPage_);
+  const QuickChatWheel* wheel =
+      (profile && page < profile->wheels.size()) ? &profile->wheels[page] : nullptr;
 
   for (int i = 0; i < 8; ++i) {
     float angleDeg = static_cast<float>(i) * 45.0f - 90.0f;
@@ -370,11 +373,10 @@ void RadialWindow::Paint() {
         D2D1::RectF(px - cardW * 0.5f, py - cardH * 0.5f, px + cardW * 0.5f, py + cardH * 0.5f),
         8.0f * scale, 8.0f * scale);
 
-    int slotIndex = startSlot + i;
     const bool isSelected = (selectedSegment_ == i);
-    const bool hasSlot = profile && static_cast<size_t>(slotIndex) < profile->slots.size();
-    const auto* slot = hasSlot ? &profile->slots[slotIndex] : nullptr;
-    const bool isEnabled = slot && slot->enabled && !slot->message.empty();
+    const auto sector = static_cast<size_t>(i);
+    const auto* slot = (wheel && sector < wheel->slots.size()) ? &wheel->slots[sector] : nullptr;
+    const bool isEnabled = slot && slot->enabled && slot->hasMessage();
 
     if (isSelected) {
       rt_->FillRoundedRectangle(rrect, brushAccentSoft.get());
@@ -384,7 +386,7 @@ void RadialWindow::Paint() {
       rt_->DrawRoundedRectangle(rrect, brushBorder.get(), 1.0f * scale);
     }
 
-    if (hasSlot && slot) {
+    if (slot) {
       std::wstring name = slot->name;
       if (name.size() > 13) name = name.substr(0, 12) + L"…";
 
@@ -393,9 +395,11 @@ void RadialWindow::Paint() {
           rrect.rect.right - 4 * scale, rrect.rect.top + 28 * scale);
       rt_->DrawTextW(name.c_str(), static_cast<UINT32>(name.size()),
                      formatSmall_.get(), textRect,
-                     isSelected ? brushText.get() : isEnabled ? brushText.get() : brushTextDim.get());
+                     isEnabled ? brushText.get() : brushTextDim.get());
 
-      std::wstring sub = ChannelShortName(slot->channel) + (L" · #" + std::to_wstring(slotIndex + 1));
+      // Variant count tells the user this sector will not repeat itself verbatim.
+      std::wstring sub = ChannelShortName(slot->channel);
+      if (slot->variantCount() > 1) sub += L" · " + std::to_wstring(slot->variantCount()) + L" lines";
       D2D1_RECT_F subRect = D2D1::RectF(
           rrect.rect.left + 4 * scale, rrect.rect.top + 28 * scale,
           rrect.rect.right - 4 * scale, rrect.rect.bottom - 4 * scale);
@@ -433,16 +437,16 @@ void RadialWindow::Paint() {
     D2D1_RECT_F hintRect = D2D1::RectF(cx - 75 * scale, cy + 25 * scale, cx + 75 * scale, cy + 45 * scale);
     rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
                    formatHint_.get(), hintRect, brushTextDim.get());
-  } else if (selectedSegment_ >= 0 && profile) {
-    int slotIndex = startSlot + selectedSegment_;
-    if (static_cast<size_t>(slotIndex) < profile->slots.size()) {
-      const auto& slot = profile->slots[slotIndex];
+  } else if (selectedSegment_ >= 0 && wheel) {
+    const auto sector = static_cast<size_t>(selectedSegment_);
+    if (sector < wheel->slots.size()) {
+      const auto& slot = wheel->slots[sector];
       std::wstring slotName = slot.name;
       D2D1_RECT_F titleRect = D2D1::RectF(cx - 75 * scale, cy - 48 * scale, cx + 75 * scale, cy - 24 * scale);
       rt_->DrawTextW(slotName.c_str(), static_cast<UINT32>(slotName.size()),
                      formatSmall_.get(), titleRect, brushAccent.get());
 
-      std::wstring preview = slot.message;
+      std::wstring preview = slot.primaryMessage();
       if (preview.size() > 20) preview = preview.substr(0, 18) + L"…";
       D2D1_RECT_F bodyRect = D2D1::RectF(cx - 80 * scale, cy - 20 * scale, cx + 80 * scale, cy + 18 * scale);
       rt_->DrawTextW(preview.c_str(), static_cast<UINT32>(preview.size()),
@@ -454,13 +458,16 @@ void RadialWindow::Paint() {
     rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
                    formatHint_.get(), hintRect, brushTextDim.get());
   } else {
-    std::wstring profTitle = profile ? profile->name : L"Quick Chat";
-    D2D1_RECT_F titleRect = D2D1::RectF(cx - 75 * scale, cy - 44 * scale, cx + 75 * scale, cy - 20 * scale);
-    rt_->DrawTextW(profTitle.c_str(), static_cast<UINT32>(profTitle.size()),
+    // The wheel's own name is the headline: that is the point of naming pages.
+    std::wstring pageTitle = wheel && !wheel->name.empty()
+                                 ? wheel->name
+                                 : (profile ? profile->name : L"Quick Chat");
+    D2D1_RECT_F titleRect = D2D1::RectF(cx - 78 * scale, cy - 46 * scale, cx + 78 * scale, cy - 22 * scale);
+    rt_->DrawTextW(pageTitle.c_str(), static_cast<UINT32>(pageTitle.size()),
                    formatTitle_.get(), titleRect, brushText.get());
 
     if (totalPages_ > 1) {
-      std::wstring pageStr = L"PAGE " + std::to_wstring(currentPage_ + 1) + L" OF " + std::to_wstring(totalPages_);
+      std::wstring pageStr = L"WHEEL " + std::to_wstring(currentPage_ + 1) + L" OF " + std::to_wstring(totalPages_);
       std::wstring flipHint = isPS ? L"[L1 / R1] to flip" : L"[LB / RB] to flip";
       D2D1_RECT_F pRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 8 * scale);
       rt_->DrawTextW(pageStr.c_str(), static_cast<UINT32>(pageStr.size()),

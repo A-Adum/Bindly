@@ -31,9 +31,12 @@ If window focus changes away from Rocket League at any point during typing, the 
 
 ## Chatter 1.1 Features
 
-* **Radial-Only Quick Chats**:
-  * Messages have no individual hotkeys; a slot's order in the profile is its wheel position (8 per wheel, unlimited wheels).
-  * Add as many messages as you like without ever running out of free keys or conflicting with driving controls.
+* **Named Radial Wheels**:
+  * Wheels are real pages, not an implicit `index / 8`: name them (`Compliments`, `Callouts`, `Salt`), reorder whole pages, and see the active wheel's name in the overlay.
+  * 8 sectors per wheel, unlimited wheels. Add as many messages as you like without ever running out of free keys or conflicting with driving controls.
+* **Message Variants**:
+  * A slot holds several interchangeable phrasings; one is picked per send and never repeats the previous line.
+  * Saying the exact same thing every time is what makes an external chat tool obvious — this avoids it without any extra input.
 * **Dedicated Visual Controller Binding Editor** (for the four control binds):
   * Interactive vector controller diagram for Xbox and PlayStation controllers.
   * Visual button lighting on physical controller button presses.
@@ -46,7 +49,7 @@ If window focus changes away from Rocket League at any point during typing, the 
   * Configurable binds (default: `Back + RB` / `Back + LB`) to cycle active profiles in-match with instant UI toast and tray feedback.
 * **External Radial Quick-Chat Wheel Overlay**:
   * Optional transparent circular overlay centered on Rocket League.
-  * Hold activation button, tilt stick or D-pad towards any of the 8 message segments, and release to send.
+  * Hold activation button, tilt stick or D-pad towards any of the wheel's 8 sectors, and release to send. Bumpers flip between named wheels.
 * **Full Universal Controller Support (via SDL2 GameController & HIDAPI)**:
   * **PlayStation 5 DualSense**, **PlayStation 4 DualShock 4** (with native touchpad button support!).
   * **Xbox Series X/S**, **Xbox One**, **Xbox 360**, and Elite controllers.
