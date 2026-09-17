@@ -59,12 +59,17 @@ void QuickChatManager::Stop() {
   if (foregroundOwner == this) foregroundOwner = nullptr;
   uiWindow_ = nullptr;
 }
-void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LONG, LONG,
-                                                DWORD, DWORD) {
+void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LONG idObject,
+                                                LONG idChild, DWORD, DWORD) {
+  if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !w) return;
   auto self = foregroundOwner;
   if (!self) return;
+  if (!self->running_) return;
   HWND target = self->target_.load(std::memory_order_acquire);
-  if (target && w != target) {
+  if (!target) return;
+  // Crucial: verify with GetForegroundWindow() to avoid false aborts during transient
+  // window manager focus handoffs (e.g. radial overlay hiding or caret/IME events).
+  if (w != target && GetForegroundWindow() != target) {
     self->focusLost_ = true;
     self->CancelCurrent(false);
   }
@@ -361,7 +366,7 @@ bool QuickChatManager::WaitForStableFocus(int ms, const Job& job) {
   const uint64_t until = GetTickCount64() + static_cast<uint64_t>(ms);
   for (;;) {
     if (!StillSafe(job, nullptr)) return false;
-    if (GetForegroundWindow() != job.target || game_.Window() != job.target) return false;
+    if (GetForegroundWindow() != job.target) return false;
     const uint64_t now = GetTickCount64();
     if (now >= until) return true;
     std::unique_lock lock(mutex_);
@@ -449,6 +454,9 @@ void QuickChatManager::Execute(const Job& job) {
         if (recovered) LogWarn(L"chat", L"Recovered a rejected keystroke for slot %u", job.slotId);
       }
       if (!recovered) {
+        LogWarn(L"chat", L"Keystroke rejected for slot %u at char %zu of %zu: %ls",
+                job.slotId, i, job.message.size(),
+                sender_.lastError().empty() ? firstError.c_str() : sender_.lastError().c_str());
         Finish(job, false, sender_.lastError().empty() ? firstError.c_str() : sender_.lastError().c_str());
         return;
       }
@@ -488,12 +496,20 @@ void QuickChatManager::Execute(const Job& job) {
 }
 void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reason) {
   // Copy before cleanup, which can replace the sender's error string.
-  std::wstring description = reason;
+  std::wstring description = reason ? reason : L"";
   sender_.ReleaseHeldModifiers();
   if (job.test) {
     if (success) ++testSentCount_; else ++testAbortedCount_;
   } else {
-    if (success) ++sentCount_; else ++abortedCount_;
+    if (success) {
+      ++sentCount_;
+      LogInfo(L"chat", L"Message completed: slot %u, channel %ls (%ls)",
+              job.slotId, ChannelDisplayName(job.channel), description.c_str());
+    } else {
+      ++abortedCount_;
+      LogWarn(L"chat", L"Message aborted: slot %u, channel %ls, reason: %ls",
+              job.slotId, ChannelDisplayName(job.channel), description.c_str());
+    }
   }
   {
     std::lock_guard lock(mutex_);

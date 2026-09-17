@@ -27,16 +27,22 @@ bool InputSender::PhysicalModifiersDown() {
 }
 INPUT InputSender::Key(uint32_t vk, bool up) const {
   INPUT i{}; i.type = INPUT_KEYBOARD;
+  i.ki.wVk = static_cast<WORD>(vk);
   UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout_);
   i.ki.wScan = static_cast<WORD>(scan & 0xFF);
   i.ki.dwFlags = KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0);
   if ((scan & 0xFF00) == 0xE000) i.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-  if (!i.ki.wScan) { i.ki.wVk = static_cast<WORD>(vk); i.ki.dwFlags &= ~KEYEVENTF_SCANCODE; }
+  if (!i.ki.wScan) { i.ki.dwFlags &= ~KEYEVENTF_SCANCODE; }
   i.ki.dwExtraInfo = kInputTag;
   return i;
 }
 bool InputSender::Dispatch(INPUT* events, UINT count) {
-  if (!Safe()) { lastError_ = L"Input aborted: foreground changed or cancelled"; return false; }
+  if (!Safe()) {
+    lastError_ = Fmt(L"Input aborted: Safe() failed (target=%p, isWin=%d, fg=%p, cancel=%d)",
+                     target_, target_ && IsWindow(target_), GetForegroundWindow(),
+                     cancel_ ? cancel_->load(std::memory_order_acquire) : 0);
+    return false;
+  }
   if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
     uint64_t waitUntil = GetTickCount64() + 60;
     while ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
@@ -124,7 +130,7 @@ size_t InputSender::TypeCodePoint(std::wstring_view text, size_t index) {
     SHORT mapped = VkKeyScanExW(ch, layout_);
     if (mapped != -1 && (HIBYTE(mapped) & ~1) == 0) {
       uint32_t mods = (HIBYTE(mapped) & 1) ? Mod::Shift : Mod::None;
-      return TapKey(LOBYTE(mapped), mods) ? count : 0;
+      if (TapKey(LOBYTE(mapped), mods)) return count;
     }
   }
   return Unicode(text.data() + index, static_cast<UINT>(count)) ? count : 0;
