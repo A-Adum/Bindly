@@ -211,6 +211,13 @@ void TestConfigAndProfiles() {
   assert(cfg.profiles[0].wheels[1].name == L"Callouts");
   // Stock slots ship with more than one phrasing so repeats are not byte-identical.
   assert(cfg.profiles[0].wheels[0].slots[0].variantCount() > 1);
+  // Stock profiles incorporate dynamic opponent templates ({name}, {rank_short}, etc.)
+  assert(cfg.profiles[0].wheels[1].slots[6].opponentTarget == OpponentTarget::HighestRanked);
+  assert(cfg.profiles[1].name == L"Ranked");
+  assert(cfg.profiles[1].wheels[1].slots[0].opponentTarget == OpponentTarget::HighestRanked);
+  assert(cfg.profiles[1].wheels[1].slots[1].opponentTarget == OpponentTarget::LowestRanked);
+  assert(cfg.profiles[4].name == L"Funny");
+  assert(cfg.profiles[4].wheels[0].slots[0].opponentTarget == OpponentTarget::HighestRanked);
 
   ConfigManager cm;
   cm.config() = cfg;
