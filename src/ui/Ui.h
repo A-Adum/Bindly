@@ -139,6 +139,7 @@ struct TextBoxOpts {
   size_t         maxLength = 256;
   FontRole       font = FontRole::Body;
   bool           selectAllOnFocus = false;
+  bool           password = false;      // mask rendering and block clipboard copy/cut
   const wchar_t* tooltip = nullptr;
 };
 
@@ -149,6 +150,10 @@ class Context {
   void  EndFrame();
   Rect  bounds() const { return bounds_; }
   float scale() const { return scale_; }
+  // Raw pointer and button state, for surfaces that hit-test themselves instead of using
+  // the rect-based widgets (the radial wheel editor). Read-only on purpose: the widget
+  // layer still owns hot/active/focus arbitration.
+  const InputState& input() const { return in_; }
 
   // Repaint bookkeeping. The window asks these after EndFrame().
   void RequestRepaint() { repaint_ = true; }

@@ -10,6 +10,8 @@ add_executable(Chatter
     src/app/App.cpp
     src/core/Json.cpp
     src/core/Logger.cpp
+    src/core/CrashHandler.cpp
+    src/core/CredentialStore.cpp
     src/core/PathUtil.cpp
     src/core/StringUtil.cpp
     src/config/Model.cpp
@@ -22,10 +24,19 @@ add_executable(Chatter
     src/input/GamepadMatcher.cpp
     src/input/GamepadState.cpp
     src/input/GamepadManager.cpp
+    src/input/RadialSelection.cpp
+    src/input/RadialControls.cpp
+    src/input/ControllerCalibration.cpp
     src/game/RocketLeagueWindow.cpp
+    src/game/OpponentContext.cpp
     src/chat/QuickChatManager.cpp
+    src/chat/OpponentTemplate.cpp
+    src/chat/VariantSelector.cpp
+    src/net/AuthManager.cpp
     src/net/UpdateChecker.cpp
     src/ui/RadialWindow.cpp
+    src/ui/RadialPresentation.cpp
+    src/ui/WheelEditor.cpp
     src/ui/MainWindow.cpp
     src/ui/Renderer.cpp
     src/ui/Ui.cpp
@@ -33,8 +44,10 @@ add_executable(Chatter
     src/ui/DashboardPage.cpp
     src/ui/QuickChatsPage.cpp
     src/ui/ProfilesPage.cpp
+    src/ui/AccountPage.cpp
     src/ui/SettingsPage.cpp
     src/ui/TestPage.cpp
+    src/ui/CalibrationPage.cpp
     src/ui/AboutPage.cpp
     res/Chatter.rc
 )
@@ -54,14 +67,14 @@ if(MINGW)
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a"
         d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
         user32 gdi32 comctl32 advapi32 uxtheme uuid
-        winmm imm32 oleaut32 version setupapi dinput8 wininet
+        winmm imm32 oleaut32 version setupapi dinput8 wininet crypt32 dbghelp ws2_32
     )
 elseif(MSVC)
     target_link_libraries(Chatter PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib"
         d2d1 dwrite d3d11 dxgi dwmapi shcore ole32 shell32 shlwapi
         user32 gdi32 comctl32 advapi32 uxtheme uuid
-        winmm imm32 oleaut32 version setupapi wininet
+        winmm imm32 oleaut32 version setupapi wininet crypt32 dbghelp ws2_32
     )
 endif()
 
@@ -81,6 +94,7 @@ install(TARGETS Chatter RUNTIME DESTINATION .)
 add_executable(smoke_test
     tools/smoke_test.cpp
     src/core/Json.cpp
+    src/core/CredentialStore.cpp
     src/core/Logger.cpp
     src/core/PathUtil.cpp
     src/core/StringUtil.cpp
@@ -94,8 +108,16 @@ add_executable(smoke_test
     src/input/GamepadMatcher.cpp
     src/input/GamepadState.cpp
     src/input/GamepadManager.cpp
+    src/input/RadialSelection.cpp
+    src/input/RadialControls.cpp
+    src/input/ControllerCalibration.cpp
     src/game/RocketLeagueWindow.cpp
+    src/game/OpponentContext.cpp
     src/chat/QuickChatManager.cpp
+    src/chat/OpponentTemplate.cpp
+    src/chat/VariantSelector.cpp
+    src/ui/RadialPresentation.cpp
+    src/ui/WheelEditor.cpp
 )
 target_compile_features(smoke_test PRIVATE cxx_std_20)
 target_include_directories(smoke_test PRIVATE src res third_party/sdl2/include)
@@ -106,16 +128,15 @@ target_compile_definitions(smoke_test PRIVATE
 if(MINGW)
     target_link_libraries(smoke_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/libSDL2.a"
-        winmm imm32 oleaut32 version setupapi dinput8 wininet
+        winmm imm32 oleaut32 version setupapi dinput8 wininet crypt32 dbghelp ws2_32
         user32 gdi32 comctl32 advapi32 uxtheme uuid
-        winmm imm32 oleaut32 version setupapi dinput8
     )
     target_compile_options(smoke_test PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-pthread;-finput-charset=UTF-8>")
     target_link_options(smoke_test PRIVATE -municode -static -static-libgcc -static-libstdc++ -pthread)
 elseif(MSVC)
     target_link_libraries(smoke_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sdl2/lib/SDL2.lib"
-        winmm imm32 oleaut32 version setupapi wininet
+        winmm imm32 oleaut32 version setupapi wininet crypt32 dbghelp ws2_32
         user32 gdi32 comctl32 advapi32 uxtheme uuid
         winmm imm32 oleaut32 version setupapi
     )

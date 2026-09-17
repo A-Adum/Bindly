@@ -8,7 +8,9 @@
 #include "config/Serialize.h"
 #include "core/PathUtil.h"
 #include "core/StringUtil.h"
+#include "input/GamepadDefs.h"
 #include "input/KeyNames.h"
+#include "input/RadialControls.h"
 #include "net/UpdateChecker.h"
 
 namespace chatter::ui {
@@ -73,8 +75,42 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   r += L"Jitter Variation: " + std::to_wstring(s.charJitterPercent) + L" %\n";
   r += L"Chat Open Delay: " + std::to_wstring(s.chatOpenDelayMs) + L" ms\n";
   r += L"Pre-Send Delay: " + std::to_wstring(s.sendDelayMs) + L" ms\n";
+  r += L"Adaptive Typing: " + std::wstring(s.adaptiveTyping ? L"Enabled" : L"Disabled") + L"\n";
+  r += L"Focus Stability: " + std::to_wstring(s.focusStabilityMs) + L" ms\n";
+  r += L"Retry Rejected Keystroke: " + std::wstring(s.retryFailedKeystroke ? L"Enabled" : L"Disabled") + L"\n";
   r += L"Global Cooldown: " + std::to_wstring(s.globalCooldownMs) + L" ms\n";
   r += L"Per-Message Cooldown: " + std::to_wstring(s.perMessageCooldownMs) + L" ms\n";
+  r += L"\n";
+
+  // Radial menu (resolved through the active profile's overrides)
+  const RadialTuning tuning = ResolveRadialTuning(s, active);
+  r += L"[Radial Menu]\n";
+  r += L"Selection Deadzone (enter): " + std::to_wstring(tuning.enterDeadzone) + L"\n";
+  r += L"Release Deadzone (exit): " + std::to_wstring(tuning.exitDeadzone) + L"\n";
+  r += L"Sector Hysteresis: " + std::to_wstring(tuning.hysteresisDeg) + L" deg\n";
+  r += L"Sector Snap Assist: " + std::to_wstring(tuning.snapDeg) + L" deg\n";
+  r += L"Selection Stick: " + std::wstring(RadialStickName(tuning.stick)) + L"\n";
+  r += L"Variant Mode: " + std::wstring(VariantModeName(s.variantMode)) + L"\n";
+  r += L"Next Wheel Buttons: " +
+       (s.radialNextWheelButtons != 0 ? GamepadButtonStorage(s.radialNextWheelButtons)
+                                      : std::wstring(L"None")) + L"\n";
+  r += L"Previous Wheel Buttons: " +
+       (s.radialPrevWheelButtons != 0 ? GamepadButtonStorage(s.radialPrevWheelButtons)
+                                      : std::wstring(L"None")) + L"\n";
+  r += L"Confirm Buttons: " +
+       (s.radialConfirmButtons != 0 ? GamepadButtonStorage(s.radialConfirmButtons)
+                                    : std::wstring(L"None")) + L"\n";
+  r += L"Rumble: " + std::wstring(s.rumbleEnabled ? L"Enabled" : L"Disabled") +
+       L" (" + std::to_wstring(s.rumbleStrengthPercent) + L" %)\n";
+  RadialControlSet diagControls{};
+  diagControls.activationIsGamepad = s.radialHotkey.isGamepad();
+  diagControls.activation = s.radialHotkey.gamepadButtons;
+  diagControls.nextWheel = s.radialNextWheelButtons;
+  diagControls.prevWheel = s.radialPrevWheelButtons;
+  diagControls.confirm = s.radialConfirmButtons;
+  diagControls.multiplePages = active != nullptr && active->wheels.size() > 1;
+  const wchar_t* diagIssue = RadialControlIssueText(ValidateRadialControls(diagControls));
+  if (diagIssue[0] != L'\0') r += L"Control Warning: " + std::wstring(diagIssue) + L"\n";
   r += L"\n";
 
   // Session Stats
@@ -105,7 +141,25 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   area.CutTop(10.0f);
 
   auto& settings = ctx.config.settings();
-  const float totalContentHeight = showAdvancedTiming_ ? 3650.0f : 3250.0f;
+  const Profile* activeProfile = ctx.config.activeProfile();
+
+  // Validation of the radial control set drives an inline warning card, so its presence
+  // has to be known before the scroll extent is committed.
+  RadialControlSet radialControls{};
+  radialControls.activationIsGamepad = settings.radialHotkey.isGamepad();
+  radialControls.activation = settings.radialHotkey.gamepadButtons;
+  radialControls.nextWheel = settings.radialNextWheelButtons;
+  radialControls.prevWheel = settings.radialPrevWheelButtons;
+  radialControls.confirm = settings.radialConfirmButtons;
+  radialControls.multiplePages = activeProfile != nullptr && activeProfile->wheels.size() > 1;
+  const RadialControlIssue radialIssue = ValidateRadialControls(radialControls);
+
+  // 50 unconditional rows (80 each), 12 section labels (38), the release-notes card at its
+  // 180 px maximum, and the reset button. The two tuning groups and the conflict card only
+  // occupy space while they are shown.
+  const float totalContentHeight = 4730.0f + (showAdvancedTiming_ ? 640.0f : 0.0f) +
+                                   (showRadialAdvanced_ ? 160.0f : 0.0f) +
+                                   (radialIssue != RadialControlIssue::None ? 104.0f : 0.0f);
   const float offset = ui.BeginScroll(Hash("settings.scroll"), area, totalContentHeight);
   float y = area.y - offset;
 
@@ -174,6 +228,44 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
         else if (kind == 7) model.radialHotkey = capturedKey;
         host->ConfigChanged(true);
       });
+    }
+  };
+
+  // Wheel navigation / confirmation are button *sets*, not chords, and controller-only:
+  // a keyboard key could never be read while the radial hold chord owns a pad.
+  auto padSetRow = [&](int slot, const wchar_t* title, const wchar_t* description, uint32_t& mask) {
+    Rect control = row(title, description, 300);
+    std::wstring shown = mask != 0 ? GamepadButtonDisplay(mask, settings.controllerNamingStyle)
+                                   : std::wstring(L"Unbound");
+    ui.Text(control.CutLeft(148), shown, {FontRole::Small, theme::kTextDim});
+    control.CutLeft(8);
+
+    Rect clearBtn = control.CutRight(62);
+    control.CutRight(6);
+
+    if (ui.Button(Id2("settings.radial.set", slot), control,
+                  ctx.host.capturingBind() ? L"Waiting…" : L"Set",
+                  {.enabled = !ctx.host.capturingBind()})) {
+      auto* config = &ctx.config;
+      auto* host = &ctx.host;
+      ctx.host.BeginBindCapture([config, host, slot](bool captured, Hotkey capturedKey) {
+        if (!captured) return;
+        if (!capturedKey.isGamepad()) {
+          host->Toast(L"Radial navigation is controller-only. Press a controller button.",
+                      ToastKind::Warning);
+          return;
+        }
+        auto& model = config->settings();
+        if (slot == 0) model.radialNextWheelButtons = capturedKey.gamepadButtons;
+        else if (slot == 1) model.radialPrevWheelButtons = capturedKey.gamepadButtons;
+        else model.radialConfirmButtons = capturedKey.gamepadButtons;
+        host->ConfigChanged(true);
+      });
+    }
+
+    if (ui.Button(Id2("settings.radial.clear", slot), clearBtn, L"Clear", {.enabled = mask != 0})) {
+      mask = 0;
+      ctx.host.ConfigChanged(true);
     }
   };
 
@@ -255,6 +347,13 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     ctx.host.BeginControllerEditor([](bool, Hotkey) {});
   }
 
+  Rect calibrationRow = row(L"Controller test & calibration",
+                            L"Live stick and button readout plus a guided deadzone measurement for the radial menu.", 268);
+  if (ui.Button(Hash("settings.launch.calibration"), calibrationRow,
+                L"Open controller test & calibration", {.variant = ButtonVariant::Secondary})) {
+    ctx.host.NavigateTo(PageId::Calibration);
+  }
+
   // 4. RADIAL QUICK CHAT MENU (Item 5 & Customization)
   section(L"RADIAL QUICK CHAT MENU");
   toggle("settings.radial.enable", L"Enable radial menu overlay", L"Topmost circular selector displayed while holding activation chord.", settings.enableRadialMenu, true);
@@ -277,19 +376,121 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
   number("settings.radial.offx", L"Horizontal offset (X)", L"Adjust position left (negative) or right (positive) in pixels.", settings.radialOffsetX, -1500, 1500, 10, L" px");
   number("settings.radial.offy", L"Vertical offset (Y)", L"Adjust position up (negative) or down (positive) in pixels.", settings.radialOffsetY, -1500, 1500, 10, L" px");
-  number("settings.radial.deadzone", L"Analog stick deadzone", L"Sensitivity threshold for stick direction selection (default: 8000).", settings.radialDeadzone, 2000, 24000, 1000, L"");
+  // Selection tuning is clamped as a group: the exit threshold is defined relative to the
+  // enter threshold, so neither stepper can be validated on its own.
+  auto tuningNumber = [&](const char* id, const wchar_t* title, const wchar_t* desc,
+                          int& value, int low, int high, int step, const wchar_t* suffix) {
+    if (ui.Stepper(Hash(id), row(title, desc), &value, low, high, step, suffix)) {
+      ClampRadialTuning(settings.radial);
+      ctx.host.ConfigChanged(false);
+    }
+  };
+  tuningNumber("settings.radial.enterdz", L"Selection deadzone (enter)",
+               L"How far the stick must be pushed before a sector becomes selected (raw axis units, default: 8000). A separate, lower release threshold below stops the selection flickering on and off at the deadzone edge.",
+               settings.radial.enterDeadzone, 1000, 30000, 500, L"");
+  tuningNumber("settings.radial.exitdz", L"Release deadzone (exit)",
+               L"How far back the stick may fall before the selection is dropped (default: 5200). Kept below the enter threshold on purpose: a single shared value makes the selection flicker on and off while the stick rests at the deadzone edge.",
+               settings.radial.exitDeadzone, 500, 29750, 500, L"");
+
+  int stickIdx = static_cast<int>(settings.radial.stick);
+  static const std::vector<std::wstring> stickOptions{
+    RadialStickName(RadialStick::Right),
+    RadialStickName(RadialStick::Left)
+  };
+  if (ui.Dropdown(Hash("settings.radial.stick"), row(L"Selection stick", L"Which analog stick aims the wheel while the activation chord is held."), &stickIdx, stickOptions)) {
+    settings.radial.stick = stickIdx == 1 ? RadialStick::Left : RadialStick::Right;
+    ctx.host.ConfigChanged(false);
+  }
+
+  ui.Toggle(Hash("settings.radial.advanced"), row(L"Show advanced selection tuning",
+                                                  L"Boundary hysteresis and flick snap assist. The defaults suit most players.", 44),
+            &showRadialAdvanced_);
+  if (showRadialAdvanced_) {
+    tuningNumber("settings.radial.hysteresis", L"Sector hysteresis",
+                 L"Extra angle the stick must travel past a boundary before the highlight leaves the current sector. Higher is steadier when you hold the stick on an edge; lower hands over sooner.",
+                 settings.radial.hysteresisDeg, 0, 20, 1, L" °");
+    tuningNumber("settings.radial.snap", L"Sector snap assist",
+                 L"A sweep wider than this counts as a deliberate flick and jumps straight to the new sector, ignoring hysteresis. 0 disables the assist, so every move is damped.",
+                 settings.radial.snapDeg, 0, 22, 1, L" °");
+  }
+
+  toggle("settings.radial.cooldowns", L"Show cooldowns on the wheel",
+         L"Dims a sector and draws the time remaining while its message is still cooling down.",
+         settings.radialShowCooldowns);
 
   Rect prevRow = row(L"Preview size & location", L"Opens the radial menu on screen for 4 seconds so you can see its size and placement.", 180);
   if (ui.Button(Hash("settings.radial.preview"), prevRow, L"Preview Radial Menu")) {
     ctx.host.PreviewRadialMenu();
   }
-  // 5. IN-GAME CHAT KEYS
+
+  // 5. RADIAL CONTROLS
+  section(L"RADIAL CONTROLS");
+  padSetRow(0, L"Next wheel",
+            L"Flips to the next wheel while the menu is open (default: RB or RT). Navigation is a set of buttons, and any one of them acts on its own.",
+            settings.radialNextWheelButtons);
+  padSetRow(1, L"Previous wheel",
+            L"Flips to the previous wheel (default: LB or LT). Also a set: any one of the listed buttons acts on its own.",
+            settings.radialPrevWheelButtons);
+  padSetRow(2, L"Confirm selection (optional)",
+            L"Sends the highlighted message on press instead of on release. Unbound by default, because releasing the activation chord already sends.",
+            settings.radialConfirmButtons);
+
+  if (radialIssue != RadialControlIssue::None) {
+    const std::wstring warnText = RadialControlIssueText(radialIssue);
+    const float badgeW = ui.BadgeWidth(L"CONFLICT");
+    const float warnTextW = std::max(140.0f, area.w - 10.0f - 24.0f - badgeW - 12.0f);
+    const float warnH = std::clamp(ui.Measure(warnText, FontRole::Small, warnTextW, true).height + 28.0f,
+                                   60.0f, 96.0f);
+    Rect warnCard{area.x, y, area.w - 10.0f, warnH};
+    ui.Card(Hash("settings.radial.conflict"), warnCard, false);
+    Rect warnInner = warnCard.inset(12);
+    ui.Badge({warnInner.x, warnInner.y + 2.0f, badgeW, 20.0f}, L"CONFLICT",
+             theme::kWarning, theme::kTextOnAccent);
+    ui.Text({warnInner.x + badgeW + 12.0f, warnInner.y, warnTextW, warnInner.h}, warnText,
+            {FontRole::Small, theme::kText, Align::Left, false, true, false});
+    y += warnH + 8.0f;
+  }
+
+  // 6. MESSAGE VARIANTS
+  section(L"MESSAGE VARIANTS");
+  int variantIdx = static_cast<int>(settings.variantMode);
+  static const std::vector<std::wstring> variantOptions{
+    VariantModeName(VariantMode::Random),
+    std::wstring(VariantModeName(VariantMode::ShuffleBag)) + L" (recommended)",
+    VariantModeName(VariantMode::OrderedCycle)
+  };
+  if (ui.Dropdown(Hash("settings.variant.mode"),
+                  row(L"Variant selection mode",
+                      L"How a slot picks among its interchangeable lines. Random: uniform, never an immediate repeat. Shuffle bag: every line is used once before any of them repeats. Ordered cycle: strict authored order, top to bottom."),
+                  &variantIdx, variantOptions)) {
+    settings.variantMode = static_cast<VariantMode>(variantIdx);
+    ctx.host.ConfigChanged(false);
+  }
+
+  // 7. CONTROLLER FEEDBACK
+  section(L"CONTROLLER FEEDBACK");
+  toggle("settings.rumble.enable", L"Subtle rumble feedback",
+         L"Off by default. A short pulse when the selection or wheel changes; rate limited, and silently ignored by controllers without motors.",
+         settings.rumbleEnabled, true);
+  if (ui.Stepper(Hash("settings.rumble.strength"),
+                 row(L"Rumble strength", L"Motor intensity of a feedback pulse (default: 45%)."),
+                 &settings.rumbleStrengthPercent, 5, 100, 5, L" %")) {
+    ClampSettings(settings);
+    ctx.host.ConfigChanged(true);
+  }
+  Rect rumbleTestRow = row(L"Test rumble", L"Fires one confirmation pulse on the active controller.", 150);
+  if (ui.Button(Hash("settings.rumble.test"), rumbleTestRow, L"Test rumble",
+                {.enabled = settings.rumbleEnabled})) {
+    ctx.hotkeys.RumbleGamepad(RumbleEvent::Confirm);
+  }
+
+  // 8. IN-GAME CHAT KEYS
   section(L"IN-GAME CHAT KEYS");
   bind(1, L"All chat", L"Must match the All Chat key in Rocket League bindings.", settings.allChatKey);
   bind(2, L"Team chat", L"Must match the Team Chat key in Rocket League bindings.", settings.teamChatKey);
   bind(3, L"Party chat", L"Must match the Party Chat key in Rocket League bindings.", settings.partyChatKey);
 
-  // 6. TYPING & TIMING PRESETS (Item 8)
+  // 9. TYPING & TIMING PRESETS (Item 8)
   section(L"TYPING & TIMING PRESETS");
   int presetIdx = static_cast<int>(settings.timingPreset);
   static const std::vector<std::wstring> presetNames{
@@ -341,9 +542,12 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     advNumber("settings.jitter", L"Pacing variation (jitter)", L"Variation percentage around base delay when randomization is enabled.", settings.charJitterPercent, 0, 100, 5, L" %");
     advNumber("settings.open", L"Chat-open delay", L"Delay after pressing channel key before beginning character typing.", settings.chatOpenDelayMs, 0, 5000, 5, L" ms");
     advNumber("settings.send", L"Pre-send delay", L"Delay after the final character before pressing Enter.", settings.sendDelayMs, 0, 5000, 5, L" ms");
+    toggle("settings.adaptive", L"Adaptive character pacing", L"Adds a small amount of extra spacing after punctuation and complex Unicode characters.", settings.adaptiveTyping);
+    advNumber("settings.focusstable", L"Foreground stability window", L"Rocket League must remain the foreground target for this long immediately before opening chat and pressing Enter.", settings.focusStabilityMs, 0, 500, 5, L" ms");
+    toggle("settings.retrykey", L"Retry one rejected character", L"If Windows rejects one character event, retry it once only while Rocket League is still safely focused.", settings.retryFailedKeystroke);
   }
 
-  // 7. WINDOWS & TRAY (Item 17)
+  // 10. WINDOWS & TRAY (Item 17)
   section(L"WINDOWS & TRAY");
   bool startup = ctx.host.startWithWindowsActive();
   if (ui.Toggle(Hash("settings.startup"), row(L"Start with Windows", L"Launch Chatter automatically when you sign in to Windows.", 44), &startup)) {
@@ -356,7 +560,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   toggle("settings.closetray", L"Close button minimizes to tray", L"Clicking the window close button hides to tray instead of quitting.", settings.closeToTray);
   toggle("settings.notify", L"Notify on send", L"Show a desktop notification balloon when a quick chat completes.", settings.notifyOnSend);
 
-  // 8. UPDATES & ONBOARDING (Item 12, Item 18)
+  // 11. UPDATES & ONBOARDING (Item 12, Item 18)
   section(L"UPDATES & WELCOME TOUR");
   toggle("settings.autocheck", L"Check for updates on launch", L"Silently checks GitHub for new Chatter releases in background.", settings.autoCheckUpdates);
 
@@ -413,7 +617,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   ui.Text({notesCard.x + 12, notesCard.y + 10 - nScroll, notesW, 2000.0f}, notes,
           {FontRole::Small, theme::kTextDim, Align::Left, false, true, false});
   ui.EndScroll();
-  // 9. DIAGNOSTICS & BACKUP (Item 11, Item 15)
+  // 12. DIAGNOSTICS & BACKUP (Item 11, Item 15)
   section(L"DIAGNOSTICS & BACKUP");
   Rect diagRow = row(L"Diagnostics report", L"Copy a sanitized system and configuration summary to clipboard.", 160);
   if (ui.Button(Hash("settings.diag.copy"), diagRow, L"Copy Diagnostics")) {

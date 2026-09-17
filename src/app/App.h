@@ -10,7 +10,9 @@
 #include "config/ConfigManager.h"
 #include "config/ProfileManager.h"
 #include "game/RocketLeagueWindow.h"
+#include "game/OpponentContext.h"
 #include "input/HotkeyManager.h"
+#include "net/AuthManager.h"
 #include "net/UpdateChecker.h"
 #include "ui/Host.h"
 
@@ -34,9 +36,11 @@ class App {
   QuickChatManager&   chat() { return chat_; }
   HotkeyManager&      hotkeys() { return hotkeys_; }
   RocketLeagueWindow& game() { return game_; }
+  game::OpponentContext& opponents() { return opponents_; }
   ui::MainWindow&     window() { return *window_; }
   ui::RadialWindow*   radialWindow() { return radialWindow_.get(); }
   net::UpdateChecker& updateChecker() { return updateChecker_; }
+  net::AuthManager& auth() { return auth_; }
   ui::PageContext     pageContext();
   // Re-registers every global hotkey from the active profile + the cancel hotkey.
   // Conflicting binds are skipped and reported so the UI can demand a fix.
@@ -58,11 +62,13 @@ class App {
   ConfigManager                       config_;
   ProfileManager                      profiles_{config_};
   RocketLeagueWindow                  game_;
-  QuickChatManager                    chat_{config_, profiles_, game_};
+  game::OpponentContext                opponents_;
+  QuickChatManager                    chat_{config_, profiles_, game_, opponents_};
   HotkeyManager                       hotkeys_;
   std::unique_ptr<ui::MainWindow>     window_;
   std::unique_ptr<ui::RadialWindow>   radialWindow_;
   net::UpdateChecker                  updateChecker_;
+  net::AuthManager                    auth_;
   HANDLE                              singleInstanceMutex_ = nullptr;
   bool                                quitting_ = false;
   std::wstring                        bindingIssue_;

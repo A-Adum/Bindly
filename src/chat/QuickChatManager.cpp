@@ -1,4 +1,5 @@
 #include "chat/QuickChatManager.h"
+#include "chat/OpponentTemplate.h"
 #include "config/Serialize.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
@@ -33,11 +34,13 @@ const wchar_t* BlockReasonText(BlockReason r) {
     case BlockReason::SlotCooldown: return L"Message cooldown prevented activation";
     case BlockReason::GameNotRunning: return L"Rocket League not detected; no input sent";
     case BlockReason::GameNotForeground: return L"Rocket League must be foreground; no input sent";
+    case BlockReason::DynamicTargetUnavailable: return L"Live opponent or rank data is not available yet";
   }
   return L"Activation refused";
 }
-QuickChatManager::QuickChatManager(ConfigManager& c, ProfileManager& p, RocketLeagueWindow& g)
-    : config_(c), profiles_(p), game_(g) {}
+QuickChatManager::QuickChatManager(ConfigManager& c, ProfileManager& p, RocketLeagueWindow& g,
+                                   game::OpponentContext& opponents)
+    : config_(c), profiles_(p), game_(g), opponents_(opponents) {}
 QuickChatManager::~QuickChatManager() { Stop(); }
 void QuickChatManager::Start(HWND uiWindow) {
   if (worker_.joinable()) return;
@@ -69,16 +72,120 @@ void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LO
 void QuickChatManager::Notify(ChatterEvent tag, uint32_t slot) {
   if (uiWindow_) PostMessageW(uiWindow_, WM_CHATTER_EVENT, static_cast<WPARAM>(tag), slot);
 }
+std::optional<std::wstring> QuickChatManager::ResolveSlotMessage(const QuickChatSlot& slot,
+                                                                 size_t variantIndex,
+                                                                 uint64_t* contextRevision,
+                                                                 std::wstring* error) const {
+  if (contextRevision) *contextRevision = 0;
+  if (error) error->clear();
+  if (variantIndex >= slot.messages.size()) return std::nullopt;
+  const auto& raw = slot.messages[variantIndex];
+  const bool hasTokens = HasOpponentPlaceholders(raw);
+  if (!hasTokens && slot.opponentTarget == OpponentTarget::None) return raw;
+
+  const auto snapshot = opponents_.Snapshot();
+  if (contextRevision) *contextRevision = snapshot.revision;
+  const auto target = game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget);
+  const auto resolved = ResolveOpponentTemplate(raw, target ? &*target : nullptr, snapshot.playlistId);
+  if (!resolved.valid) {
+    if (error) *error = resolved.error;
+    return std::nullopt;
+  }
+  return resolved.text;
+}
+
+std::vector<size_t> QuickChatManager::SendableVariants(const QuickChatSlot& slot,
+                                                       const Settings& settings) const {
+  std::vector<size_t> sendable;
+  sendable.reserve(slot.messages.size());
+  for (size_t i = 0; i < slot.messages.size(); ++i) {
+    const auto candidate = ResolveSlotMessage(slot, i);
+    if (!candidate || candidate->empty() || SanitizeMessage(*candidate) != *candidate) continue;
+    if (CodePointCount(*candidate) > static_cast<size_t>(settings.maxMessageLength)) continue;
+    try { (void)WideToUtf8(*candidate); } catch (...) { continue; }
+    sendable.push_back(i);
+  }
+  return sendable;
+}
+std::wstring QuickChatManager::CooldownKey(uint32_t slotId) const {
+  const auto* profile = config_.activeProfile();
+  if (!profile) return {};
+  return profile->id + L":" + std::to_wstring(slotId);
+}
 size_t QuickChatManager::PickVariant(uint32_t slotId, const std::vector<size_t>& candidates) {
-  const auto previous = lastVariant_.find(slotId);
-  const size_t last = previous == lastVariant_.end() ? kNoPreviousVariant : previous->second;
-  const auto roll = static_cast<size_t>(RandomInt(0, static_cast<int>(candidates.size()) - 1));
-  const size_t chosen = PickMessageVariant(candidates, last, roll);
-  lastVariant_[slotId] = chosen;
-  return chosen;
+  const auto* profile = config_.activeProfile();
+  const auto* slot = profiles_.FindSlot(slotId);
+  const VariantMode mode = ResolveVariantMode(config_.settings(), profile, slot);
+  return variants_.Next(slotId, mode, candidates,
+                        [](int n) { return n <= 1 ? 0 : RandomInt(0, n - 1); });
+}
+MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
+  MessagePreview out;
+  const auto* slot = profiles_.FindSlot(slotId);
+  if (!slot) return out;
+  Settings settings = config_.settings();
+  ClampSettings(settings);
+  const auto sendable = SendableVariants(*slot, settings);
+  if (sendable.empty()) return out;
+  out.variantCount = sendable.size();
+
+  // Lock both the variant and the expanded opponent text. If the live roster/rank
+  // revision changes while the sector is held, resolve a fresh preview instead of ever
+  // sending a different player/rank from the text the user saw.
+  const auto currentOpponentRevision = opponents_.Snapshot().revision;
+  const auto locked = previewLock_.find(slotId);
+  size_t chosen = kNoPreviousVariant;
+  if (locked != previewLock_.end() &&
+      std::find(sendable.begin(), sendable.end(), locked->second.variantIndex) != sendable.end() &&
+      locked->second.variantIndex < slot->messages.size() &&
+      locked->second.sourceTemplate == slot->messages[locked->second.variantIndex] &&
+      (locked->second.opponentRevision == 0 ||
+       locked->second.opponentRevision == currentOpponentRevision)) {
+    chosen = locked->second.variantIndex;
+    out.text = locked->second.resolvedText;
+  } else {
+    chosen = PickVariant(slotId, sendable);
+    uint64_t revision = 0;
+    auto resolved = ResolveSlotMessage(*slot, chosen, &revision);
+    if (!resolved) return out;
+    PreviewLock lock;
+    lock.variantIndex = chosen;
+    lock.sourceTemplate = slot->messages[chosen];
+    lock.resolvedText = *resolved;
+    lock.opponentRevision = revision;
+    previewLock_[slotId] = std::move(lock);
+    out.text = *resolved;
+  }
+
+  out.valid = true;
+  out.variantIndex = chosen;
+  return out;
+}
+void QuickChatManager::ReleasePreview(uint32_t slotId) { previewLock_.erase(slotId); }
+void QuickChatManager::ReleaseAllPreviews() { previewLock_.clear(); }
+CooldownInfo QuickChatManager::SlotCooldown(uint32_t slotId) const {
+  CooldownInfo out;
+  const auto key = CooldownKey(slotId);
+  if (key.empty()) return out;
+  Settings settings = config_.settings();
+  ClampSettings(settings);
+  std::lock_guard lock(mutex_);
+  const auto found = slotCooldownUntil_.find(key);
+  if (found == slotCooldownUntil_.end()) return out;
+  out.remainingMs = Remaining(found->second);
+  out.totalMs = settings.perMessageCooldownMs;
+  return out;
+}
+CooldownInfo QuickChatManager::GlobalCooldown() const {
+  std::lock_guard lock(mutex_);
+  return {Remaining(globalCooldownUntil_), globalCooldownTotal_};
 }
 TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
-  auto block = [&](BlockReason reason, int ms = 0) {
+  auto block = [&](BlockReason reason, int ms = 0, std::unique_lock<std::mutex>* heldLock = nullptr) {
+    // If the caller already acquired mutex_ (to check cooldowns or worker state), drop
+    // it before recording the blocked event so this lambda never re-locks mutex_
+    // recursively on the same thread.
+    if (heldLock && heldLock->owns_lock()) heldLock->unlock();
     lastBlockText_ = BlockReasonText(reason);
     static uint32_t lastBlockSlot = 0;
     static BlockReason lastReason = BlockReason::None;
@@ -118,35 +225,55 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
     return block(BlockReason::GameNotForeground);
   // A slot holds interchangeable phrasings. Collect the ones that are actually sendable,
   // then pick one, so a single over-long or unencodable variant does not block the slot.
-  std::vector<size_t> sendable;
-  for (size_t i = 0; i < slot->messages.size(); ++i) {
-    const auto& candidate = slot->messages[i];
-    if (candidate.empty() || SanitizeMessage(candidate) != candidate) continue;
-    if (CodePointCount(candidate) > static_cast<size_t>(settings.maxMessageLength)) continue;
-    try { (void)WideToUtf8(candidate); } catch (...) { continue; }
-    sendable.push_back(i);
+  const auto sendable = SendableVariants(*slot, settings);
+  if (sendable.empty()) {
+    const bool dynamic = slot->opponentTarget != OpponentTarget::None ||
+                         std::any_of(slot->messages.begin(), slot->messages.end(),
+                                     [](const std::wstring& m) { return HasOpponentPlaceholders(m); });
+    return block(dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
   }
-  if (sendable.empty()) return block(BlockReason::EmptyMessage);
-  const std::wstring& chosen = slot->messages[PickVariant(slotId, sendable)];
+  // If the radial previewed dynamic text, the opponent context revision must still match.
+  // Otherwise sending is refused/re-resolved rather than silently changing the name/rank.
+  size_t chosenIndex = kNoPreviousVariant;
+  std::wstring chosen;
+  const uint64_t currentOpponentRevision = opponents_.Snapshot().revision;
+  const auto locked = previewLock_.find(slotId);
+  if (locked != previewLock_.end() &&
+      std::find(sendable.begin(), sendable.end(), locked->second.variantIndex) != sendable.end() &&
+      locked->second.variantIndex < slot->messages.size() &&
+      locked->second.sourceTemplate == slot->messages[locked->second.variantIndex] &&
+      (locked->second.opponentRevision == 0 ||
+       locked->second.opponentRevision == currentOpponentRevision)) {
+    chosenIndex = locked->second.variantIndex;
+    chosen = locked->second.resolvedText;
+    previewLock_.erase(locked);
+  } else {
+    previewLock_.erase(slotId);
+    chosenIndex = PickVariant(slotId, sendable);
+    auto resolved = ResolveSlotMessage(*slot, chosenIndex);
+    if (!resolved) return block(BlockReason::DynamicTargetUnavailable);
+    chosen = std::move(*resolved);
+  }
   HWND window = test ? nullptr : game_.Window();
   if (!test && !window) return block(BlockReason::GameNotRunning);
   if (!test && (!foregroundHook_ || GetForegroundWindow() != window))
     return block(BlockReason::GameNotForeground);
   const auto* profile = config_.activeProfile();
   if (!profile) return block(BlockReason::SlotDisabled);
-  std::wstring key = profile->id + L":" + std::to_wstring(slotId);
+  std::wstring key = CooldownKey(slotId);
   std::unique_lock lock(mutex_);
-  if (!worker_.joinable()) return block(BlockReason::MasterDisabled);
+  if (!worker_.joinable()) return block(BlockReason::MasterDisabled, 0, &lock);
   if (!test) {
     int global = Remaining(globalCooldownUntil_);
-    if (global) return block(BlockReason::GlobalCooldown, global);
+    if (global) return block(BlockReason::GlobalCooldown, global, &lock);
     auto found = slotCooldownUntil_.find(key);
     if (found != slotCooldownUntil_.end() && Remaining(found->second))
-      return block(BlockReason::SlotCooldown, Remaining(found->second));
+      return block(BlockReason::SlotCooldown, Remaining(found->second), &lock);
   }
   if (running_ || !queue_.empty()) {
-    if (!settings.queueMessages || abort_) return block(BlockReason::Busy);
-    if (queue_.size() >= static_cast<size_t>(settings.maxQueueLength)) return block(BlockReason::QueueFull);
+    if (!settings.queueMessages || abort_) return block(BlockReason::Busy, 0, &lock);
+    if (queue_.size() >= static_cast<size_t>(settings.maxQueueLength))
+      return block(BlockReason::QueueFull, 0, &lock);
   }
   Job job;
   job.slotId = slotId; job.slotName = slot->name; job.message = chosen;
@@ -227,6 +354,21 @@ bool QuickChatManager::WaitOrAbort(int ms, const Job& job) {
                  [&] { return stopping_ || abort_; });
   }
 }
+bool QuickChatManager::WaitForStableFocus(int ms, const Job& job) {
+  if (job.test || ms <= 0) return StillSafe(job, nullptr);
+  // This is intentionally stricter than a single foreground check. Alt-tab transitions
+  // can briefly report the game as active while Windows is still changing ownership.
+  const uint64_t until = GetTickCount64() + static_cast<uint64_t>(ms);
+  for (;;) {
+    if (!StillSafe(job, nullptr)) return false;
+    if (GetForegroundWindow() != job.target || game_.Window() != job.target) return false;
+    const uint64_t now = GetTickCount64();
+    if (now >= until) return true;
+    std::unique_lock lock(mutex_);
+    cv_.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(5, until - now)),
+                 [&] { return stopping_ || abort_; });
+  }
+}
 void QuickChatManager::WorkerMain() {
   for (;;) {
     Job job;
@@ -273,6 +415,11 @@ void QuickChatManager::Execute(const Job& job) {
     sender_.ClearError(); sender_.SetTarget(job.target, &abort_);
     sender_.SetTypingMode(job.settings.typingMode);
   }
+  if (!WaitForStableFocus(job.settings.focusStabilityMs, job)) {
+    StillSafe(job, &reason);
+    Finish(job, false, reason);
+    return;
+  }
   SetPhase(ExecPhase::OpeningChat);
   LogInfo(L"chat", L"Message started: slot %u, channel %ls, %ls", job.slotId,
           ChannelDisplayName(job.channel), job.test ? L"internal test" : L"foreground verified");
@@ -290,14 +437,33 @@ void QuickChatManager::Execute(const Job& job) {
   for (size_t i = 0; i < job.message.size();) {
     if (!StillSafe(job, &reason)) { Finish(job, false, reason); return; }
     size_t count = CharLengthAt(job.message, i);
-    if (job.test) { std::lock_guard lock(mutex_); test_.text.append(job.message, i, count); }
-    else if (!sender_.TypeCodePoint(job.message, i)) {
-      Finish(job, false, sender_.lastError().c_str()); return;
+    if (job.test) {
+      std::lock_guard lock(mutex_);
+      test_.text.append(job.message, i, count);
+    } else if (!sender_.TypeCodePoint(job.message, i)) {
+      const std::wstring firstError = sender_.lastError();
+      bool recovered = false;
+      if (job.settings.retryFailedKeystroke && WaitOrAbort(12, job) && StillSafe(job, nullptr)) {
+        sender_.ClearError();
+        recovered = sender_.TypeCodePoint(job.message, i) != 0;
+        if (recovered) LogWarn(L"chat", L"Recovered a rejected keystroke for slot %u", job.slotId);
+      }
+      if (!recovered) {
+        Finish(job, false, sender_.lastError().empty() ? firstError.c_str() : sender_.lastError().c_str());
+        return;
+      }
     }
+    const wchar_t typedChar = job.message[i];
     i += count;
     { std::lock_guard lock(mutex_); ++typed_; }
     Notify(job.test ? ChatterEvent::TestOutput : ChatterEvent::StateChanged, job.slotId);
     int delay = job.settings.charDelayMs;
+    if (job.settings.adaptiveTyping && delay > 0) {
+      if (typedChar == L' ' || typedChar == L'\t') delay = std::max(1, delay * 3 / 4);
+      else if (typedChar == L'.' || typedChar == L',' || typedChar == L'!' || typedChar == L'?' ||
+               typedChar == L':' || typedChar == L';') delay += std::max(4, delay / 2);
+      else if (typedChar > 0x7f) delay += std::max(3, delay / 3);
+    }
     if (job.settings.randomizeTyping && delay > 0) {
       int jitter = delay * job.settings.charJitterPercent / 100;
       delay += RandomInt(-jitter, jitter);
@@ -309,6 +475,9 @@ void QuickChatManager::Execute(const Job& job) {
   }
   SetPhase(ExecPhase::WaitingBeforeSend);
   if (job.settings.sendDelayMs > 0 && !WaitOrAbort(job.settings.sendDelayMs, job)) {
+    StillSafe(job, &reason); Finish(job, false, reason); return;
+  }
+  if (!WaitForStableFocus(job.settings.focusStabilityMs, job)) {
     StillSafe(job, &reason); Finish(job, false, reason); return;
   }
   SetPhase(ExecPhase::Sending);

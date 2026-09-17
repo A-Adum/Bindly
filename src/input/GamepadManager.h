@@ -37,13 +37,16 @@ typedef int32_t SDL_JoystickID;
 namespace chatter {
 
 struct GamepadDevice {
-  SDL_JoystickID        instanceId = 0;
+  SDL_JoystickID        instanceId = kNoDevice;
   std::wstring          name;
   SDL_GameController*   controller = nullptr;
   TriggerHysteresis     triggers;
   uint32_t              currentButtons = 0;
   uint32_t              prevButtons = 0;
   GamepadStickState     stickState{};
+  int16_t               rawLt = 0;
+  int16_t               rawRt = 0;
+  bool                  rumbleSupported = false;
   GamepadStateMachine   stateMachine;
 
   bool IsIdle() const {
@@ -86,9 +89,20 @@ class GamepadManager {
   GamepadStickState GetStickState() const;
   uint32_t          GetCurrentButtons() const;
 
-  // Radial menu controller ownership
-  bool IsRadialOwnerConnected() const;
+  // Radial menu controller ownership. Ownership only routes sticks/buttons; the overlay's
+  // own lifecycle never depends on it (see ui/RadialInput.h).
   void ClearRadialOwner();
+
+  // Live values for the calibration screen: the radial owner when one exists, otherwise
+  // the active controller. Cheap enough to call once per repaint, never per frame of a
+  // game. `all` lists every connected device.
+  ControllerDiagnostics Diagnostics() const;
+  std::vector<ControllerDiagnostics> AllDiagnostics() const;
+
+  // Optional haptics. Off by default; a request is dropped silently when disabled, when
+  // no device owns the interaction, or when the pad has no rumble motors.
+  void SetRumble(bool enabled, int strengthPercent);
+  void RequestRumble(RumbleEvent event);
 
   // Timing configuration
   void SetChordResolutionMs(uint32_t ms);
@@ -100,6 +114,7 @@ class GamepadManager {
   void HandleControllerRemoved(SDL_JoystickID instanceId);
   uint32_t PollDeviceButtons(GamepadDevice& dev);
   void UpdateDeviceSticks(GamepadDevice& dev);
+  void DrainRumble();
 
   HWND                                targetWindow_ = nullptr;
   mutable std::mutex                  mutex_;
@@ -116,11 +131,11 @@ class GamepadManager {
 
   // Active controller settings
   std::wstring                        preferredController_ = L"auto";
-  SDL_JoystickID                      activeControllerId_ = 0;
+  SDL_JoystickID                      activeControllerId_ = kNoDevice;
   std::wstring                        activeControllerName_;
 
   // Radial menu owner
-  SDL_JoystickID                      radialOwnerId_ = 0;
+  SDL_JoystickID                      radialOwnerId_ = kNoDevice;
 
   // Connected devices: instanceId -> GamepadDevice
   std::unordered_map<SDL_JoystickID, std::unique_ptr<GamepadDevice>> devices_;
@@ -130,11 +145,19 @@ class GamepadManager {
   std::wstring                        controllerName_;
 
   // Capture state
-  SDL_JoystickID                      captureLockedControllerId_ = 0;
+  SDL_JoystickID                      captureLockedControllerId_ = kNoDevice;
   std::wstring                        captureControllerName_;
   uint32_t                            captureHeld_ = 0;
   uint32_t                            capturePeak_ = 0;
   std::chrono::steady_clock::time_point captureStartTime_{};
+
+  // Haptics
+  std::atomic<bool>        rumbleEnabled_{false};
+  std::atomic<int>         rumbleStrength_{45};
+  // Written by the UI thread, drained by the polling thread, so every SDL rumble call
+  // stays on the thread that owns the controller handles.
+  std::atomic<RumbleEvent> pendingRumble_{RumbleEvent::None};
+  uint64_t                 lastRumbleMs_ = 0;
 };
 
 }  // namespace chatter

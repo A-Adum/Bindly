@@ -153,6 +153,16 @@ uint32_t GamepadButtonFromStorage(std::wstring_view token) {
   return 0;
 }
 
+uint32_t GamepadButtonsFromStorage(std::wstring_view text) {
+  std::wstring trimmed = Trim(text);
+  if (trimmed.empty()) return 0;
+  // Tolerate the "PAD:" prefix so a value copied out of a hotkey field still parses.
+  if (StartsWith(ToUpper(trimmed), L"PAD:")) trimmed = trimmed.substr(4);
+  uint32_t mask = 0;
+  for (const auto& part : Split(trimmed, L'+', false)) mask |= GamepadButtonFromStorage(part);
+  return mask;
+}
+
 std::wstring HotkeyStorage(const Hotkey& hk) {
   if (hk.isGamepad()) {
     if (!hk.gamepadButtons) return {};

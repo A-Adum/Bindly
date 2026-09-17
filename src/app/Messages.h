@@ -20,6 +20,8 @@ enum class ChatterEvent : WPARAM {
   MessageFailed = 4,
   TestOutput = 5,     // test-mode buffer grew
   LogAppended = 6,
+  AuthChanged = 7,     // account request/session state changed -> repaint
+  OpponentContextChanged = 8, // Stats API roster / rank context changed -> repaint
 };
 
 }  // namespace chatter

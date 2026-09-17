@@ -8,6 +8,9 @@
 #include <memory>
 #include <string>
 
+#include "chat/QuickChatManager.h"
+#include "input/RadialSelection.h"
+#include "ui/RadialPresentation.h"
 #include "ui/Renderer.h"
 #include "ui/Theme.h"
 
@@ -43,7 +46,20 @@ class RadialWindow {
   void Paint();
   void EnsureResources();
   void DiscardResources();
-  int  CalculateSector(float x, float y) const;
+  // Pointer position -> sector, used only for mouse interaction with the overlay.
+  int  SectorFromPointer(float x, float y) const;
+  // Applies the settings/profile-resolved tuning to the selector. Cheap; called on Show.
+  void ApplySelectionTuning();
+  // Publishes a sector change: releases the previous sector's variant lock, resolves and
+  // locks the new one, and requests haptic feedback.
+  void OnSectorChanged(int previous, int current);
+  // Resolved wheel navigation for the current profile.
+  uint32_t NextWheelButtons() const;
+  uint32_t PrevWheelButtons() const;
+  uint32_t ConfirmButtons() const;
+  const QuickChatWheel* CurrentWheel() const;
+  const QuickChatSlot*  SlotAt(int sector) const;
+  SectorStatus StatusFor(int sector) const;
 
   App&                         app_;
   HWND                         hwnd_ = nullptr;
@@ -68,6 +84,18 @@ class RadialWindow {
   ComPtr<IDWriteTextFormat>    formatBody_;
   ComPtr<IDWriteTextFormat>    formatSmall_;
   ComPtr<IDWriteTextFormat>    formatHint_;
+  // Selection lives in a dedicated hysteresis-aware component: the overlay only feeds it
+  // stick samples and renders the result.
+  RadialSelector               selector_;
+  // The exact line a release would send, resolved once per sector entry and locked by
+  // QuickChatManager so the preview can never differ from what gets typed.
+  MessagePreview               preview_{};
+  uint32_t                     previewSlotId_ = 0;
+  // Cooldown readout, refreshed on the input tick rather than per draw call.
+  CooldownInfo                 globalCooldown_{};
+  bool                         showCooldowns_ = true;
+  bool                         rumbleEnabled_ = false;
+  float                        lastMagnitude_ = 0.0f;
 
   static constexpr int kWidth = 540;
   static constexpr int kHeight = 540;

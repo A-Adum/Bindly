@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -24,6 +25,8 @@
 
 #include "app/Messages.h"
 #include "config/ConfigManager.h"
+#include "chat/VariantSelector.h"
+#include "game/OpponentContext.h"
 #include "config/Model.h"
 #include "config/ProfileManager.h"
 #include "game/RocketLeagueWindow.h"
@@ -59,6 +62,7 @@ enum class BlockReason {
   SlotCooldown,
   GameNotRunning,
   GameNotForeground,
+  DynamicTargetUnavailable,
 };
 
 const wchar_t* BlockReasonText(BlockReason r);
@@ -67,6 +71,20 @@ struct TriggerResult {
   bool        accepted = false;
   BlockReason reason = BlockReason::None;
   int         cooldownRemainingMs = 0;
+};
+
+// What a send would produce right now. The radial shows this verbatim, which is only
+// honest if the same variant is the one that actually goes out - hence the lock below.
+struct MessagePreview {
+  bool         valid = false;
+  std::wstring text;
+  size_t       variantIndex = 0;
+  size_t       variantCount = 0;  // sendable variants, not raw list size
+};
+
+struct CooldownInfo {
+  int remainingMs = 0;
+  int totalMs = 0;
 };
 
 struct ExecStatus {
@@ -92,7 +110,8 @@ struct TestSnapshot {
 
 class QuickChatManager {
  public:
-  QuickChatManager(ConfigManager& config, ProfileManager& profiles, RocketLeagueWindow& game);
+  QuickChatManager(ConfigManager& config, ProfileManager& profiles, RocketLeagueWindow& game,
+                   game::OpponentContext& opponents);
   ~QuickChatManager();
 
   void Start(HWND uiWindow);
@@ -116,6 +135,18 @@ class QuickChatManager {
   // True while the UI needs an animation timer (typing progress / cooldown ring).
   bool NeedsAnimation() const;
 
+  // Resolves and *locks* the variant a send would use for this slot, so the overlay can
+  // show the exact outgoing text. Repeated calls return the same variant until the lock
+  // is released, which is what stops the preview rerolling every frame. Trigger()
+  // consumes the lock, so the previewed line is the line that gets typed.
+  // UI thread only, like Trigger().
+  MessagePreview PreviewSlot(uint32_t slotId);
+  // The user moved off this sector: the next entry resolves a fresh variant.
+  void ReleasePreview(uint32_t slotId);
+  void ReleaseAllPreviews();
+
+  CooldownInfo SlotCooldown(uint32_t slotId) const;
+  CooldownInfo GlobalCooldown() const;
   uint64_t sentCount() const { return sentCount_.load(std::memory_order_relaxed); }
   uint64_t abortedCount() const { return abortedCount_.load(std::memory_order_relaxed); }
   uint64_t testSentCount() const { return testSentCount_.load(std::memory_order_relaxed); }
@@ -138,15 +169,25 @@ class QuickChatManager {
     uint64_t generation = 0;
   };
 
-  // Chooses which message variant to send for this slot. Avoids repeating the previous
-  // pick when the slot offers an alternative, so repeated use does not look scripted.
-  // UI thread only, like Trigger().
+  // Sendable variant indices for a slot, honouring length/encoding limits, so one bad
+  // variant cannot block the whole slot. UI thread only.
+  std::vector<size_t> SendableVariants(const QuickChatSlot& slot, const Settings& settings) const;
+  // Expands live opponent placeholders. `contextRevision` is non-zero for dynamic text
+  // and lets PreviewSlot/Trigger guarantee that the exact previewed target is still live.
+  std::optional<std::wstring> ResolveSlotMessage(const QuickChatSlot& slot, size_t variantIndex,
+                                                  uint64_t* contextRevision = nullptr,
+                                                  std::wstring* error = nullptr) const;
+  // Chooses which message variant to send for this slot, honouring the configured
+  // variant mode. UI thread only, like Trigger().
   size_t PickVariant(uint32_t slotId, const std::vector<size_t>& candidates);
+  // Cooldown bucket key. Slot ids are unique per profile, so the profile id is part of it.
+  std::wstring CooldownKey(uint32_t slotId) const;
 
   void WorkerMain();
   void Execute(const Job& job);
   void Finish(const Job& job, bool success, const wchar_t* reason);
   bool WaitOrAbort(int ms, const Job& job);      // false -> abort requested / focus lost
+  bool WaitForStableFocus(int ms, const Job& job);
   bool StillSafe(const Job& job, const wchar_t** why);
   void Notify(ChatterEvent tag, uint32_t slotId);
   void SetPhase(ExecPhase phase);
@@ -155,6 +196,7 @@ class QuickChatManager {
   ConfigManager&      config_;
   ProfileManager&     profiles_;
   RocketLeagueWindow& game_;
+  game::OpponentContext& opponents_;
   InputSender         sender_;
 
   HWND                    uiWindow_ = nullptr;
@@ -177,7 +219,16 @@ class QuickChatManager {
   uint64_t     globalCooldownUntil_ = 0;
   int          globalCooldownTotal_ = 0;
   std::unordered_map<std::wstring, uint64_t> slotCooldownUntil_;
-  std::unordered_map<uint32_t, size_t>       lastVariant_;
+  // Variant selection state and the radial's preview lock are UI-thread only, exactly
+  // like Trigger(): no worker ever reads them.
+  VariantSelector variants_;
+  struct PreviewLock {
+    size_t variantIndex = kNoPreviousVariant;
+    std::wstring sourceTemplate;
+    std::wstring resolvedText;
+    uint64_t opponentRevision = 0;
+  };
+  std::unordered_map<uint32_t, PreviewLock> previewLock_;
   TestSnapshot test_;
   std::wstring lastBlockText_;
   std::atomic<uint64_t> sentCount_{0};

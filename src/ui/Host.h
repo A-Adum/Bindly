@@ -10,12 +10,14 @@
 #include "config/ProfileManager.h"
 #include "chat/QuickChatManager.h"
 #include "game/RocketLeagueWindow.h"
+#include "game/OpponentContext.h"
 #include "input/HotkeyManager.h"
+#include "net/AuthManager.h"
 #include "net/UpdateChecker.h"
 
 namespace chatter::ui {
 
-enum class PageId { Dashboard = 0, QuickChats, Profiles, Settings, TestMode, About, Count };
+enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Count };
 
 enum class ToastKind { Info, Success, Warning, Error };
 
@@ -58,8 +60,10 @@ struct PageContext {
   QuickChatManager&   chat;
   HotkeyManager&      hotkeys;
   RocketLeagueWindow& game;
+  game::OpponentContext& opponents;
   IAppHost&           host;
   net::UpdateChecker& updates;
+  net::AuthManager&    auth;
 };
 
 }  // namespace chatter::ui

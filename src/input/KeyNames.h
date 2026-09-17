@@ -35,6 +35,9 @@ std::wstring GamepadButtonDisplay(uint32_t buttonMask, int namingStyle = 0);
 std::wstring GamepadButtonSingleName(uint32_t singleBit, int namingStyle = 0);
 std::wstring GamepadButtonStorage(uint32_t buttonMask);
 uint32_t     GamepadButtonFromStorage(std::wstring_view token);
+// Parses a "+"-joined button list back into a mask. Unlike a chord, the result is used
+// as a *set* by radial wheel navigation: any listed button acts on its own.
+uint32_t     GamepadButtonsFromStorage(std::wstring_view text);
 std::wstring HotkeyDisplay(const Hotkey& hk, int namingStyle = 0);
 // "CTRL+SHIFT+F1", "" when unbound.
 std::wstring HotkeyStorage(const Hotkey& hk);

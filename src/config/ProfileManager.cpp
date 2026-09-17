@@ -200,6 +200,70 @@ std::wstring ProfileManager::Import(const std::wstring& path, std::wstring* erro
     return L"";
   }
 }
+
+bool ProfileManager::ExportPack(const std::wstring& id, const std::wstring& path, std::wstring* error) {
+  if (error) error->clear();
+  const auto* profile = Find(id);
+  if (!profile) { if (error) *error = L"Profile no longer exists."; return false; }
+  try {
+    json::Value root = json::Value::Object();
+    root.set(L"kind", json::Value(L"chatter.pack"));
+    root.set(L"version", json::Value(1));
+    root.set(L"name", json::Value(profile->name));
+    root.set(L"variantMode", json::Value(static_cast<int>(profile->radial.variantMode)));
+    json::Value wheels = json::Value::Array();
+    for (const auto& wheel : profile->wheels) wheels.push(ToJson(wheel));
+    root.set(L"wheels", std::move(wheels));
+    return WriteTextFileAtomic(path, json::serialize(root), error);
+  } catch (const std::exception&) {
+    if (error) *error = L"This pack contains invalid text and could not be exported.";
+    return false;
+  }
+}
+
+std::wstring ProfileManager::ImportPack(const std::wstring& path, std::wstring* error) {
+  if (error) error->clear();
+  try {
+    std::string text;
+    if (!ReadTextFile(path, text)) { if (error) *error = L"Unable to read the pack file."; return L""; }
+    std::wstring why;
+    const auto value = json::parse(text, &why);
+    if (!why.empty() || !value.isObject() || value[L"kind"].asString() != L"chatter.pack" ||
+        !value[L"version"].isNumber() || value[L"version"].asDouble() != 1 || !value[L"wheels"].isArray()) {
+      if (error) *error = why.empty() ? L"Not a valid Chatter share pack." : why;
+      return L"";
+    }
+    Profile profile;
+    profile.id = NewId(config_.config());
+    profile.name = UniqueName(Name(value[L"name"].asString(), 80).empty() ? L"Imported Pack" : value[L"name"].asString());
+    profile.wheels.clear();
+    for (const auto& wv : value[L"wheels"].items()) {
+      QuickChatWheel wheel;
+      if (!FromJson(wv, wheel)) { if (error) *error = L"The pack contains an invalid wheel."; return L""; }
+      profile.wheels.push_back(std::move(wheel));
+    }
+    if (profile.wheels.empty()) profile.wheels.push_back({L"Wheel 1", {}});
+    if (value[L"variantMode"].isNumber()) {
+      int mode = static_cast<int>(value[L"variantMode"].asDouble());
+      if (mode >= 0 && mode <= 2) {
+        profile.radial.overrideVariantMode = true;
+        profile.radial.variantMode = static_cast<VariantMode>(mode);
+      }
+    }
+    SanitizeProfile(profile);
+    // The profile itself receives a fresh identity, so its slot cooldown namespace is
+    // independent from the machine that exported the pack.
+    const auto newId = profile.id;
+    config_.config().profiles.push_back(std::move(profile));
+    config_.config().activeProfileId = newId;
+    config_.MarkDirty();
+    return newId;
+  } catch (const std::exception&) {
+    if (error) *error = L"The pack could not be imported. No partial profile was added.";
+    return L"";
+  }
+}
+
 QuickChatWheel* ProfileManager::FindWheel(size_t wheelIndex) {
   auto* profile = config_.activeProfile();
   if (!profile || wheelIndex >= profile->wheels.size()) return nullptr;
@@ -393,5 +457,145 @@ bool ProfileManager::CopySlotToProfile(uint32_t slotId, const std::wstring& targ
 bool ProfileManager::MoveSlotToProfile(uint32_t slotId, const std::wstring& targetProfileId) {
   if (!CopySlotToProfile(slotId, targetProfileId)) return false;
   return RemoveSlot(slotId);
+}
+
+// --- whole-wheel operations -------------------------------------------------------
+// These live at the end of the file because every one of them has to mint fresh slot
+// ids through ClaimSlotId: a copied or imported page that reused an id would share the
+// original's cooldown.
+namespace {
+// Wheel names are per profile, so a duplicate or an import must not come out looking
+// exactly like the page it came from.
+std::wstring UniqueWheelName(const Profile& profile, const std::wstring& base) {
+  auto name = Name(base, 40);
+  if (name.empty()) name = DefaultWheelName(profile.wheels.size());
+  const auto taken = [&](const std::wstring& candidate) {
+    return std::any_of(profile.wheels.begin(), profile.wheels.end(),
+                       [&](const QuickChatWheel& w) { return IEquals(Name(w.name, 40), candidate); });
+  };
+  if (!taken(name)) return name;
+  for (uint64_t i = 2;; ++i) {
+    const auto suffix = L" (" + std::to_wstring(i) + L")";
+    auto candidate = Name(name, 40 - suffix.size()) + suffix;
+    if (!taken(candidate)) return candidate;
+  }
+}
+// Appends `wheel` to `profile` with a unique name and ids drawn from that profile. Ids
+// are claimed after the page is in place so each claim sees the previous one as used.
+size_t AppendWheel(Profile& profile, QuickChatWheel wheel) {
+  if (wheel.slots.size() > kRadialSectorCount) wheel.slots.resize(kRadialSectorCount);
+  wheel.name = UniqueWheelName(profile, wheel.name);
+  for (auto& slot : wheel.slots) slot.id = 0;
+  profile.wheels.push_back(std::move(wheel));
+  const size_t index = profile.wheels.size() - 1;
+  for (auto& slot : profile.wheels[index].slots) slot.id = ClaimSlotId(profile);
+  SanitizeProfile(profile);  // repairs an exhausted id space and bounds every string
+  return index;
+}
+}  // namespace
+
+size_t ProfileManager::DuplicateWheel(size_t wheelIndex) {
+  auto* profile = config_.activeProfile();
+  if (!profile || wheelIndex >= profile->wheels.size()) return SIZE_MAX;
+  QuickChatWheel copy = profile->wheels[wheelIndex];
+  copy.name = UniqueWheelName(*profile, profile->wheels[wheelIndex].name + L" (copy)");
+  for (auto& slot : copy.slots) slot.id = 0;
+  const size_t index = wheelIndex + 1;
+  profile->wheels.insert(profile->wheels.begin() + static_cast<ptrdiff_t>(index), std::move(copy));
+  for (auto& slot : profile->wheels[index].slots) slot.id = ClaimSlotId(*profile);
+  SanitizeProfile(*profile);
+  config_.MarkDirty();
+  return index;
+}
+bool ProfileManager::MoveSlotToSector(uint32_t slotId, size_t wheelIndex, size_t sector) {
+  auto* profile = config_.activeProfile();
+  if (!profile || wheelIndex >= profile->wheels.size()) return false;
+  const auto at = LocateProfileSlot(*profile, slotId);
+  if (!at.found) return false;
+  auto& target = profile->wheels[wheelIndex].slots;
+  if (at.wheel != wheelIndex && target.size() >= kRadialSectorCount) return false;
+  // A wheel's slots are dense, so its only free sector is the one past its last slot;
+  // the slot being moved does not count as occupying its own wheel any more. Landing on
+  // an occupied sector is a swap, which is a different operation.
+  if (sector != (at.wheel == wheelIndex ? target.size() - 1 : target.size())) return false;
+  auto& source = profile->wheels[at.wheel].slots;
+  QuickChatSlot moved = std::move(source[at.sector]);
+  source.erase(source.begin() + static_cast<ptrdiff_t>(at.sector));
+  auto& destination = profile->wheels[wheelIndex].slots;
+  destination.insert(destination.begin() + static_cast<ptrdiff_t>(sector), std::move(moved));
+  config_.MarkDirty();
+  return true;
+}
+bool ProfileManager::SwapSlots(size_t wheelA, size_t sectorA, size_t wheelB, size_t sectorB) {
+  auto* profile = config_.activeProfile();
+  if (!profile || wheelA >= profile->wheels.size() || wheelB >= profile->wheels.size()) return false;
+  if (sectorA >= profile->wheels[wheelA].slots.size() || sectorB >= profile->wheels[wheelB].slots.size())
+    return false;
+  if (wheelA == wheelB && sectorA == sectorB) return true;  // already where it belongs
+  std::swap(profile->wheels[wheelA].slots[sectorA], profile->wheels[wheelB].slots[sectorB]);
+  config_.MarkDirty();
+  return true;
+}
+bool ProfileManager::CopyWheelToProfile(size_t wheelIndex, const std::wstring& targetProfileId) {
+  auto* sourceProfile = config_.activeProfile();
+  if (!sourceProfile || wheelIndex >= sourceProfile->wheels.size()) return false;
+  auto* targetProfile = Find(targetProfileId);
+  if (!targetProfile || targetProfile == sourceProfile) return false;
+  AppendWheel(*targetProfile, sourceProfile->wheels[wheelIndex]);
+  config_.MarkDirty();
+  return true;
+}
+bool ProfileManager::ExportWheel(size_t wheelIndex, const std::wstring& path, std::wstring* error) {
+  if (error) error->clear();
+  const auto* wheel = FindWheel(wheelIndex);
+  if (!wheel) { if (error) *error = L"That wheel no longer exists."; return false; }
+  try {
+    return WriteTextFileAtomic(path, json::serialize(ToJsonStandalone(*wheel)), error);
+  } catch (const std::exception&) {
+    if (error) *error = L"This wheel contains invalid or incomplete Unicode text and could not be exported.";
+    return false;
+  }
+}
+size_t ProfileManager::ImportWheel(const std::wstring& path, std::wstring* error) {
+  if (error) error->clear();
+  auto* profile = config_.activeProfile();
+  if (!profile) { if (error) *error = L"There is no active profile to import into."; return SIZE_MAX; }
+  try {
+    std::string text;
+    if (!ReadTextFile(path, text)) { if (error) *error = L"Unable to read the wheel file."; return SIZE_MAX; }
+    std::wstring why;
+    const auto value = json::parse(text, &why);
+    if (!why.empty()) { if (error) *error = why; return SIZE_MAX; }
+    QuickChatWheel wheel;
+    if (!FromJsonStandalone(value, wheel)) {
+      if (error) *error = L"That file is not a Chatter wheel.";
+      return SIZE_MAX;
+    }
+    const size_t index = AppendWheel(*profile, std::move(wheel));
+    config_.MarkDirty();
+    return index;
+  } catch (const std::exception&) {
+    if (error) *error = L"The wheel could not be imported. No partial wheel was added.";
+    return SIZE_MAX;
+  }
+}
+bool ProfileManager::SaveWheelTemplate(size_t wheelIndex, const std::wstring& templateName,
+                                       std::wstring* error) {
+  if (error) error->clear();
+  if (!FindWheel(wheelIndex)) { if (error) *error = L"That wheel no longer exists."; return false; }
+  if (Trim(templateName).empty()) { if (error) *error = L"Enter a name for this template."; return false; }
+  const auto directory = WheelTemplateDir();
+  if (!EnsureDirectory(directory)) {
+    if (error) *error = L"Could not create the templates folder in %APPDATA%\\Chatter.";
+    return false;
+  }
+  return ExportWheel(wheelIndex, directory + L"\\" + SanitizeFileName(templateName) + L".json", error);
+}
+size_t ProfileManager::ImportWheelTemplate(const std::wstring& templateName, std::wstring* error) {
+  if (error) error->clear();
+  if (Trim(templateName).empty()) { if (error) *error = L"Pick a template first."; return SIZE_MAX; }
+  const auto path = WheelTemplateDir() + L"\\" + SanitizeFileName(templateName) + L".json";
+  if (!FileExists(path)) { if (error) *error = L"That template is no longer on disk."; return SIZE_MAX; }
+  return ImportWheel(path, error);
 }
 }  // namespace chatter

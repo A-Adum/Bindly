@@ -6,6 +6,7 @@
 #include "app/App.h"
 #include "ui/RadialInput.h"
 #include "core/Logger.h"
+#include "input/KeyNames.h"
 #include "core/StringUtil.h"
 
 namespace chatter::ui {
@@ -15,7 +16,22 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr COLORREF kKeyColor = RGB(12, 14, 18);
 constexpr UINT_PTR kInputTimer = 101;
 constexpr UINT_PTR kPreviewTimer = 102;
+
+// D-pad fallback: the wheel has always been steerable without the analog stick, and a
+// diagonal press has to resolve to the diagonal sector rather than to whichever cardinal
+// was polled first.
+int SectorFromDPad(uint32_t buttons) {
+  const bool up = (buttons & Pad::DPadUp) != 0;
+  const bool down = (buttons & Pad::DPadDown) != 0;
+  const bool left = (buttons & Pad::DPadLeft) != 0;
+  const bool right = (buttons & Pad::DPadRight) != 0;
+  if (up) return right ? 1 : (left ? 7 : 0);
+  if (down) return right ? 3 : (left ? 5 : 4);
+  if (right) return 2;
+  if (left) return 6;
+  return kRadialNoSector;
 }
+}  // namespace
 
 RadialWindow::RadialWindow(App& app) : app_(app) {}
 
@@ -113,13 +129,88 @@ void RadialWindow::DiscardResources() {
 void RadialWindow::NextPage() {
   if (totalPages_ <= 1) return;
   currentPage_ = (currentPage_ + 1) % totalPages_;
+  // The highlighted sector now belongs to a different slot, so the locked preview no
+  // longer describes what a release would send.
+  OnSectorChanged(selectedSegment_, selectedSegment_);
+  if (rumbleEnabled_) app_.hotkeys().RumbleGamepad(RumbleEvent::WheelChange);
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void RadialWindow::PrevPage() {
   if (totalPages_ <= 1) return;
   currentPage_ = (currentPage_ + totalPages_ - 1) % totalPages_;
+  OnSectorChanged(selectedSegment_, selectedSegment_);
+  if (rumbleEnabled_) app_.hotkeys().RumbleGamepad(RumbleEvent::WheelChange);
   InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void RadialWindow::ApplySelectionTuning() {
+  const auto tuning = ResolveRadialTuning(app_.config().settings(), app_.config().activeProfile());
+  selector_.Configure(MakeSelectionConfig(tuning));
+  selector_.Reset();
+}
+
+uint32_t RadialWindow::NextWheelButtons() const {
+  return ResolveRadialNextButtons(app_.config().settings(), app_.config().activeProfile());
+}
+uint32_t RadialWindow::PrevWheelButtons() const {
+  return ResolveRadialPrevButtons(app_.config().settings(), app_.config().activeProfile());
+}
+uint32_t RadialWindow::ConfirmButtons() const {
+  return app_.config().settings().radialConfirmButtons;
+}
+
+const QuickChatWheel* RadialWindow::CurrentWheel() const {
+  const auto* profile = app_.config().activeProfile();
+  const auto page = static_cast<size_t>(currentPage_);
+  if (!profile || page >= profile->wheels.size()) return nullptr;
+  return &profile->wheels[page];
+}
+
+const QuickChatSlot* RadialWindow::SlotAt(int sector) const {
+  const auto* wheel = CurrentWheel();
+  if (!wheel || sector < 0) return nullptr;
+  const auto index = static_cast<size_t>(sector);
+  return index < wheel->slots.size() ? &wheel->slots[index] : nullptr;
+}
+
+SectorStatus RadialWindow::StatusFor(int sector) const {
+  SectorInputs in;
+  in.selected = selectedSegment_ == sector;
+  const auto* slot = SlotAt(sector);
+  if (slot) {
+    in.hasSlot = true;
+    in.enabled = slot->enabled;
+    in.hasMessage = slot->hasMessage();
+    // Cooldowns are only worth surfacing for a slot that could otherwise send, and only
+    // when the user asked for them.
+    if (showCooldowns_ && in.enabled && in.hasMessage) {
+      const auto slotCd = app_.chat().SlotCooldown(slot->id);
+      in.slotCooldownRemainingMs = slotCd.remainingMs;
+      in.slotCooldownTotalMs = slotCd.totalMs;
+      in.globalCooldownRemainingMs = globalCooldown_.remainingMs;
+      in.globalCooldownTotalMs = globalCooldown_.totalMs;
+    }
+  }
+  return ComputeSectorStatus(in);
+}
+
+void RadialWindow::OnSectorChanged(int previous, int current) {
+  // The previous sector's variant lock is released so re-entering it later can pick a
+  // different line, which is what the variant modes are for.
+  if (previewSlotId_ != 0) app_.chat().ReleasePreview(previewSlotId_);
+  previewSlotId_ = 0;
+  preview_ = {};
+
+  const auto* slot = SlotAt(current);
+  if (slot && slot->enabled && slot->hasMessage()) {
+    // Resolve exactly once on entry and lock it: the hub must show the line that will be
+    // typed, not a fresh roll every frame.
+    preview_ = app_.chat().PreviewSlot(slot->id);
+    if (preview_.valid) previewSlotId_ = slot->id;
+  }
+  if (rumbleEnabled_ && current != kRadialNoSector && current != previous)
+    app_.hotkeys().RumbleGamepad(RumbleEvent::SectorChange);
 }
 
 void RadialWindow::Show(HWND gameWindow, bool previewMode) {
@@ -129,16 +220,27 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   const auto* profile = app_.config().activeProfile();
 
   previewMode_ = previewMode;
-  selectedSegment_ = -1;
-  currentPage_ = 0;
+  selectedSegment_ = kRadialNoSector;
   totalPages_ = std::max<int>(1, profile ? static_cast<int>(profile->wheels.size()) : 1);
+  // A profile may pin which wheel the overlay opens on; the default is still the first.
+  currentPage_ = std::clamp(ResolveRadialStartWheel(s, profile), 0, totalPages_ - 1);
   prevButtons_ = app_.hotkeys().GamepadButtons();
   sawChordHeld_ = false;
   openedAtMs_ = GetTickCount64();
   visible_ = true;
+  showCooldowns_ = s.radialShowCooldowns;
+  rumbleEnabled_ = s.rumbleEnabled;
+  globalCooldown_ = app_.chat().GlobalCooldown();
+  lastMagnitude_ = 0.0f;
+  ApplySelectionTuning();
+  // A stale lock from a previous interaction would make the first preview show the wrong
+  // line, so every open starts from a clean slate.
+  app_.chat().ReleaseAllPreviews();
+  previewSlotId_ = 0;
+  preview_ = {};
 
-  // Compute scaled size
-  float scale = std::clamp(s.radialScalePercent, 60, 200) / 100.0f;
+  // Size and placement can be overridden per profile.
+  const float scale = std::clamp(ResolveRadialScalePercent(s, profile), 60, 200) / 100.0f;
   currentScale_ = scale;
   winWidth_ = static_cast<int>(540.0f * scale);
   winHeight_ = static_cast<int>(540.0f * scale);
@@ -159,8 +261,9 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   int anchorX = (targetRc.left + targetRc.right) / 2;
   int anchorY = (targetRc.top + targetRc.bottom) / 2;
 
-  // Position Mode offsets
-  switch (s.radialPositionMode) {
+  // Position Mode offsets. Both the anchor and the pixel nudge can be overridden per
+  // profile, so a "match chat" layout and a "corner" layout can coexist.
+  switch (ResolveRadialPositionMode(s, profile)) {
     case 1: // Top-Center
       anchorY = targetRc.top + winHeight_ / 2 + 50;
       break;
@@ -179,8 +282,8 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
       break;
   }
 
-  int posX = anchorX + s.radialOffsetX - winWidth_ / 2;
-  int posY = anchorY + s.radialOffsetY - winHeight_ / 2;
+  int posX = anchorX + ResolveRadialOffsetX(s, profile) - winWidth_ / 2;
+  int posY = anchorY + ResolveRadialOffsetY(s, profile) - winHeight_ / 2;
 
   // Clamp to monitor work area
   HMONITOR mon = MonitorFromRect(&targetRc, MONITOR_DEFAULTTONEAREST);
@@ -195,7 +298,12 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
 
   EnsureResources();
   if (rt_) {
-    rt_->Resize(D2D1::SizeU(winWidth_, winHeight_));
+    // Resize fails on a lost device, and every later draw call on it fails too. Drop the
+    // target so the next frame builds a fresh one instead of drawing through a dead one.
+    if (FAILED(rt_->Resize(D2D1::SizeU(winWidth_, winHeight_)))) {
+      DiscardResources();
+      EnsureResources();
+    }
   }
 
   SetTimer(hwnd_, kInputTimer, 16, nullptr);
@@ -214,47 +322,44 @@ void RadialWindow::Hide() {
   KillTimer(hwnd_, kInputTimer);
   KillTimer(hwnd_, kPreviewTimer);
   ShowWindow(hwnd_, SW_HIDE);
+  // Nothing was sent, so no lock may survive into the next interaction.
+  app_.chat().ReleaseAllPreviews();
+  previewSlotId_ = 0;
+  preview_ = {};
+  selector_.Reset();
   app_.hotkeys().ClearRadialOwner();
 }
 
-int RadialWindow::CalculateSector(float x, float y) const {
-  float ang = std::atan2(y, x) * 180.0f / kPi;
-  float cw = ang + 90.0f;
-  if (cw < 0.0f) cw += 360.0f;
-  return static_cast<int>((cw + 22.5f) / 45.0f) % 8;
+int RadialWindow::SectorFromPointer(float x, float y) const {
+  return RadialSectorForAngle(RadialAngleDeg(x, y));
 }
 
 void RadialWindow::UpdateInput() {
   if (!visible_) return;
 
-  auto stick = app_.hotkeys().GamepadStick();
-  uint32_t buttons = app_.hotkeys().GamepadButtons();
+  const auto stick = app_.hotkeys().GamepadStick();
+  const uint32_t buttons = app_.hotkeys().GamepadButtons();
+  const uint32_t newlyPressed = buttons & ~prevButtons_;
+  prevButtons_ = buttons;
 
-  // Page flipping via Bumpers (LB / RB) or Triggers (LT / RT)
-  uint32_t newlyPressed = buttons & ~prevButtons_;
-  if (newlyPressed & (Pad::RB | Pad::RT)) {
+  // Wheel navigation is configurable and treated as a *set*: any listed button acts on
+  // its own. The shipped defaults are the previously hardcoded RB/RT and LB/LT.
+  if (const uint32_t next = NextWheelButtons(); next != 0 && (newlyPressed & next) != 0) {
     NextPage();
-  } else if (newlyPressed & (Pad::LB | Pad::LT)) {
+  } else if (const uint32_t prev = PrevWheelButtons(); prev != 0 && (newlyPressed & prev) != 0) {
     PrevPage();
   }
-  prevButtons_ = buttons;
 
   const auto& radialKey = app_.config().settings().radialHotkey;
   RadialInputSnapshot snap;
   snap.previewMode = previewMode_;
   snap.chordIsGamepad = radialKey.isGamepad();
-  snap.ownerConnected = app_.hotkeys().IsRadialOwnerConnected();
   snap.chordHeld = snap.chordIsGamepad && radialKey.gamepadButtons != 0 &&
                    (buttons & radialKey.gamepadButtons) == radialKey.gamepadButtons;
   snap.sawChordHeld = sawChordHeld_;
   snap.elapsedMs = GetTickCount64() - openedAtMs_;
   if (snap.chordHeld) sawChordHeld_ = true;
 
-  if (RadialOwnerLost(snap)) {
-    LogInfo(L"radial", L"Owning controller lost; cancelling radial interaction");
-    Hide();
-    return;
-  }
   switch (DecideRadial(snap)) {
     case RadialDecision::Send:
       CloseAndTrigger();
@@ -268,62 +373,85 @@ void RadialWindow::UpdateInput() {
       break;
   }
 
-  int prev = selectedSegment_;
-  float rx = stick.rightX;
-  float ry = stick.rightY;
-  float mag = std::sqrt(rx * rx + ry * ry);
+  // Optional press-to-send, for users who would rather confirm than release. Release
+  // remains the primary path and is never disabled.
+  if (const uint32_t confirm = ConfirmButtons();
+      confirm != 0 && (newlyPressed & confirm) != 0 && selectedSegment_ != kRadialNoSector) {
+    CloseAndTrigger();
+    return;
+  }
 
-  // Deadzone sensitivity from user settings
-  float deadzone = std::clamp(static_cast<float>(app_.config().settings().radialDeadzone) / 32767.0f, 0.10f, 0.75f);
+  const int prev = selectedSegment_;
+  const auto tuning = ResolveRadialTuning(app_.config().settings(), app_.config().activeProfile());
+  const bool useLeft = tuning.stick == RadialStick::Left;
+  const float sx = useLeft ? stick.leftX : stick.rightX;
+  const float sy = useLeft ? stick.leftY : stick.rightY;
 
-  if (mag > deadzone) {
-    selectedSegment_ = CalculateSector(rx, ry);
+  // Hysteresis, snap assist, enter/exit deadzones and the 0/360 seam all live in the
+  // selector. The overlay only supplies samples.
+  const RadialSample sample = selector_.Update(sx, sy);
+  lastMagnitude_ = sample.magnitude;
+  if (sample.armed) {
+    selectedSegment_ = sample.sector;
+  } else if (const int dpad = SectorFromDPad(buttons); dpad != kRadialNoSector) {
+    // D-pad wins only while the stick is centred, and goes through the selector so the
+    // two input paths cannot disagree about the current sector.
+    selector_.Set(dpad);
+    selectedSegment_ = dpad;
   } else {
-    float lx = stick.leftX;
-    float ly = stick.leftY;
-    float lmag = std::sqrt(lx * lx + ly * ly);
-    if (lmag > deadzone) {
-      selectedSegment_ = CalculateSector(lx, ly);
-    } else if (buttons & Pad::DPadUp) {
-      if (buttons & Pad::DPadRight) selectedSegment_ = 1;
-      else if (buttons & Pad::DPadLeft) selectedSegment_ = 7;
-      else selectedSegment_ = 0;
-    } else if (buttons & Pad::DPadDown) {
-      if (buttons & Pad::DPadRight) selectedSegment_ = 3;
-      else if (buttons & Pad::DPadLeft) selectedSegment_ = 5;
-      else selectedSegment_ = 4;
-    } else if (buttons & Pad::DPadRight) {
-      selectedSegment_ = 2;
-    } else if (buttons & Pad::DPadLeft) {
-      selectedSegment_ = 6;
-    } else if (mag < 0.15f) {
-      selectedSegment_ = -1;
-    }
+    selectedSegment_ = kRadialNoSector;
   }
 
   if (selectedSegment_ != prev) {
+    OnSectorChanged(prev, selectedSegment_);
     InvalidateRect(hwnd_, nullptr, FALSE);
+  } else if (showCooldowns_) {
+    // A cooldown countdown has to tick even when nothing else changed, but only while
+    // something is actually counting down.
+    const auto global = app_.chat().GlobalCooldown();
+    const bool wasCounting = globalCooldown_.remainingMs > 0;
+    globalCooldown_ = global;
+    const auto status = StatusFor(selectedSegment_);
+    if (global.remainingMs > 0 || wasCounting || status.state == SectorState::Cooldown)
+      InvalidateRect(hwnd_, nullptr, FALSE);
   }
 }
 
 void RadialWindow::CloseAndTrigger() {
-  int choice = selectedSegment_;
-  Hide();
+  const int choice = selectedSegment_;
+  const bool preview = previewMode_;
+  // Resolve the slot before Hide(), which tears down the preview lock bookkeeping.
+  const auto* slot = SlotAt(choice);
+  const uint32_t slotId = (slot && slot->enabled && slot->hasMessage()) ? slot->id : 0;
+  // Hand the lock to Trigger() rather than letting Hide() drop it: the whole point is
+  // that the line the user read in the hub is the line that gets typed.
+  const uint32_t locked = previewSlotId_;
+  previewSlotId_ = 0;
 
-  if (!previewMode_ && choice >= 0) {
-    const auto* profile = app_.config().activeProfile();
-    const auto page = static_cast<size_t>(currentPage_);
-    const auto sector = static_cast<size_t>(choice);
-    if (profile && page < profile->wheels.size() && sector < profile->wheels[page].slots.size()) {
-      const auto& slot = profile->wheels[page].slots[sector];
-      if (slot.enabled && slot.hasMessage()) {
-        app_.chat().Trigger(slot.id, TriggerSource::Radial);
-      }
-    }
+  visible_ = false;
+  KillTimer(hwnd_, kInputTimer);
+  KillTimer(hwnd_, kPreviewTimer);
+  ShowWindow(hwnd_, SW_HIDE);
+  selector_.Reset();
+  app_.hotkeys().ClearRadialOwner();
+
+  if (!preview && slotId != 0) {
+    const auto result = app_.chat().Trigger(slotId, TriggerSource::Radial);
+    // Confirm feedback only once the message is genuinely on its way; a refused
+    // activation must not feel like a success.
+    if (result.accepted && rumbleEnabled_) app_.hotkeys().RumbleGamepad(RumbleEvent::Confirm);
+  } else if (locked != 0) {
+    app_.chat().ReleasePreview(locked);
   }
+  // Any lock for a sector the user passed through but did not send.
+  app_.chat().ReleaseAllPreviews();
+  preview_ = {};
 }
 
 void RadialWindow::Paint() {
+  // A previous frame may have discarded the device; rebuild before bailing out, or the
+  // overlay would stay blank for the rest of the session.
+  if (!rt_) EnsureResources();
   if (!rt_) return;
 
   rt_->BeginDraw();
@@ -341,6 +469,7 @@ void RadialWindow::Paint() {
   ComPtr<ID2D1SolidColorBrush> brushAccentSoft;
   ComPtr<ID2D1SolidColorBrush> brushText;
   ComPtr<ID2D1SolidColorBrush> brushTextDim;
+  ComPtr<ID2D1SolidColorBrush> brushWarning;
 
   rt_->CreateSolidColorBrush(theme::kSurface, brushSurface.put());
   rt_->CreateSolidColorBrush(theme::kCard, brushCard.put());
@@ -349,6 +478,19 @@ void RadialWindow::Paint() {
   rt_->CreateSolidColorBrush(theme::kAccentSoft, brushAccentSoft.put());
   rt_->CreateSolidColorBrush(theme::kText, brushText.put());
   rt_->CreateSolidColorBrush(theme::kTextDim, brushTextDim.put());
+  rt_->CreateSolidColorBrush(theme::kWarning, brushWarning.put());
+
+  // Every draw call below dereferences these. A lost or resized-away device fails brush
+  // creation while still handing back a live-looking render target, and D2D faults on a
+  // null brush - which is how rapid open/close churn turned into a crash.
+  if (!brushSurface || !brushCard || !brushBorder || !brushAccent || !brushAccentSoft ||
+      !brushText || !brushTextDim || !brushWarning || !formatTitle_ || !formatBody_ ||
+      !formatSmall_ || !formatHint_) {
+    LogWarn(L"radial", L"Overlay draw resources unavailable; rebuilding");
+    rt_->EndDraw();
+    DiscardResources();
+    return;
+  }
 
   const auto* profile = app_.config().activeProfile();
   const bool isPS = (app_.config().settings().controllerNamingStyle == 1);
@@ -373,20 +515,29 @@ void RadialWindow::Paint() {
         D2D1::RectF(px - cardW * 0.5f, py - cardH * 0.5f, px + cardW * 0.5f, py + cardH * 0.5f),
         8.0f * scale, 8.0f * scale);
 
-    const bool isSelected = (selectedSegment_ == i);
     const auto sector = static_cast<size_t>(i);
     const auto* slot = (wheel && sector < wheel->slots.size()) ? &wheel->slots[sector] : nullptr;
-    const bool isEnabled = slot && slot->enabled && slot->hasMessage();
+    const SectorStatus status = StatusFor(i);
+    const bool isSelected = status.selected;
+    const bool onCooldown = status.state == SectorState::Cooldown;
 
+    // Five distinct looks, deliberately quiet: a selected sector gets the accent, a
+    // cooling one is dimmed with a warning edge, disabled and empty stay recessive.
     if (isSelected) {
       rt_->FillRoundedRectangle(rrect, brushAccentSoft.get());
-      rt_->DrawRoundedRectangle(rrect, brushAccent.get(), 2.0f * scale);
+      rt_->DrawRoundedRectangle(rrect, onCooldown ? brushWarning.get() : brushAccent.get(),
+                                2.0f * scale);
     } else {
       rt_->FillRoundedRectangle(rrect, brushCard.get());
-      rt_->DrawRoundedRectangle(rrect, brushBorder.get(), 1.0f * scale);
+      rt_->DrawRoundedRectangle(rrect, onCooldown ? brushWarning.get() : brushBorder.get(),
+                                1.0f * scale);
     }
 
     if (slot) {
+      // A cooling or disabled sector reads dim even when selected: the user has to be
+      // able to tell at a glance why a release will not send.
+      auto* nameBrush = (status.state == SectorState::Available) ? brushText.get()
+                                                                : brushTextDim.get();
       std::wstring name = slot->name;
       if (name.size() > 13) name = name.substr(0, 12) + L"…";
 
@@ -394,25 +545,42 @@ void RadialWindow::Paint() {
           rrect.rect.left + 4 * scale, rrect.rect.top + 5 * scale,
           rrect.rect.right - 4 * scale, rrect.rect.top + 28 * scale);
       rt_->DrawTextW(name.c_str(), static_cast<UINT32>(name.size()),
-                     formatSmall_.get(), textRect,
-                     isEnabled ? brushText.get() : brushTextDim.get());
+                     formatSmall_.get(), textRect, nameBrush);
 
-      // Variant count tells the user this sector will not repeat itself verbatim.
-      std::wstring sub = ChannelShortName(slot->channel);
-      if (slot->variantCount() > 1) sub += L" · " + std::to_wstring(slot->variantCount()) + L" lines";
+      // Second line: the cooldown countdown replaces the channel/variant caption while
+      // one is running, because that is the only thing the user needs at that moment.
+      std::wstring sub;
+      if (onCooldown) {
+        sub = L"⏱ " + FormatCooldown(status.cooldownRemainingMs);
+      } else {
+        sub = ChannelShortName(slot->channel);
+        if (slot->variantCount() > 1)
+          sub += L" · " + std::to_wstring(slot->variantCount()) + L" lines";
+      }
       D2D1_RECT_F subRect = D2D1::RectF(
           rrect.rect.left + 4 * scale, rrect.rect.top + 28 * scale,
           rrect.rect.right - 4 * scale, rrect.rect.bottom - 4 * scale);
       rt_->DrawTextW(sub.c_str(), static_cast<UINT32>(sub.size()),
                      formatHint_.get(), subRect,
-                     isSelected ? brushAccent.get() : brushTextDim.get());
+                     onCooldown ? brushWarning.get()
+                                : (isSelected ? brushAccent.get() : brushTextDim.get()));
+
+      // A thin progress bar along the card's bottom edge: cheap, readable, and it does
+      // not add another shape to the wheel's silhouette.
+      if (onCooldown && status.cooldownProgress > 0.0f) {
+        const float barW = (rrect.rect.right - rrect.rect.left - 8 * scale) * status.cooldownProgress;
+        D2D1_RECT_F bar = D2D1::RectF(rrect.rect.left + 4 * scale, rrect.rect.bottom - 4 * scale,
+                                      rrect.rect.left + 4 * scale + barW, rrect.rect.bottom - 2 * scale);
+        rt_->FillRectangle(bar, brushWarning.get());
+      }
     } else {
-      std::wstring empty = L"—";
+      // Empty sector: name the position so the wheel still reads as eight slots.
+      const std::wstring empty = RadialSectorName(sector);
       D2D1_RECT_F emptyRect = D2D1::RectF(
           rrect.rect.left, rrect.rect.top + 14 * scale,
           rrect.rect.right, rrect.rect.bottom);
       rt_->DrawTextW(empty.c_str(), static_cast<UINT32>(empty.size()),
-                     formatSmall_.get(), emptyRect, brushTextDim.get());
+                     formatHint_.get(), emptyRect, brushTextDim.get());
     }
   }
 
@@ -437,26 +605,61 @@ void RadialWindow::Paint() {
     D2D1_RECT_F hintRect = D2D1::RectF(cx - 75 * scale, cy + 25 * scale, cx + 75 * scale, cy + 45 * scale);
     rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
                    formatHint_.get(), hintRect, brushTextDim.get());
-  } else if (selectedSegment_ >= 0 && wheel) {
-    const auto sector = static_cast<size_t>(selectedSegment_);
-    if (sector < wheel->slots.size()) {
-      const auto& slot = wheel->slots[sector];
-      std::wstring slotName = slot.name;
-      D2D1_RECT_F titleRect = D2D1::RectF(cx - 75 * scale, cy - 48 * scale, cx + 75 * scale, cy - 24 * scale);
-      rt_->DrawTextW(slotName.c_str(), static_cast<UINT32>(slotName.size()),
-                     formatSmall_.get(), titleRect, brushAccent.get());
+  } else if (selectedSegment_ != kRadialNoSector && SlotAt(selectedSegment_)) {
+    const auto& slot = *SlotAt(selectedSegment_);
+    const SectorStatus status = StatusFor(selectedSegment_);
 
-      std::wstring preview = slot.primaryMessage();
-      if (preview.size() > 20) preview = preview.substr(0, 18) + L"…";
-      D2D1_RECT_F bodyRect = D2D1::RectF(cx - 80 * scale, cy - 20 * scale, cx + 80 * scale, cy + 18 * scale);
-      rt_->DrawTextW(preview.c_str(), static_cast<UINT32>(preview.size()),
+    std::wstring slotName = slot.name;
+    if (slotName.size() > 22) slotName = slotName.substr(0, 21) + L"…";
+    D2D1_RECT_F titleRect = D2D1::RectF(cx - 78 * scale, cy - 52 * scale, cx + 78 * scale, cy - 30 * scale);
+    rt_->DrawTextW(slotName.c_str(), static_cast<UINT32>(slotName.size()),
+                   formatSmall_.get(), titleRect,
+                   status.state == SectorState::Cooldown ? brushWarning.get() : brushAccent.get());
+
+    // The exact outgoing line, quoted, resolved once on sector entry and locked. This is
+    // the whole promise of the overlay: what is on screen is what gets typed.
+    std::wstring body = preview_.valid ? L"\u201C" + preview_.text + L"\u201D"
+                                       : slot.primaryMessage();
+    if (body.size() > 76) body = body.substr(0, 75) + L"…";
+    D2D1_RECT_F bodyRect = D2D1::RectF(cx - 80 * scale, cy - 28 * scale, cx + 80 * scale, cy + 22 * scale);
+    ComPtr<IDWriteTextLayout> layout;
+    if (dwriteFactory_ &&
+        SUCCEEDED(dwriteFactory_->CreateTextLayout(
+            body.c_str(), static_cast<UINT32>(body.size()), formatBody_.get(),
+            bodyRect.right - bodyRect.left, bodyRect.bottom - bodyRect.top, layout.put())) &&
+        layout) {
+      // Wrapped, so a full sentence stays readable instead of being cut to 18 characters.
+      layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+      rt_->DrawTextLayout(D2D1::Point2F(bodyRect.left, bodyRect.top), layout.get(),
+                          status.state == SectorState::Available ? brushText.get()
+                                                                 : brushTextDim.get());
+    } else {
+      rt_->DrawTextW(body.c_str(), static_cast<UINT32>(body.size()),
                      formatBody_.get(), bodyRect, brushText.get());
     }
 
-    std::wstring releaseHint = L"Release to Send";
-    D2D1_RECT_F hintRect = D2D1::RectF(cx - 75 * scale, cy + 28 * scale, cx + 75 * scale, cy + 48 * scale);
-    rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
-                   formatHint_.get(), hintRect, brushTextDim.get());
+    // The footer says exactly what a release will do, including why it will not send.
+    std::wstring hint;
+    auto* hintBrush = brushTextDim.get();
+    switch (status.state) {
+      case SectorState::Cooldown:
+        hint = L"Cooling down · " + FormatCooldown(status.cooldownRemainingMs);
+        hintBrush = brushWarning.get();
+        break;
+      case SectorState::Disabled:
+        hint = slot.hasMessage() ? L"Disabled — will not send" : L"No message — will not send";
+        hintBrush = brushWarning.get();
+        break;
+      default:
+        hint = preview_.variantCount > 1
+                   ? L"Release to send · variant " + std::to_wstring(preview_.variantIndex + 1) +
+                         L" of " + std::to_wstring(preview_.variantCount)
+                   : std::wstring(L"Release to send");
+        break;
+    }
+    D2D1_RECT_F hintRect = D2D1::RectF(cx - 80 * scale, cy + 26 * scale, cx + 80 * scale, cy + 48 * scale);
+    rt_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()),
+                   formatHint_.get(), hintRect, hintBrush);
   } else {
     // The wheel's own name is the headline: that is the point of naming pages.
     std::wstring pageTitle = wheel && !wheel->name.empty()
@@ -468,14 +671,28 @@ void RadialWindow::Paint() {
 
     if (totalPages_ > 1) {
       std::wstring pageStr = L"WHEEL " + std::to_wstring(currentPage_ + 1) + L" OF " + std::to_wstring(totalPages_);
-      std::wstring flipHint = isPS ? L"[L1 / R1] to flip" : L"[LB / RB] to flip";
+      // The hint names the buttons the user actually configured, not a hardcoded pair.
+      const uint32_t nextMask = NextWheelButtons();
+      const uint32_t prevMask = PrevWheelButtons();
+      std::wstring flipHint;
+      if (nextMask != 0 || prevMask != 0) {
+        const int style = isPS ? 1 : 0;
+        flipHint = L"[";
+        flipHint += prevMask != 0 ? GamepadButtonDisplay(prevMask, style) : L"—";
+        flipHint += L" / ";
+        flipHint += nextMask != 0 ? GamepadButtonDisplay(nextMask, style) : L"—";
+        flipHint += L"] to flip";
+      } else {
+        flipHint = L"No wheel navigation bound";
+      }
       D2D1_RECT_F pRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 8 * scale);
       rt_->DrawTextW(pageStr.c_str(), static_cast<UINT32>(pageStr.size()),
                      formatSmall_.get(), pRect, brushAccent.get());
 
-      D2D1_RECT_F fRect = D2D1::RectF(cx - 75 * scale, cy + 12 * scale, cx + 75 * scale, cy + 30 * scale);
+      D2D1_RECT_F fRect = D2D1::RectF(cx - 78 * scale, cy + 12 * scale, cx + 78 * scale, cy + 32 * scale);
       rt_->DrawTextW(flipHint.c_str(), static_cast<UINT32>(flipHint.size()),
-                     formatHint_.get(), fRect, brushTextDim.get());
+                     formatHint_.get(), fRect,
+                     (nextMask == 0 && prevMask == 0) ? brushWarning.get() : brushTextDim.get());
     } else {
       std::wstring hint = L"Tilt stick to select";
       D2D1_RECT_F bodyRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 12 * scale);
@@ -541,14 +758,18 @@ LRESULT RadialWindow::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
       if (visible_) {
-        float mx = static_cast<float>(LOWORD(lp)) - winWidth_ * 0.5f;
-        float my = static_cast<float>(HIWORD(lp)) - winHeight_ * 0.5f;
-        float mag = std::sqrt(mx * mx + my * my);
-        float scale = currentScale_;
+        const float mx = static_cast<float>(static_cast<short>(LOWORD(lp))) - winWidth_ * 0.5f;
+        const float my = static_cast<float>(static_cast<short>(HIWORD(lp))) - winHeight_ * 0.5f;
+        const float mag = std::sqrt(mx * mx + my * my);
+        const float scale = currentScale_;
         if (mag > 50.0f * scale && mag < 270.0f * scale) {
-          int sec = CalculateSector(mx, my);
-          if (sec != selectedSegment_) {
+          const int sec = SectorFromPointer(mx, my);
+          // Through the selector, so the preview lock and the highlight cannot disagree
+          // when the user mixes mouse and stick.
+          if (selector_.Set(sec)) {
+            const int prev = selectedSegment_;
             selectedSegment_ = sec;
+            OnSectorChanged(prev, sec);
             InvalidateRect(w, nullptr, FALSE);
           }
         }

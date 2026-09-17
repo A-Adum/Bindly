@@ -413,7 +413,8 @@ bool Context::EditText(Id id, std::wstring* text, const TextBoxOpts& opts, TextS
     auto [a,b] = selected();
     if (ctrl && key.vk == 'A') { st.anchor = 0; st.caret = text->size(); }
     else if (ctrl && (key.vk == 'C' || key.vk == 'X')) {
-      if (a != b && CopyClipboard(renderer_->hwnd(),std::wstring_view(*text).substr(a,b-a)) && key.vk == 'X') erase();
+      if (!opts.password && a != b && CopyClipboard(renderer_->hwnd(),std::wstring_view(*text).substr(a,b-a)) && key.vk == 'X') erase();
+      else if (opts.password && key.vk == 'X') erase();
     } else if ((ctrl && key.vk == 'V') || (shift && key.vk == VK_INSERT)) {
       insert(ReadClipboard(renderer_->hwnd(),opts.maxLength + 2));
     } else if (key.vk == VK_BACK) {
@@ -475,7 +476,10 @@ bool Context::TextBox(Id id, const Rect& r, std::wstring* text, const TextBoxOpt
   bool hover = opts.enabled && Hovered(r);
   if (HasFocus(id) && opts.enabled && !inert_) focusSeen_ = true;
   if (hover) { cursor_ = Cursor::Text; if (opts.tooltip) hoverTooltip_ = opts.tooltip; }
-  auto layout = Layout(*text,opts.font,inner.w,1e6f,opts.multiline);
+  std::wstring displayText;
+  if (opts.password && !text->empty()) displayText.assign(text->size(), L'\x2022');
+  const std::wstring_view shown = opts.password ? std::wstring_view(displayText) : std::wstring_view(*text);
+  auto layout = Layout(shown,opts.font,inner.w,1e6f,opts.multiline);
   DWRITE_TEXT_METRICS metrics{};
   if (layout) layout->GetMetrics(&metrics);
   float top = opts.multiline ? inner.y : r.cy()-metrics.height/2;
@@ -508,7 +512,12 @@ bool Context::TextBox(Id id, const Rect& r, std::wstring* text, const TextBoxOpt
   }
   if (!in_.leftDown || in_.leftReleased) st.dragging=false;
   bool changed = EditText(id,text,opts,st);
-  if (changed) { layout=Layout(*text,opts.font,inner.w,1e6f,opts.multiline); if (layout) layout->GetMetrics(&metrics); }
+  if (changed) {
+    if (opts.password) displayText.assign(text->size(), L'\x2022');
+    const std::wstring_view updatedShown = opts.password ? std::wstring_view(displayText) : std::wstring_view(*text);
+    layout=Layout(updatedShown,opts.font,inner.w,1e6f,opts.multiline);
+    if (layout) layout->GetMetrics(&metrics);
+  }
   top = opts.multiline ? inner.y : r.cy()-metrics.height/2;
   FLOAT caretX=0,caretY=0; DWRITE_HIT_TEST_METRICS caretHit{};
   if (layout) layout->HitTestTextPosition(static_cast<UINT32>(st.caret),FALSE,&caretX,&caretY,&caretHit);

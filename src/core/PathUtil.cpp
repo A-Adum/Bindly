@@ -127,6 +127,23 @@ std::wstring ProfilesDir() {
   return path;
 }
 std::wstring LogPath() { return (std::filesystem::path(AppDataDir()) / L"chatter.log").wstring(); }
+std::wstring WheelTemplateDir() { return (std::filesystem::path(AppDataDir()) / L"templates").wstring(); }
+std::vector<std::wstring> ListWheelTemplates() {
+  std::vector<std::wstring> names;
+  std::error_code error;
+  const std::filesystem::path directory(WheelTemplateDir());
+  // Reading never creates the directory: a missing one simply means "no templates yet".
+  for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+    std::error_code entryError;
+    if (!it->is_regular_file(entryError) || entryError) continue;
+    const auto& path = it->path();
+    if (path.extension() != L".json") continue;
+    auto name = path.stem().wstring();
+    if (!name.empty()) names.push_back(std::move(name));
+  }
+  std::sort(names.begin(), names.end());
+  return names;
+}
 bool FileExists(const std::wstring& path) {
   if (path.empty() || path.find(L'\0') != path.npos) return false;
   const DWORD attributes = GetFileAttributesW(path.c_str());

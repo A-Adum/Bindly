@@ -17,6 +17,7 @@
 #include "ui/Renderer.h"
 #include "ui/Tray.h"
 #include "ui/Ui.h"
+#include "input/ControllerCalibration.h"
 
 namespace chatter {
 class App;
@@ -99,7 +100,9 @@ class MainWindow : public IAppHost {
   DashboardPage  dashboard_;
   QuickChatsPage quickChats_;
   ProfilesPage   profiles_;
+  AccountPage    account_;
   SettingsPage   settings_;
+  CalibrationPage calibration_;
   TestPage       test_;
   AboutPage      about_;
 
@@ -118,6 +121,8 @@ class MainWindow : public IAppHost {
   int          controllerEditorStyle_ = 0;
   bool         onboardingOpen_ = false;
   int          onboardingStep_ = 0;
+  DeadzoneCalibrator onboardingCalibrator_;
+  bool         onboardingTestRan_ = false;
   bool         paintedTestMode_ = false;
   bool         painting_ = false;
   UINT         taskbarCreatedMessage_ = 0;

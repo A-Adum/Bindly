@@ -47,6 +47,9 @@ GamepadResolutionEvent GamepadStateMachine::Update(
       } else {
         // Unambiguous! No larger chord exists that includes this button set.
         const auto* match = matcher.FindExactMatch(currentButtons);
+        if (match == nullptr) {
+          match = matcher.FindBestMatch(currentButtons);
+        }
         if (match != nullptr) {
           state_ = GamepadInputState::Resolved;
           resolvedChord_ = match->buttons;
@@ -134,13 +137,21 @@ GamepadResolutionEvent GamepadStateMachine::Update(
     }
 
     case GamepadInputState::Resolved: {
-      if (currentButtons == 0) {
-        // All buttons released: back to Idle
-        state_ = GamepadInputState::Idle;
+      if ((currentButtons & resolvedChord_) == 0) {
+        // The chord buttons that fired this resolution have been released.
+        if (currentButtons == 0) {
+          state_ = GamepadInputState::Idle;
+          pendingChord_ = 0;
+          peakChord_ = 0;
+        } else {
+          // Other buttons (e.g. throttle, steering) remain held. Transition to Held
+          // so pressing a binding button again re-evaluates instead of getting stuck.
+          state_ = GamepadInputState::Held;
+          pendingChord_ = currentButtons;
+          peakChord_ = currentButtons;
+        }
         resolvedChord_ = 0;
         resolvedBind_ = {};
-        pendingChord_ = 0;
-        peakChord_ = 0;
       }
       // While any buttons remain held, prevent duplicate activation
       break;

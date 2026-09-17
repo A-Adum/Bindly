@@ -1,5 +1,7 @@
 #include "config/Model.h"
 
+#include <algorithm>
+
 namespace chatter {
 namespace {
 const std::wstring kNoMessage;
@@ -23,6 +25,71 @@ const wchar_t* ChannelDisplayName(ChatChannel c) {
 }
 const wchar_t* TypingModeName(TypingMode m) {
   switch (m) { case TypingMode::Unicode: return L"Unicode"; case TypingMode::VirtualKey: return L"Virtual Key"; default: return L"Auto (layout-aware)"; }
+}
+const wchar_t* VariantModeName(VariantMode m) {
+  switch (m) {
+    case VariantMode::ShuffleBag: return L"Shuffle bag";
+    case VariantMode::OrderedCycle: return L"Ordered cycle";
+    default: return L"Random";
+  }
+}
+const wchar_t* OpponentTargetName(OpponentTarget target) {
+  switch (target) {
+    case OpponentTarget::None: return L"None (fixed text)";
+    case OpponentTarget::Opponent1: return L"Opponent 1";
+    case OpponentTarget::Opponent2: return L"Opponent 2";
+    case OpponentTarget::Opponent3: return L"Opponent 3";
+    case OpponentTarget::LowestRanked: return L"Lowest-ranked opponent";
+    case OpponentTarget::HighestRanked: return L"Highest-ranked opponent";
+  }
+  return L"None (fixed text)";
+}
+
+const wchar_t* RadialStickName(RadialStick s) {
+  return s == RadialStick::Left ? L"Left stick" : L"Right stick";
+}
+
+RadialTuning ResolveRadialTuning(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overrideTuning) return profile->radial.tuning;
+  return s.radial;
+}
+int ResolveRadialScalePercent(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overrideScale) return profile->radial.scalePercent;
+  return s.radialScalePercent;
+}
+int ResolveRadialPositionMode(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overridePosition) return profile->radial.positionMode;
+  return s.radialPositionMode;
+}
+int ResolveRadialOffsetX(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overridePosition) return profile->radial.offsetX;
+  return s.radialOffsetX;
+}
+int ResolveRadialOffsetY(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overridePosition) return profile->radial.offsetY;
+  return s.radialOffsetY;
+}
+int ResolveRadialStartWheel(const Settings&, const Profile* profile) {
+  if (!profile) return 0;
+  if (!profile->radial.overrideStartWheel) return 0;
+  const int pages = static_cast<int>(profile->wheels.size());
+  if (pages <= 0) return 0;
+  return profile->radial.startWheel < 0 ? 0 : std::min(profile->radial.startWheel, pages - 1);
+}
+uint32_t ResolveRadialNextButtons(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overrideNav) return profile->radial.nextWheelButtons;
+  return s.radialNextWheelButtons;
+}
+uint32_t ResolveRadialPrevButtons(const Settings& s, const Profile* profile) {
+  if (profile && profile->radial.overrideNav) return profile->radial.prevWheelButtons;
+  return s.radialPrevWheelButtons;
+}
+VariantMode ResolveVariantMode(const Settings& s, const Profile* profile,
+                               const QuickChatSlot* slot) {
+  if (slot && slot->variantMode >= 0 && slot->variantMode <= 2)
+    return static_cast<VariantMode>(slot->variantMode);
+  if (profile && profile->radial.overrideVariantMode) return profile->radial.variantMode;
+  return s.variantMode;
 }
 
 size_t PickMessageVariant(const std::vector<size_t>& candidates, size_t previous, size_t roll) {

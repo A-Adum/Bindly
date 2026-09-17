@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "core/CrashHandler.h"
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "input/KeyNames.h"
@@ -27,15 +28,17 @@ bool StartupRequested(const std::wstring& commandLine) {
 
 App::App() = default;
 App::~App() {
+  auth_.SetNotifyWindow(nullptr);
   hotkeys_.Shutdown();
   chat_.Stop();
+  opponents_.Stop();
   if (radialWindow_) radialWindow_->Destroy();
   if (window_) window_->Destroy();
   if (singleInstanceMutex_) CloseHandle(singleInstanceMutex_);
 }
 
 ui::PageContext App::pageContext() {
-  return {config_, profiles_, chat_, hotkeys_, game_, *window_, updateChecker_};
+  return {config_, profiles_, chat_, hotkeys_, game_, opponents_, *window_, updateChecker_, auth_};
 }
 
 int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
@@ -64,6 +67,8 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   settings.processName = L"RocketLeague.exe";
   Logger::Get().Init(LogPath(), settings.logToFile,
                     static_cast<LogLevel>(std::clamp(settings.logLevel, 0, 4)));
+  // From here on a fault leaves a dump and a log line instead of a silently gone process.
+  InstallCrashHandler();
   LogInfo(L"app", L"Chatter %s started", kVersion);
   game_.SetProcessName(L"RocketLeague.exe");
   game_.SetRescanInterval(settings.detectIntervalMs);
@@ -72,8 +77,11 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
     Logger::Get().Shutdown();
     return 1;
   }
+  auth_.SetNotifyWindow(window_->hwnd());
+  auth_.InitializeAsync();
   radialWindow_ = std::make_unique<ui::RadialWindow>(*this);
   radialWindow_->Create(instance);
+  opponents_.Start(window_->hwnd());
   chat_.Start(window_->hwnd());
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
@@ -98,8 +106,10 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   hotkeysReady_ = false;
   hotkeys_.Shutdown();
   chat_.Stop();
+  opponents_.Stop();
   if (config_.dirty() && !config_.SaveNow())
     MessageBoxW(window_->hwnd(), config_.lastError().c_str(), L"Chatter — save failed", MB_ICONERROR);
+  auth_.SetNotifyWindow(nullptr);
   window_->Destroy();
   LogInfo(L"app", L"Chatter stopped");
   Logger::Get().Shutdown();
@@ -109,6 +119,10 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
 void App::RebindHotkeys() {
   if (!window_ || quitting_ || !hotkeysReady_) return;
   hotkeys_.SetPreferredController(config_.settings().preferredController);
+  // Haptics follow the same rebind path as bindings, so toggling them in Settings takes
+  // effect without restarting the controller stack.
+  hotkeys_.SetGamepadRumble(config_.settings().rumbleEnabled,
+                            config_.settings().rumbleStrengthPercent);
   const std::wstring previous = bindingIssue_;
   bindingIssue_.clear();
 
@@ -160,6 +174,7 @@ void App::RequestQuit() {
   if (radialWindow_) radialWindow_->Destroy();
   hotkeys_.Shutdown();
   chat_.Stop();
+  opponents_.Stop();
   PostQuitMessage(0);
 }
 

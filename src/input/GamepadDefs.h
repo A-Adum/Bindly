@@ -24,6 +24,14 @@ constexpr float kTriggerReleaseThresholdNormalized = 0.40f;
 // Capture timeout
 constexpr uint64_t kGamepadCaptureTimeoutMs = 8000;
 
+// Controller identity. SDL hands instance id 0 to the first joystick opened in a process,
+// so 0 is a *valid* device and must never double as "nothing selected": only kNoDevice
+// may mean that. Using 0 as the sentinel made every radial interaction on the first
+// controller look unowned.
+using GamepadDeviceId = int32_t;
+constexpr GamepadDeviceId kNoDevice = -1;
+constexpr bool HasDevice(GamepadDeviceId id) { return id != kNoDevice; }
+
 // Helper: count number of active buttons in a Pad::* bitmask
 inline int CountPadBits(uint32_t buttons) {
   return std::popcount(buttons);
@@ -81,6 +89,54 @@ struct GamepadStickState {
   uint32_t buttons = 0;   // Pad::* bitmask
   bool     active = false;
 };
+
+// Live per-device snapshot for the calibration screen. Copied under the manager's mutex
+// on demand; nothing here is on the polling hot path.
+struct ControllerDiagnostics {
+  bool            present = false;
+  GamepadDeviceId instanceId = kNoDevice;
+  std::wstring    name;
+  float           leftX = 0.0f, leftY = 0.0f;
+  float           rightX = 0.0f, rightY = 0.0f;
+  int16_t         rawLt = 0, rawRt = 0;
+  uint32_t        buttons = 0;
+  bool            rumbleSupported = false;
+  bool            isRadialOwner = false;
+};
+
+// Optional haptic feedback. Requests are queued for the polling thread, so every SDL
+// call still happens on the one thread that owns the controller handles.
+enum class RumbleEvent {
+  None = 0,
+  SectorChange,  // shortest tick: fires often, must stay barely perceptible
+  WheelChange,   // slightly longer, so a page flip is distinguishable from a sector move
+  Confirm,       // pulse once a message has actually entered the send queue
+};
+
+// Minimum spacing between haptic events. Without it a stick hovering on a boundary would
+// rumble every poll, which is both unpleasant and a real battery drain.
+constexpr uint64_t kRumbleMinIntervalMs = 45;
+
+struct RumbleShape {
+  uint16_t lowFrequency = 0;
+  uint16_t highFrequency = 0;
+  uint32_t durationMs = 0;
+};
+
+// `strengthPercent` is the user's configured intensity (5..100).
+constexpr RumbleShape MakeRumbleShape(RumbleEvent event, int strengthPercent) {
+  const int pct = strengthPercent < 5 ? 5 : (strengthPercent > 100 ? 100 : strengthPercent);
+  const auto scale = [pct](int base) {
+    return static_cast<uint16_t>(static_cast<int64_t>(base) * pct / 100);
+  };
+  switch (event) {
+    case RumbleEvent::SectorChange: return {scale(7000), scale(2500), 22};
+    case RumbleEvent::WheelChange:  return {scale(14000), scale(6000), 45};
+    case RumbleEvent::Confirm:      return {scale(20000), scale(14000), 80};
+    case RumbleEvent::None:         break;
+  }
+  return {};
+}
 
 // Configured gamepad binding. Chords are commutative bitmasks: order never matters.
 struct GamepadBind {

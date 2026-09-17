@@ -63,8 +63,11 @@ class HotkeyManager {
   bool                             IsGamepadAvailable() const { return gamepad_.IsAvailable(); }
   GamepadStickState                GamepadStick() const { return gamepad_.GetStickState(); }
   uint32_t                         GamepadButtons() const { return gamepad_.GetCurrentButtons(); }
-  bool                             IsRadialOwnerConnected() const { return gamepad_.IsRadialOwnerConnected(); }
   void                             ClearRadialOwner() { gamepad_.ClearRadialOwner(); }
+  ControllerDiagnostics            GamepadDiagnostics() const { return gamepad_.Diagnostics(); }
+  std::vector<ControllerDiagnostics> AllGamepadDiagnostics() const { return gamepad_.AllDiagnostics(); }
+  void                             SetGamepadRumble(bool enabled, int strengthPercent) { gamepad_.SetRumble(enabled, strengthPercent); }
+  void                             RumbleGamepad(RumbleEvent event) { gamepad_.RequestRumble(event); }
   uint32_t                         GetCaptureLiveChord() const { return gamepad_.GetCaptureLiveChord(); }
   std::wstring                     GetCaptureControllerName() const { return gamepad_.GetCaptureControllerName(); }
   void                             SetGamepadChordResolutionMs(uint32_t ms) { gamepad_.SetChordResolutionMs(ms); }

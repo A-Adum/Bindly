@@ -30,6 +30,38 @@ void BoundText(std::wstring& text, size_t length) {
     text.resize(end);
   }
 }
+
+// Radial tuning is shared by the global settings block and by per-profile overrides, so
+// it round-trips through one pair of helpers rather than two copies of the field list.
+Value TuningToJson(const RadialTuning& t) {
+  auto v = Value::Object();
+  v.set(L"enterDeadzone", Value(t.enterDeadzone));
+  v.set(L"exitDeadzone", Value(t.exitDeadzone));
+  v.set(L"hysteresisDeg", Value(t.hysteresisDeg));
+  v.set(L"snapDeg", Value(t.snapDeg));
+  v.set(L"stick", Value(static_cast<int>(t.stick)));
+  return v;
+}
+void TuningFromJson(const Value& v, RadialTuning& t) {
+  if (!v.isObject()) return;
+  Read(v, L"enterDeadzone", t.enterDeadzone);
+  Read(v, L"exitDeadzone", t.exitDeadzone);
+  Read(v, L"hysteresisDeg", t.hysteresisDeg);
+  Read(v, L"snapDeg", t.snapDeg);
+  int stick = static_cast<int>(t.stick);
+  Read(v, L"stick", stick);
+  t.stick = stick == 1 ? RadialStick::Left : RadialStick::Right;
+  ClampRadialTuning(t);
+}
+// Button *sets* (wheel navigation, confirm) reuse the gamepad chord storage format, so a
+// config file stays human-readable and the existing KeyNames parser is the only parser.
+Value ButtonSetToJson(uint32_t buttons) {
+  return Value(GamepadButtonStorage(buttons));
+}
+void ButtonSetFromJson(const Value& v, uint32_t& out) {
+  if (!v.isString()) return;
+  out = GamepadButtonsFromStorage(v.asString());
+}
 }
 Value ToJson(const Hotkey& hk) { return Value(HotkeyStorage(hk)); }
 Value ToJson(const QuickChatSlot& slot) {
@@ -41,10 +73,24 @@ Value ToJson(const QuickChatSlot& slot) {
   v.set(L"messages", std::move(messages));
   v.set(L"channel", Value(static_cast<int>(slot.channel)));
   v.set(L"enabled", Value(slot.enabled));
+  // kInheritVariantMode is the common case; omitting it keeps configs small and makes a
+  // per-slot override visible when reading the file.
+  if (slot.variantMode >= 0) v.set(L"variantMode", Value(slot.variantMode));
+  if (slot.opponentTarget != OpponentTarget::None)
+    v.set(L"opponentTarget", Value(static_cast<int>(slot.opponentTarget)));
   return v;
 }
 Value ToJson(const QuickChatWheel& wheel) {
   auto v = Value::Object();
+  v.set(L"name", Value(wheel.name));
+  auto slots = Value::Array();
+  for (const auto& slot : wheel.slots) slots.push(ToJson(slot));
+  v.set(L"slots", std::move(slots));
+  return v;
+}
+Value ToJsonStandalone(const QuickChatWheel& wheel) {
+  auto v = Value::Object();
+  v.set(L"kind", Value(L"chatter.wheel")); v.set(L"version", Value(1));
   v.set(L"name", Value(wheel.name));
   auto slots = Value::Array();
   for (const auto& slot : wheel.slots) slots.push(ToJson(slot));
@@ -59,6 +105,24 @@ Value ToJson(const Profile& profile) {
   auto wheels = Value::Array();
   for (const auto& wheel : profile.wheels) wheels.push(ToJson(wheel));
   v.set(L"wheels", std::move(wheels));
+  const auto& r = profile.radial;
+  auto radial = Value::Object();
+  radial.set(L"overrideTuning", Value(r.overrideTuning));
+  radial.set(L"tuning", TuningToJson(r.tuning));
+  radial.set(L"overrideScale", Value(r.overrideScale));
+  radial.set(L"scalePercent", Value(r.scalePercent));
+  radial.set(L"overridePosition", Value(r.overridePosition));
+  radial.set(L"positionMode", Value(r.positionMode));
+  radial.set(L"offsetX", Value(r.offsetX));
+  radial.set(L"offsetY", Value(r.offsetY));
+  radial.set(L"overrideStartWheel", Value(r.overrideStartWheel));
+  radial.set(L"startWheel", Value(r.startWheel));
+  radial.set(L"overrideNav", Value(r.overrideNav));
+  radial.set(L"nextWheelButtons", ButtonSetToJson(r.nextWheelButtons));
+  radial.set(L"prevWheelButtons", ButtonSetToJson(r.prevWheelButtons));
+  radial.set(L"overrideVariantMode", Value(r.overrideVariantMode));
+  radial.set(L"variantMode", Value(static_cast<int>(r.variantMode)));
+  v.set(L"radial", std::move(radial));
   return v;
 }
 Value ToJson(const Settings& settings) {
@@ -71,7 +135,14 @@ Value ToJson(const Settings& settings) {
   v.set(L"prevProfileHotkey", ToJson(s.prevProfileHotkey));
   v.set(L"radialHotkey", ToJson(s.radialHotkey));
   v.set(L"enableRadialMenu", Value(s.enableRadialMenu));
-  v.set(L"radialDeadzone", Value(s.radialDeadzone));
+  v.set(L"radial", TuningToJson(s.radial));
+  v.set(L"radialNextWheelButtons", ButtonSetToJson(s.radialNextWheelButtons));
+  v.set(L"radialPrevWheelButtons", ButtonSetToJson(s.radialPrevWheelButtons));
+  v.set(L"radialConfirmButtons", ButtonSetToJson(s.radialConfirmButtons));
+  v.set(L"radialShowCooldowns", Value(s.radialShowCooldowns));
+  v.set(L"variantMode", Value(static_cast<int>(s.variantMode)));
+  v.set(L"rumbleEnabled", Value(s.rumbleEnabled));
+  v.set(L"rumbleStrengthPercent", Value(s.rumbleStrengthPercent));
   v.set(L"radialScalePercent", Value(s.radialScalePercent));
   v.set(L"radialPositionMode", Value(s.radialPositionMode));
   v.set(L"radialOffsetX", Value(s.radialOffsetX));
@@ -79,7 +150,11 @@ Value ToJson(const Settings& settings) {
   v.set(L"timingPreset", Value(static_cast<int>(s.timingPreset)));
   v.set(L"charDelayMs", Value(s.charDelayMs)); v.set(L"charJitterPercent", Value(s.charJitterPercent));
   v.set(L"randomizeTyping", Value(s.randomizeTyping)); v.set(L"chatOpenDelayMs", Value(s.chatOpenDelayMs));
-  v.set(L"sendDelayMs", Value(s.sendDelayMs)); v.set(L"globalCooldownMs", Value(s.globalCooldownMs));
+  v.set(L"sendDelayMs", Value(s.sendDelayMs));
+  v.set(L"adaptiveTyping", Value(s.adaptiveTyping));
+  v.set(L"focusStabilityMs", Value(s.focusStabilityMs));
+  v.set(L"retryFailedKeystroke", Value(s.retryFailedKeystroke));
+  v.set(L"globalCooldownMs", Value(s.globalCooldownMs));
   v.set(L"perMessageCooldownMs", Value(s.perMessageCooldownMs)); v.set(L"queueMessages", Value(s.queueMessages));
   v.set(L"maxQueueLength", Value(s.maxQueueLength)); v.set(L"maxMessageLength", Value(s.maxMessageLength));
   v.set(L"requireForeground", Value(true)); v.set(L"quickChatEnabled", Value(s.quickChatEnabled));
@@ -129,6 +204,17 @@ bool FromJson(const Value& v, QuickChatSlot& out) {
     Read(v,L"message",single);
     out.messages.assign(1, single);
   }
+  // Absent means "inherit"; any out-of-range stored value degrades to inherit rather
+  // than to an arbitrary mode.
+  int slotVariant = out.variantMode;
+  Read(v,L"variantMode",slotVariant);
+  out.variantMode = (slotVariant >= 0 && slotVariant <= 2) ? slotVariant : kInheritVariantMode;
+  int opponentTarget = static_cast<int>(out.opponentTarget);
+  Read(v,L"opponentTarget",opponentTarget);
+  out.opponentTarget = (opponentTarget >= static_cast<int>(OpponentTarget::None) &&
+                        opponentTarget <= static_cast<int>(OpponentTarget::HighestRanked))
+                           ? static_cast<OpponentTarget>(opponentTarget)
+                           : OpponentTarget::None;
   int channel = static_cast<int>(out.channel); Read(v,L"channel",channel);
   out.channel = channel >= 0 && channel <= 2 ? static_cast<ChatChannel>(channel) : ChatChannel::All;
   return true;
@@ -147,6 +233,13 @@ bool FromJson(const Value& v, QuickChatWheel& out) {
   }
   return true;
 }
+bool FromJsonStandalone(const Value& v, QuickChatWheel& out) {
+  // A wheel written by ToJsonStandalone, or a bare {"name":...,"slots":[...]} object a
+  // user hand-wrote. Anything that declares itself as another kind of document is not a
+  // wheel and must not be read as an empty one.
+  if (!v.isObject() || (v.has(L"kind") && v[L"kind"].asString() != L"chatter.wheel")) return false;
+  return FromJson(v, out);
+}
 bool FromJson(const Value& v, Profile& out) {
   if (!v.isObject() || (v.has(L"kind") && v[L"kind"].asString() != L"chatter.profile")) return false;
   if (v.has(L"wheels") && !v[L"wheels"].isArray()) return false;
@@ -154,6 +247,29 @@ bool FromJson(const Value& v, Profile& out) {
   Profile parsed = out;
   Read(v,L"id",parsed.id); Read(v,L"name",parsed.name);
   parsed.nextSlotId = ReadId(v[L"nextSlotId"], parsed.nextSlotId);
+  if (v.has(L"radial") && v[L"radial"].isObject()) {
+    const auto& r = v[L"radial"];
+    auto& target = parsed.radial;
+    Read(r,L"overrideTuning",target.overrideTuning);
+    TuningFromJson(r[L"tuning"],target.tuning);
+    Read(r,L"overrideScale",target.overrideScale);
+    Read(r,L"scalePercent",target.scalePercent);
+    Read(r,L"overridePosition",target.overridePosition);
+    Read(r,L"positionMode",target.positionMode);
+    Read(r,L"offsetX",target.offsetX);
+    Read(r,L"offsetY",target.offsetY);
+    Read(r,L"overrideStartWheel",target.overrideStartWheel);
+    Read(r,L"startWheel",target.startWheel);
+    Read(r,L"overrideNav",target.overrideNav);
+    ButtonSetFromJson(r[L"nextWheelButtons"],target.nextWheelButtons);
+    ButtonSetFromJson(r[L"prevWheelButtons"],target.prevWheelButtons);
+    Read(r,L"overrideVariantMode",target.overrideVariantMode);
+    int profileVariant = static_cast<int>(target.variantMode);
+    Read(r,L"variantMode",profileVariant);
+    target.variantMode = (profileVariant >= 0 && profileVariant <= 2)
+                             ? static_cast<VariantMode>(profileVariant)
+                             : VariantMode::ShuffleBag;
+  }
   if (v.has(L"wheels")) {
     parsed.wheels.clear();
     parsed.wheels.reserve(v[L"wheels"].size());
@@ -186,7 +302,26 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"prevProfileHotkey",out.prevProfileHotkey);
     Read(v,L"radialHotkey",out.radialHotkey);
     Read(v,L"enableRadialMenu",out.enableRadialMenu);
-    Read(v,L"radialDeadzone",out.radialDeadzone);
+    // Legacy configs carry a single flat "radialDeadzone"; it becomes the arming
+    // threshold and the release threshold is derived from it, which reproduces the old
+    // single-threshold feel while gaining hysteresis.
+    int legacyDeadzone = 0;
+    Read(v,L"radialDeadzone",legacyDeadzone);
+    if (legacyDeadzone > 0) {
+      out.radial.enterDeadzone = legacyDeadzone;
+      out.radial.exitDeadzone = static_cast<int>(legacyDeadzone * 0.65f);
+    }
+    TuningFromJson(v[L"radial"],out.radial);
+    ButtonSetFromJson(v[L"radialNextWheelButtons"],out.radialNextWheelButtons);
+    ButtonSetFromJson(v[L"radialPrevWheelButtons"],out.radialPrevWheelButtons);
+    ButtonSetFromJson(v[L"radialConfirmButtons"],out.radialConfirmButtons);
+    Read(v,L"radialShowCooldowns",out.radialShowCooldowns);
+    int variant = static_cast<int>(out.variantMode);
+    Read(v,L"variantMode",variant);
+    out.variantMode = (variant >= 0 && variant <= 2) ? static_cast<VariantMode>(variant)
+                                                     : VariantMode::ShuffleBag;
+    Read(v,L"rumbleEnabled",out.rumbleEnabled);
+    Read(v,L"rumbleStrengthPercent",out.rumbleStrengthPercent);
     Read(v,L"radialScalePercent",out.radialScalePercent);
     Read(v,L"radialPositionMode",out.radialPositionMode);
     Read(v,L"radialOffsetX",out.radialOffsetX);
@@ -196,6 +331,8 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"charDelayMs",out.charDelayMs);
     Read(v,L"charJitterPercent",out.charJitterPercent); Read(v,L"randomizeTyping",out.randomizeTyping);
     Read(v,L"chatOpenDelayMs",out.chatOpenDelayMs); Read(v,L"sendDelayMs",out.sendDelayMs);
+    Read(v,L"adaptiveTyping",out.adaptiveTyping); Read(v,L"focusStabilityMs",out.focusStabilityMs);
+    Read(v,L"retryFailedKeystroke",out.retryFailedKeystroke);
     Read(v,L"globalCooldownMs",out.globalCooldownMs); Read(v,L"perMessageCooldownMs",out.perMessageCooldownMs);
     Read(v,L"queueMessages",out.queueMessages); Read(v,L"maxQueueLength",out.maxQueueLength);
     Read(v,L"maxMessageLength",out.maxMessageLength); Read(v,L"quickChatEnabled",out.quickChatEnabled);
@@ -247,17 +384,30 @@ bool FromJson(const Value& v, Config& out) {
   out = std::move(parsed);
   return true;
 }
+void ClampRadialTuning(RadialTuning& t) {
+  t.enterDeadzone = std::clamp(t.enterDeadzone, 1000, 30000);
+  // Release must sit strictly below arming, or the selection either never arms or never
+  // lets go. A hand-edited config is the usual source of an inverted pair.
+  t.exitDeadzone = std::clamp(t.exitDeadzone, 500, t.enterDeadzone - 250);
+  t.hysteresisDeg = std::clamp(t.hysteresisDeg, 0, 20);
+  t.snapDeg = std::clamp(t.snapDeg, 0, 22);
+  if (t.stick != RadialStick::Left && t.stick != RadialStick::Right) t.stick = RadialStick::Right;
+}
 void ClampSettings(Settings& s) {
   s.charDelayMs = std::clamp(s.charDelayMs, 0, 1000);
   s.charJitterPercent = std::clamp(s.charJitterPercent, 0, 100);
   s.chatOpenDelayMs = std::clamp(s.chatOpenDelayMs, 0, 5000);
   s.sendDelayMs = std::clamp(s.sendDelayMs, 0, 5000);
+  s.focusStabilityMs = std::clamp(s.focusStabilityMs, 0, 500);
   s.globalCooldownMs = std::clamp(s.globalCooldownMs, 250, 60000);
   s.perMessageCooldownMs = std::clamp(s.perMessageCooldownMs, 500, 300000);
   s.maxQueueLength = std::clamp(s.maxQueueLength, 1, 20);
   s.maxMessageLength = std::clamp(s.maxMessageLength, 1, 500);
   s.detectIntervalMs = std::clamp(s.detectIntervalMs, 100, 10000);
-  s.radialDeadzone = std::clamp(s.radialDeadzone, 1000, 30000);
+  ClampRadialTuning(s.radial);
+  s.rumbleStrengthPercent = std::clamp(s.rumbleStrengthPercent, 5, 100);
+  if (static_cast<int>(s.variantMode) < 0 || static_cast<int>(s.variantMode) > 2)
+    s.variantMode = VariantMode::ShuffleBag;
   s.radialScalePercent = std::clamp(s.radialScalePercent, 60, 200);
   s.radialPositionMode = std::clamp(s.radialPositionMode, 0, 5);
   s.radialOffsetX = std::clamp(s.radialOffsetX, -2000, 2000);
@@ -285,6 +435,18 @@ void SanitizeProfile(Profile& p) {
   BoundText(p.name,80);
   if (p.name.empty()) p.name = L"Profile";
   p.id = Trim(SanitizeMessage(p.id)); BoundText(p.id,128);
+
+  // Overrides go through exactly the same repair as their global counterparts, so a
+  // corrupt profile block cannot produce a radial the user cannot steer.
+  auto& r = p.radial;
+  ClampRadialTuning(r.tuning);
+  r.scalePercent = std::clamp(r.scalePercent, 60, 200);
+  r.positionMode = std::clamp(r.positionMode, 0, 5);
+  r.offsetX = std::clamp(r.offsetX, -2000, 2000);
+  r.offsetY = std::clamp(r.offsetY, -2000, 2000);
+  r.startWheel = std::clamp(r.startWheel, 0, 63);
+  if (static_cast<int>(r.variantMode) < 0 || static_cast<int>(r.variantMode) > 2)
+    r.variantMode = VariantMode::ShuffleBag;
 
   // A wheel holds at most kRadialSectorCount slots: anything beyond the eighth sector is
   // unreachable in the overlay, so overflow spills into a following page instead.
@@ -331,6 +493,11 @@ void SanitizeProfile(Profile& p) {
       std::erase_if(slot.messages, [](const std::wstring& m) { return m.empty(); });
       if (slot.messages.size() > kMaxMessageVariants) slot.messages.resize(kMaxMessageVariants);
       if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
+      if (slot.variantMode < kInheritVariantMode || slot.variantMode > 2)
+        slot.variantMode = kInheritVariantMode;
+      if (static_cast<int>(slot.opponentTarget) < static_cast<int>(OpponentTarget::None) ||
+          static_cast<int>(slot.opponentTarget) > static_cast<int>(OpponentTarget::HighestRanked))
+        slot.opponentTarget = OpponentTarget::None;
     }
   }
   p.nextSlotId = unused();

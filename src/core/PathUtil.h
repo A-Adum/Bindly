@@ -3,6 +3,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace chatter {
 
@@ -14,6 +15,11 @@ std::wstring ConfigPath();
 std::wstring ProfilesDir();
 // %APPDATA%\Chatter\chatter.log
 std::wstring LogPath();
+// %APPDATA%\Chatter\templates  (reusable single-wheel documents). The directory is only
+// created when a template is written, so a fresh install has nothing to clean up.
+std::wstring WheelTemplateDir();
+// Base names (no ".json") of the wheel templates on disk, sorted; empty when there are none.
+std::vector<std::wstring> ListWheelTemplates();
 
 std::wstring ExecutablePath();
 std::wstring ExecutableDir();

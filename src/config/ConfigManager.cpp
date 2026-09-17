@@ -55,6 +55,7 @@ bool ConfigManager::Load() {
     std::wstring backupError;
     const bool haveBackup = FileExists(path + L".bak") && ReadConfig(path + L".bak",recovered,backupError);
     if (haveBackup) config_ = std::move(recovered);
+    else if (!corrupt) config_.settings.firstRun = true;
     if (!persistenceBlocked_) {
       MarkDirty();
       const bool saved = SaveNow();

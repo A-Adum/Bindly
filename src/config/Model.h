@@ -117,6 +117,18 @@ constexpr BindingKey::BindingKey(const Hotkey& hk) {
 
 enum class ChatChannel : int { All = 0, Team = 1, Party = 2 };
 
+// Optional live opponent used to resolve dynamic quick-chat placeholders. Opponent 1..3
+// follow the live Rocket League roster order. Rank-based targets stay unavailable until
+// the optional rank provider has returned an MMR for the current playlist.
+enum class OpponentTarget : int {
+  None = 0,
+  Opponent1 = 1,
+  Opponent2 = 2,
+  Opponent3 = 3,
+  LowestRanked = 4,
+  HighestRanked = 5,
+};
+
 enum class TimingPreset : int {
   Fast = 0,
   Balanced = 1,
@@ -130,6 +142,59 @@ enum class TypingMode : int {
   Unicode = 1,     // always KEYEVENTF_UNICODE
   VirtualKey = 2,  // always layout-mapped virtual keys, unmappable characters are skipped
 };
+
+// How a slot picks among its interchangeable message variants.
+enum class VariantMode : int {
+  Random = 0,        // uniform pick that never repeats the previous line
+  ShuffleBag = 1,    // every variant used once per bag, reshuffled when exhausted
+  OrderedCycle = 2,  // strict round-robin in authored order
+};
+
+// Which analog stick drives radial selection.
+enum class RadialStick : int { Right = 0, Left = 1 };
+
+// A slot may pin its own mode; kInheritVariantMode defers to the profile, then the global
+// setting. Stored as int so "inherit" is representable without an optional in the JSON.
+constexpr int kInheritVariantMode = -1;
+
+// Radial selection tuning. Deadzones are raw SDL axis magnitudes (0..32767) so a legacy
+// `radialDeadzone` keeps its exact meaning after migration.
+//
+// Sector selection is *not* a bare angle division: `hysteresisDeg` is the extra angle the
+// stick must travel past a boundary before the highlight leaves the current sector, which
+// is what stops a resting thumb from flickering between two sectors. `snapDeg` is the
+// assist region around a sector's centre line that overrides hysteresis, so a deliberate
+// flick into another sector is still instant.
+struct RadialTuning {
+  int         enterDeadzone = 8000;  // magnitude that arms a selection
+  int         exitDeadzone = 5200;   // magnitude below which the selection releases
+  int         hysteresisDeg = 7;     // 0 = raw angle mapping
+  int         snapDeg = 12;          // 0 = no assist
+  RadialStick stick = RadialStick::Right;
+
+  bool operator==(const RadialTuning&) const = default;
+};
+
+// Per-profile radial overrides. Deliberately narrow: only behaviour that genuinely varies
+// between play styles is here, and every field is inherited unless its flag is set, so an
+// existing profile with no overrides behaves exactly as before.
+struct ProfileRadialOverrides {
+  bool         overrideTuning = false;
+  RadialTuning tuning{};
+  bool         overrideScale = false;
+  int          scalePercent = 100;
+  bool         overridePosition = false;
+  int          positionMode = 0;
+  int          offsetX = 0;
+  int          offsetY = 0;
+  bool         overrideStartWheel = false;
+  int          startWheel = 0;
+  bool         overrideNav = false;
+  uint32_t     nextWheelButtons = 0;
+  uint32_t     prevWheelButtons = 0;
+  bool         overrideVariantMode = false;
+  VariantMode  variantMode = VariantMode::ShuffleBag;
+};
 // A quick chat occupies one sector of one radial wheel. Quick chats are intentionally NOT
 // individually bindable; the radial menu is the only way to send them, so a profile can
 // hold far more messages than a keyboard could ever bind.
@@ -142,6 +207,11 @@ struct QuickChatSlot {
   std::vector<std::wstring> messages;
   ChatChannel               channel = ChatChannel::All;
   bool                      enabled = true;
+  // VariantMode, or kInheritVariantMode to follow the profile / global setting.
+  int                       variantMode = kInheritVariantMode;
+  // When set, placeholders such as {name}, {rank} and {mmr} are resolved from the
+  // current opponent roster at preview time. Sending remains entirely user-triggered.
+  OpponentTarget            opponentTarget = OpponentTarget::None;
 
   // First non-empty variant, or an empty string. Used for previews and list rows.
   const std::wstring& primaryMessage() const;
@@ -160,6 +230,7 @@ struct Profile {
   std::wstring                name;
   std::vector<QuickChatWheel> wheels;
   uint32_t                    nextSlotId = 1;
+  ProfileRadialOverrides      radial{};
 };
 
 struct Settings {
@@ -175,13 +246,28 @@ struct Settings {
   bool randomizeTyping = true;
   int  chatOpenDelayMs = 90;      // after pressing the chat key
   int  sendDelayMs = 60;          // after the last character, before Enter
+  bool adaptiveTyping = true;     // small extra spacing for punctuation / Unicode
+  int  focusStabilityMs = 45;     // foreground must remain stable before open/send
+  bool retryFailedKeystroke = true; // one guarded retry for a rejected character
   // --- Safety / anti-spam ---
   Hotkey cancelHotkey{0x58 /*X*/, Mod::Ctrl | Mod::Shift};
   Hotkey nextProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::RB};
   Hotkey prevProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::LB};
   Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::Back};
   bool   enableRadialMenu = true;
-  int    radialDeadzone = 8000;
+  RadialTuning radial{};           // selection tuning (deadzones, hysteresis, stick)
+  // Wheel navigation is a *set* of buttons, not a chord: any listed button acts. 0
+  // disables that direction. Defaults reproduce the previously hardcoded RB/RT and
+  // LB/LT behaviour.
+  uint32_t radialNextWheelButtons = Pad::RB | Pad::RT;
+  uint32_t radialPrevWheelButtons = Pad::LB | Pad::LT;
+  // Optional press-to-send. 0 keeps release-to-send as the only confirmation.
+  uint32_t radialConfirmButtons = 0;
+  bool     radialShowCooldowns = true;
+  VariantMode variantMode = VariantMode::ShuffleBag;
+  // Subtle haptics, off by default: rumble must never be a prerequisite for input.
+  bool     rumbleEnabled = false;
+  int      rumbleStrengthPercent = 45;
   int    radialScalePercent = 100; // 60% to 200% (default 100)
   int    radialPositionMode = 0;   // 0 = Center, 1 = Top-Center, 2 = Bottom-Center, 3 = Left, 4 = Right, 5 = Custom
   int    radialOffsetX = 0;        // pixel offset (-1000 .. +1000)
@@ -232,6 +318,24 @@ struct Config {
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"
 const wchar_t* ChannelDisplayName(ChatChannel c); // "All Chat" / "Team Chat" / "Party Chat"
 const wchar_t* TypingModeName(TypingMode m);
+const wchar_t* VariantModeName(VariantMode m);
+const wchar_t* OpponentTargetName(OpponentTarget target);
+const wchar_t* RadialStickName(RadialStick s);
+
+// --- radial setting resolution -------------------------------------------------------
+// A profile overrides only what it opted into; everything else falls through to the
+// global settings. Centralised so no consumer re-implements the precedence.
+RadialTuning ResolveRadialTuning(const Settings& s, const Profile* profile);
+int          ResolveRadialScalePercent(const Settings& s, const Profile* profile);
+int          ResolveRadialPositionMode(const Settings& s, const Profile* profile);
+int          ResolveRadialOffsetX(const Settings& s, const Profile* profile);
+int          ResolveRadialOffsetY(const Settings& s, const Profile* profile);
+int          ResolveRadialStartWheel(const Settings& s, const Profile* profile);
+uint32_t     ResolveRadialNextButtons(const Settings& s, const Profile* profile);
+uint32_t     ResolveRadialPrevButtons(const Settings& s, const Profile* profile);
+// Slot override, then profile override, then the global default.
+VariantMode  ResolveVariantMode(const Settings& s, const Profile* profile,
+                                const QuickChatSlot* slot);
 
 // 8 sectors per radial wheel page.
 constexpr size_t kRadialSectorCount = 8;

@@ -68,10 +68,10 @@ void GamepadManager::Shutdown() {
     devices_.clear();
     matcher_.Clear();
     capturing_ = false;
-    activeControllerId_ = 0;
+    activeControllerId_ = kNoDevice;
     activeControllerName_.clear();
-    radialOwnerId_ = 0;
-    captureLockedControllerId_ = 0;
+    radialOwnerId_ = kNoDevice;
+    captureLockedControllerId_ = kNoDevice;
     captureHeld_ = 0;
     capturePeak_ = 0;
   }
@@ -113,7 +113,7 @@ void GamepadManager::SetChordResolutionMs(uint32_t ms) {
 
 void GamepadManager::BeginCapture() {
   std::lock_guard lock(mutex_);
-  captureLockedControllerId_ = 0;
+  captureLockedControllerId_ = kNoDevice;
   captureControllerName_.clear();
   captureHeld_ = 0;
   capturePeak_ = 0;
@@ -126,7 +126,7 @@ void GamepadManager::CancelCapture() {
   std::lock_guard lock(mutex_);
   if (!capturing_.load(std::memory_order_relaxed)) return;
   capturing_.store(false, std::memory_order_release);
-  captureLockedControllerId_ = 0;
+  captureLockedControllerId_ = kNoDevice;
   captureControllerName_.clear();
   captureHeld_ = 0;
   capturePeak_ = 0;
@@ -192,31 +192,107 @@ std::wstring GamepadManager::GetActiveControllerName() const {
   return activeControllerName_;
 }
 
-bool GamepadManager::IsRadialOwnerConnected() const {
-  std::lock_guard lock(mutex_);
-  if (radialOwnerId_ == 0) return false;
-  return devices_.find(radialOwnerId_) != devices_.end();
-}
-
 void GamepadManager::ClearRadialOwner() {
   std::lock_guard lock(mutex_);
-  if (radialOwnerId_ != 0) {
+  if (HasDevice(radialOwnerId_)) {
     LogDebug(L"gamepad", L"Radial owner cleared (was [%d])", radialOwnerId_);
-    radialOwnerId_ = 0;
+    radialOwnerId_ = kNoDevice;
   }
+}
+
+namespace {
+ControllerDiagnostics Describe(const GamepadDevice& dev, bool isOwner) {
+  ControllerDiagnostics d;
+  d.present = true;
+  d.instanceId = dev.instanceId;
+  d.name = dev.name;
+  d.leftX = dev.stickState.leftX;
+  d.leftY = dev.stickState.leftY;
+  d.rightX = dev.stickState.rightX;
+  d.rightY = dev.stickState.rightY;
+  d.rawLt = dev.rawLt;
+  d.rawRt = dev.rawRt;
+  d.buttons = dev.currentButtons;
+  d.rumbleSupported = dev.rumbleSupported;
+  d.isRadialOwner = isOwner;
+  return d;
+}
+}  // namespace
+
+ControllerDiagnostics GamepadManager::Diagnostics() const {
+  std::lock_guard lock(mutex_);
+  // Same routing as GetStickState: the calibration readout must describe the device the
+  // radial would actually listen to, otherwise it is measuring the wrong pad.
+  for (auto id : {radialOwnerId_, activeControllerId_}) {
+    if (!HasDevice(id)) continue;
+    auto it = devices_.find(id);
+    if (it != devices_.end() && it->second) return Describe(*it->second, id == radialOwnerId_);
+  }
+  if (!devices_.empty()) return Describe(*devices_.begin()->second, false);
+  return {};
+}
+
+std::vector<ControllerDiagnostics> GamepadManager::AllDiagnostics() const {
+  std::lock_guard lock(mutex_);
+  std::vector<ControllerDiagnostics> out;
+  out.reserve(devices_.size());
+  for (const auto& [id, dev] : devices_)
+    if (dev) out.push_back(Describe(*dev, id == radialOwnerId_));
+  return out;
+}
+
+void GamepadManager::SetRumble(bool enabled, int strengthPercent) {
+  rumbleEnabled_.store(enabled, std::memory_order_relaxed);
+  rumbleStrength_.store(strengthPercent, std::memory_order_relaxed);
+  if (!enabled) pendingRumble_.store(RumbleEvent::None, std::memory_order_relaxed);
+}
+
+void GamepadManager::RequestRumble(RumbleEvent event) {
+  if (!rumbleEnabled_.load(std::memory_order_relaxed)) return;
+  if (event == RumbleEvent::None) return;
+  // Last request wins: a confirm pulse must never be starved by a queued sector tick.
+  pendingRumble_.store(event, std::memory_order_relaxed);
+}
+
+void GamepadManager::DrainRumble() {
+  const auto event = pendingRumble_.exchange(RumbleEvent::None, std::memory_order_relaxed);
+  if (event == RumbleEvent::None) return;
+  if (!rumbleEnabled_.load(std::memory_order_relaxed)) return;
+
+  const uint64_t now = GetTickCount64();
+  // Sector ticks arrive as fast as the stick can cross boundaries; rate limiting is what
+  // keeps this "subtle feedback" rather than a continuous buzz.
+  if (event == RumbleEvent::SectorChange && now - lastRumbleMs_ < kRumbleMinIntervalMs) return;
+
+  const auto shape = MakeRumbleShape(event, rumbleStrength_.load(std::memory_order_relaxed));
+  if (shape.durationMs == 0) return;
+
+  std::lock_guard lock(mutex_);
+  GamepadDevice* target = nullptr;
+  for (auto id : {radialOwnerId_, activeControllerId_}) {
+    if (!HasDevice(id)) continue;
+    auto it = devices_.find(id);
+    if (it != devices_.end() && it->second) { target = it->second.get(); break; }
+  }
+  // No owner, no motors, or a pad SDL refuses to rumble: do nothing. Haptics are never
+  // allowed to become a prerequisite for input working.
+  if (!target || !target->controller || !target->rumbleSupported) return;
+  SDL_GameControllerRumble(target->controller, shape.lowFrequency, shape.highFrequency,
+                           shape.durationMs);
+  lastRumbleMs_ = now;
 }
 
 GamepadStickState GamepadManager::GetStickState() const {
   std::lock_guard lock(mutex_);
   // 1. If radial menu owner is set and active, route stick from radial owner
-  if (radialOwnerId_ != 0) {
+  if (HasDevice(radialOwnerId_)) {
     auto it = devices_.find(radialOwnerId_);
     if (it != devices_.end() && it->second) {
       return it->second->stickState;
     }
   }
   // 2. Route from active controller
-  if (activeControllerId_ != 0) {
+  if (HasDevice(activeControllerId_)) {
     auto it = devices_.find(activeControllerId_);
     if (it != devices_.end() && it->second) {
       return it->second->stickState;
@@ -231,13 +307,13 @@ GamepadStickState GamepadManager::GetStickState() const {
 
 uint32_t GamepadManager::GetCurrentButtons() const {
   std::lock_guard lock(mutex_);
-  if (radialOwnerId_ != 0) {
+  if (HasDevice(radialOwnerId_)) {
     auto it = devices_.find(radialOwnerId_);
     if (it != devices_.end() && it->second) {
       return it->second->currentButtons;
     }
   }
-  if (activeControllerId_ != 0) {
+  if (HasDevice(activeControllerId_)) {
     auto it = devices_.find(activeControllerId_);
     if (it != devices_.end() && it->second) {
       return it->second->currentButtons;
@@ -279,11 +355,14 @@ void GamepadManager::HandleControllerAdded(int deviceIndex) {
   dev->name = name;
   dev->controller = gc;
   dev->stateMachine.SetChordWindowMs(chordResolutionMs_.load(std::memory_order_relaxed));
+  // Probed once at connect: SDL reports this per device, and a pad without motors must
+  // simply never be asked to rumble rather than failing on every request.
+  dev->rumbleSupported = SDL_GameControllerHasRumble(gc) == SDL_TRUE;
 
   devices_[instanceId] = std::move(dev);
   LogInfo(L"gamepad", L"Controller connected: [%d] %s", instanceId, name.c_str());
 
-  if (activeControllerId_ == 0) {
+  if (!HasDevice(activeControllerId_)) {
     activeControllerId_ = instanceId;
     activeControllerName_ = name;
     LogInfo(L"gamepad", L"Controller [%d] %s selected as active", instanceId, name.c_str());
@@ -303,12 +382,12 @@ void GamepadManager::HandleControllerRemoved(SDL_JoystickID instanceId) {
 
   if (radialOwnerId_ == instanceId) {
     LogInfo(L"gamepad", L"Radial menu owner [%d] disconnected", instanceId);
-    radialOwnerId_ = 0;
+    radialOwnerId_ = kNoDevice;
   }
 
   if (captureLockedControllerId_ == instanceId) {
     LogInfo(L"gamepad", L"Capture controller [%d] disconnected; cancelling capture", instanceId);
-    captureLockedControllerId_ = 0;
+    captureLockedControllerId_ = kNoDevice;
     captureHeld_ = 0;
     capturePeak_ = 0;
     captureControllerName_.clear();
@@ -319,7 +398,7 @@ void GamepadManager::HandleControllerRemoved(SDL_JoystickID instanceId) {
   }
 
   if (activeControllerId_ == instanceId) {
-    activeControllerId_ = 0;
+    activeControllerId_ = kNoDevice;
     activeControllerName_.clear();
   }
 
@@ -330,7 +409,7 @@ void GamepadManager::HandleControllerRemoved(SDL_JoystickID instanceId) {
   devices_.erase(it);
 
   // If another controller is connected, pick it as active
-  if (activeControllerId_ == 0 && !devices_.empty()) {
+  if (!HasDevice(activeControllerId_) && !devices_.empty()) {
     activeControllerId_ = devices_.begin()->first;
     activeControllerName_ = devices_.begin()->second->name;
     LogInfo(L"gamepad", L"Active controller fallback to: [%d] %s", activeControllerId_, activeControllerName_.c_str());
@@ -360,10 +439,12 @@ uint32_t GamepadManager::PollDeviceButtons(GamepadDevice& dev) {
   if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_GUIDE)) mask |= Pad::Guide;
   if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_MISC1)) mask |= Pad::Misc1;
 
-  // Analog triggers with centralized hysteresis
-  int16_t rawLt = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
-  int16_t rawRt = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-  mask |= dev.triggers.Update(rawLt, rawRt);
+  // Analog triggers with centralized hysteresis. The raw values are retained for the
+  // calibration readout: a resting trigger is exactly the kind of thing a user needs to
+  // see rather than guess at.
+  dev.rawLt = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+  dev.rawRt = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+  mask |= dev.triggers.Update(dev.rawLt, dev.rawRt);
 
   return mask;
 }
@@ -432,7 +513,7 @@ void GamepadManager::PollingThread() {
 
         // Active controller tracking in Auto mode:
         if (autoMode) {
-          if (activeControllerId_ == 0) {
+          if (!HasDevice(activeControllerId_)) {
             if (hasInput) {
               activeControllerId_ = id;
               activeControllerName_ = dev->name;
@@ -499,7 +580,7 @@ void GamepadManager::PollingThread() {
 
       // Binding capture: locked to first active controller
       if (isCapturing) {
-        if (captureLockedControllerId_ == 0) {
+        if (!HasDevice(captureLockedControllerId_)) {
           // Wait for first controller providing non-zero buttons
           for (auto& [id, dev] : devices_) {
             if (dev && dev->currentButtons != 0) {
@@ -522,7 +603,7 @@ void GamepadManager::PollingThread() {
               // Buttons fully released on the locked controller -> capture finished!
               uint32_t capturedChord = capturePeak_;
               capturing_.store(false, std::memory_order_release);
-              captureLockedControllerId_ = 0;
+              captureLockedControllerId_ = kNoDevice;
               captureHeld_ = 0;
               capturePeak_ = 0;
               captureControllerName_.clear();
@@ -535,7 +616,7 @@ void GamepadManager::PollingThread() {
             // Locked device disconnected mid-capture
             LogInfo(L"gamepad", L"Capture controller disconnected mid-capture; cancelling");
             capturing_.store(false, std::memory_order_release);
-            captureLockedControllerId_ = 0;
+            captureLockedControllerId_ = kNoDevice;
             captureHeld_ = 0;
             capturePeak_ = 0;
             captureControllerName_.clear();
@@ -551,7 +632,7 @@ void GamepadManager::PollingThread() {
           if (elapsed > static_cast<int64_t>(kGamepadCaptureTimeoutMs)) {
             LogInfo(L"gamepad", L"Binding capture timed out after %llu ms", elapsed);
             capturing_.store(false, std::memory_order_release);
-            captureLockedControllerId_ = 0;
+            captureLockedControllerId_ = kNoDevice;
             captureHeld_ = 0;
             capturePeak_ = 0;
             captureControllerName_.clear();
@@ -574,6 +655,10 @@ void GamepadManager::PollingThread() {
         controllerName_.clear();
       }
     }
+
+    // Outside the per-poll block above: DrainRumble takes mutex_ itself, and it must not
+    // add work to the poll while the lock is held.
+    DrainRumble();
 
     // Adaptive sleep without holding lock:
     // 8 ms (125 Hz) when controllers connected or capturing; 250 ms when idle/no controllers

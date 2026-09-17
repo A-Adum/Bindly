@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -17,11 +18,19 @@
 #include "input/InputSender.h"
 #include "game/RocketLeagueWindow.h"
 #include "chat/QuickChatManager.h"
+#include "chat/OpponentTemplate.h"
 #include "input/GamepadDefs.h"
 #include "input/GamepadMatcher.h"
 #include "input/GamepadState.h"
 #include "input/GamepadManager.h"
 #include "ui/RadialInput.h"
+#include "input/RadialSelection.h"
+#include "input/RadialControls.h"
+#include "input/ControllerCalibration.h"
+#include "chat/VariantSelector.h"
+#include "ui/RadialPresentation.h"
+#include "ui/WheelEditor.h"
+#include "core/CredentialStore.h"
 using namespace chatter;
 
 void TestStringUtil() {
@@ -86,6 +95,31 @@ void TestJson() {
   assert(parsed[L"slots"][1].asInt() == 2);
 
   std::cout << "  -> Json OK\n";
+}
+
+void TestCredentialStore() {
+  std::cout << "[Test] CredentialStore (DPAPI)...\n";
+  std::wstring err;
+  // Round trip test token
+  const std::wstring testToken = L"supabase-refresh-token-test-12345!@#$%";
+  assert(SaveProtectedRefreshToken(testToken, &err));
+  assert(err.empty());
+
+  std::wstring loaded;
+  assert(LoadProtectedRefreshToken(&loaded, &err));
+  assert(err.empty());
+  assert(loaded == testToken);
+
+  // Clean up
+  assert(ClearProtectedRefreshToken(&err));
+  assert(err.empty());
+
+  // After clear, loading should return empty token (not an error)
+  std::wstring afterClear;
+  assert(LoadProtectedRefreshToken(&afterClear, &err));
+  assert(afterClear.empty());
+
+  std::cout << "  -> CredentialStore (DPAPI) OK\n";
 }
 
 void TestKeyNames() {
@@ -327,6 +361,118 @@ void TestConfigAndProfiles() {
   (void)targetInitialSlots;
   std::cout << "  -> Slot Duplication, Copy, and Move OK\n";
 
+  // --- visual wheel editor operations ---
+  // A duplicated page is a real copy: same content, its own slot identities, because ids
+  // are the cooldown and activity key and sharing one would make two sectors interfere.
+  constexpr size_t kNoWheelIndex = static_cast<size_t>(-1);
+  ConfigManager wcm;
+  wcm.config() = MakeDefaultConfig();
+  ProfileManager wpm(wcm);
+
+  const QuickChatWheel source = *wpm.FindWheel(0);
+  const size_t wheelsBeforeDup = wpm.WheelCount();
+  const size_t dup = wpm.DuplicateWheel(0);
+  assert(dup != kNoWheelIndex);
+  assert(wpm.WheelCount() == wheelsBeforeDup + 1);
+  const QuickChatWheel copied = *wpm.FindWheel(dup);
+  assert(copied.slots.size() == source.slots.size());
+  for (size_t i = 0; i < source.slots.size(); ++i) {
+    assert(copied.slots[i].name == source.slots[i].name);
+    assert(copied.slots[i].messages == source.slots[i].messages);
+    assert(copied.slots[i].channel == source.slots[i].channel);
+  }
+  for (const auto& original : source.slots)
+    for (const auto& clone : copied.slots) assert(original.id != clone.id);
+  for (const auto& clone : copied.slots) assert(wpm.LocateSlot(clone.id).wheel == dup);
+  for (const auto& original : source.slots) assert(wpm.LocateSlot(original.id).wheel == 0);
+  assert(wpm.DuplicateWheel(999) == kNoWheelIndex);
+
+  // Sectors are dense, so the only free sector is the one past the last slot; anything
+  // else would either overwrite a message or leave a hole the overlay cannot show.
+  const size_t spare = wpm.AddWheel();
+  const uint32_t spareSlot = wpm.AddSlot(spare);
+  assert(spareSlot != 0);
+  assert(wpm.FindWheel(0)->slots.size() == kRadialSectorCount);
+  assert(!wpm.MoveSlotToSector(spareSlot, 0, 0));                   // occupied
+  assert(!wpm.MoveSlotToSector(spareSlot, 0, kRadialSectorCount));  // there is no ninth
+  assert(!wpm.MoveSlotToSector(0u, spare, 0));                      // unknown slot id
+  const uint32_t evicted = wpm.FindWheel(0)->slots.back().id;
+  const std::wstring evictedMessage = wpm.FindSlot(evicted)->primaryMessage();
+  assert(wpm.MoveSlotToSector(evicted, spare, wpm.FindWheel(spare)->slots.size()));
+  const auto movedOut = wpm.LocateSlot(evicted);
+  assert(movedOut.wheel == spare && movedOut.sector == 1);
+  assert(wpm.FindSlot(evicted)->primaryMessage() == evictedMessage);
+  assert(wpm.FindWheel(0)->slots.size() == kRadialSectorCount - 1);
+  assert(wpm.MoveSlotToSector(spareSlot, 0, kRadialSectorCount - 1));
+  const auto movedIn = wpm.LocateSlot(spareSlot);
+  assert(movedIn.wheel == 0 && movedIn.sector == kRadialSectorCount - 1);
+  assert(wpm.FindWheel(0)->slots.size() == kRadialSectorCount);
+  // Full again: a ninth slot must not squeeze in.
+  assert(!wpm.MoveSlotToSector(evicted, 0, kRadialSectorCount));
+
+  // Swapping exchanges two occupied sectors, within a page and across pages.
+  const uint32_t swapA = wpm.FindWheel(0)->slots[0].id;
+  const uint32_t swapB = wpm.FindWheel(0)->slots[1].id;
+  assert(wpm.SwapSlots(0, 0, 0, 1));
+  assert(wpm.FindWheel(0)->slots[0].id == swapB);
+  assert(wpm.FindWheel(0)->slots[1].id == swapA);
+  const uint32_t here = wpm.FindWheel(0)->slots[0].id;
+  const uint32_t there = wpm.FindWheel(spare)->slots[0].id;
+  assert(wpm.SwapSlots(0, 0, spare, 0));
+  assert(wpm.FindWheel(0)->slots[0].id == there);
+  assert(wpm.FindWheel(spare)->slots[0].id == here);
+  assert(wpm.LocateSlot(there).wheel == 0);
+  assert(wpm.LocateSlot(here).wheel == spare);
+  // An empty sector has nothing to exchange.
+  assert(!wpm.SwapSlots(0, 0, spare, kRadialSectorCount - 1));
+
+  // Copying a page to another profile re-keys the slots into that profile's id space.
+  const std::wstring receivingId = wcm.config().profiles[1].id;
+  const Profile* receiving = wpm.Find(receivingId);
+  assert(receiving != nullptr);
+  const size_t receivingWheels = receiving->wheels.size();
+  const QuickChatWheel handedOver = *wpm.FindWheel(0);
+  assert(wpm.CopyWheelToProfile(0, receivingId));
+  receiving = wpm.Find(receivingId);
+  assert(receiving->wheels.size() == receivingWheels + 1);
+  const QuickChatWheel& landed = receiving->wheels.back();
+  assert(landed.slots.size() == handedOver.slots.size());
+  for (size_t i = 0; i < handedOver.slots.size(); ++i) {
+    assert(landed.slots[i].name == handedOver.slots[i].name);
+    assert(landed.slots[i].messages == handedOver.slots[i].messages);
+    assert(landed.slots[i].channel == handedOver.slots[i].channel);
+  }
+  std::vector<uint32_t> receivingIds;
+  for (const auto& wheel : receiving->wheels)
+    for (const auto& slot : wheel.slots) receivingIds.push_back(slot.id);
+  std::sort(receivingIds.begin(), receivingIds.end());
+  assert(std::adjacent_find(receivingIds.begin(), receivingIds.end()) == receivingIds.end());
+  assert(!wpm.CopyWheelToProfile(0, L"no-such-profile"));
+
+  // Export/import round-trips a page's content through a standalone file.
+  const std::wstring wheelPath = ExecutableDir() + L"\\chatter_test_wheel.json";
+  std::wstring wheelError;
+  const QuickChatWheel exported = *wpm.FindWheel(0);
+  assert(wpm.ExportWheel(0, wheelPath, &wheelError));
+  assert(FileExists(wheelPath));
+  const size_t importedIndex = wpm.ImportWheel(wheelPath, &wheelError);
+  assert(importedIndex != kNoWheelIndex);
+  const QuickChatWheel* importedWheel = wpm.FindWheel(importedIndex);
+  assert(importedWheel != nullptr);
+  assert(importedWheel->slots.size() == exported.slots.size());
+  for (size_t i = 0; i < exported.slots.size(); ++i) {
+    assert(importedWheel->slots[i].name == exported.slots[i].name);
+    assert(importedWheel->slots[i].messages == exported.slots[i].messages);
+    assert(importedWheel->slots[i].channel == exported.slots[i].channel);
+    assert(importedWheel->slots[i].id != exported.slots[i].id);
+  }
+  DeleteFileW(wheelPath.c_str());
+  wheelError.clear();
+  assert(wpm.ImportWheel(ExecutableDir() + L"\\chatter_missing_wheel.json", &wheelError) ==
+         kNoWheelIndex);
+  assert(!wheelError.empty());
+  std::cout << "  -> Wheel duplicate, move, swap, copy and transfer OK\n";
+
   std::cout << "  -> Config and Profiles OK\n";
 }
 
@@ -355,6 +501,28 @@ void TestFullBackupExportImport() {
   assert(cm2.config().profiles[0].wheels[0].name == cm.config().profiles[0].wheels[0].name);
   DeleteFileW(exportPath.c_str());
   std::cout << "  -> Full Backup Export/Import OK\n";
+}
+
+void TestPackExportImport() {
+  std::cout << "[Test] Pack Export/Import...\n";
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  ProfileManager pm(cm);
+
+  std::wstring exportPath = ExecutableDir() + L"\\chatter_test_pack.json";
+  std::wstring err;
+  const auto activeId = cm.config().activeProfileId;
+  assert(pm.ExportPack(activeId, exportPath, &err));
+  assert(FileExists(exportPath));
+
+  const auto importedId = pm.ImportPack(exportPath, &err);
+  assert(!importedId.empty());
+  assert(importedId != activeId);
+  const auto* importedProf = pm.Find(importedId);
+  assert(importedProf != nullptr);
+  assert(importedProf->wheels.size() == cm.config().profiles[0].wheels.size());
+  DeleteFileW(exportPath.c_str());
+  std::cout << "  -> Pack Export/Import OK\n";
 }
 
 void TestLegacyConfigMigration() {
@@ -460,7 +628,116 @@ void TestLegacyConfigMigration() {
   assert(modernImported->wheels[0].slots[0].variantCount() == 2);
   DeleteFileW(modernPath.c_str());
 
+  // A v1 settings object with only the flat "radialDeadzone" keeps its exact meaning as
+  // the arming threshold, and gains a release threshold below it.
+  const std::wstring legacyDeadzoneConfig =
+      L"{\"kind\":\"chatter.config\",\"version\":1,"
+      L"\"settings\":{\"radialDeadzone\":9000},\"activeProfileId\":\"dz-1\","
+      L"\"profiles\":[{\"kind\":\"chatter.profile\",\"version\":1,\"id\":\"dz-1\","
+      L"\"name\":\"Deadzone\",\"nextSlotId\":2,\"slots\":[{\"id\":1,\"name\":\"GG\","
+      L"\"message\":\"gg\",\"channel\":0,\"enabled\":true}]}]}";
+  const auto deadzoneJson = json::parse(WideToUtf8(legacyDeadzoneConfig), &error);
+  assert(error.empty());
+  Config deadzoneConfig;
+  assert(FromJson(deadzoneJson, deadzoneConfig));
+  assert(deadzoneConfig.settings.radial.enterDeadzone == 9000);
+  assert(deadzoneConfig.settings.radial.exitDeadzone < 9000);
+  assert(deadzoneConfig.settings.radial.exitDeadzone >= 500);
+
+  // A config with no radial keys at all keeps the shipped defaults rather than reading
+  // absent fields as zero and clamping them into something unusable.
+  const std::wstring bareConfig =
+      L"{\"kind\":\"chatter.config\",\"version\":1,\"settings\":{},"
+      L"\"activeProfileId\":\"bare-1\",\"profiles\":[{\"kind\":\"chatter.profile\","
+      L"\"version\":1,\"id\":\"bare-1\",\"name\":\"Bare\",\"nextSlotId\":2,"
+      L"\"slots\":[{\"id\":1,\"name\":\"GG\",\"message\":\"gg\",\"channel\":0,"
+      L"\"enabled\":true}]}]}";
+  const auto bareJson = json::parse(WideToUtf8(bareConfig), &error);
+  assert(error.empty());
+  Config bare;
+  assert(FromJson(bareJson, bare));
+  const RadialTuning shipped{};
+  assert(bare.settings.radial == shipped);
+  assert(bare.settings.variantMode == VariantMode::ShuffleBag);
+  assert(bare.settings.radialNextWheelButtons == (Pad::RB | Pad::RT));
+  assert(bare.settings.radialPrevWheelButtons == (Pad::LB | Pad::LT));
+  // A legacy slot carries no variant mode, so it must inherit rather than pin Random(0).
+  assert(bare.profiles[0].wheels[0].slots[0].variantMode == kInheritVariantMode);
+  assert(wheels[0].slots[0].variantMode == kInheritVariantMode);
+  assert(wheels[0].slots[1].variantMode == kInheritVariantMode);
+
   std::cout << "  -> Legacy config migration OK\n";
+}
+
+void TestOpponentTemplates() {
+  std::cout << "[Test] Dynamic opponent templates...\n";
+
+  game::OpponentPlayer player;
+  player.name = L"TrashTalker";
+  player.primaryId = L"Epic|abc123|0";
+  player.teamNum = 1;
+  player.mmr = 1038;
+  player.tier = 15;
+  player.division = 1;
+  player.rank = L"Diamond III";
+  player.rankShort = L"DIII";
+
+  assert(game::OpponentContext::RankNameFromTier(15) == L"Diamond III");
+  assert(game::OpponentContext::RankShortName(L"Grand Champion II") == L"GCII");
+  assert(game::OpponentContext::PlaylistName(11) == L"2v2");
+
+  game::OpponentSnapshot roster;
+  roster.opponents = {player};
+  game::OpponentPlayer lower = player;
+  lower.name = L"Low"; lower.primaryId = L"Steam|low|0"; lower.mmr = 900;
+  roster.opponents.push_back(lower);
+  const auto lowest = game::OpponentContext::ResolveFromSnapshot(roster, OpponentTarget::LowestRanked);
+  const auto highest = game::OpponentContext::ResolveFromSnapshot(roster, OpponentTarget::HighestRanked);
+  assert(lowest && lowest->name == L"Low");
+  assert(highest && highest->name == L"TrashTalker");
+
+  const auto resolved = ResolveOpponentTemplate(
+      L"{name} is {rank_full} at {mmr} MMR in {playlist} on {platform}", &player, 11);
+  assert(resolved.valid);
+  assert(resolved.text == L"TrashTalker is Diamond III Division II at 1038 MMR in 2v2 on Epic");
+
+  // Static variants remain valid without live opponent data.
+  const auto fixed = ResolveOpponentTemplate(L"What a save!", nullptr, 11);
+  assert(fixed.valid && fixed.text == L"What a save!");
+
+  // Dynamic variants never leak an unresolved token into game chat.
+  auto noTarget = ResolveOpponentTemplate(L"{name}, you're {rank_short}", nullptr, 11);
+  assert(!noTarget.valid);
+  game::OpponentPlayer missingRank = player;
+  missingRank.mmr = -1;
+  missingRank.tier = -1;
+  missingRank.rank.clear();
+  missingRank.rankShort.clear();
+  auto noRank = ResolveOpponentTemplate(L"{rank_short} and talking?", &missingRank, 11);
+  assert(!noRank.valid);
+  auto noMmr = ResolveOpponentTemplate(L"{mmr} MMR btw", &missingRank, 11);
+  assert(!noMmr.valid);
+
+  // Target choice survives config round trips, while old/missing data defaults to None.
+  QuickChatSlot slot;
+  slot.id = 99;
+  slot.name = L"Rank check";
+  slot.messages = {L"{name}, you're {rank_short}"};
+  slot.opponentTarget = OpponentTarget::HighestRanked;
+  QuickChatSlot loaded;
+  assert(FromJson(ToJson(slot), loaded));
+  assert(loaded.opponentTarget == OpponentTarget::HighestRanked);
+  auto oldSlotJson = json::Value::Object();
+  oldSlotJson.set(L"id", json::Value(100));
+  oldSlotJson.set(L"name", json::Value(L"Legacy dynamic-free slot"));
+  auto oldMessages = json::Value::Array();
+  oldMessages.push(json::Value(L"gg"));
+  oldSlotJson.set(L"messages", std::move(oldMessages));
+  QuickChatSlot legacy;
+  assert(FromJson(oldSlotJson, legacy));
+  assert(legacy.opponentTarget == OpponentTarget::None);
+
+  std::cout << "  -> Dynamic opponent templates OK\n";
 }
 
 void TestQuickChatManagerTestMode() {
@@ -469,7 +746,8 @@ void TestQuickChatManagerTestMode() {
   cm.config() = MakeDefaultConfig();
   ProfileManager pm(cm);
   RocketLeagueWindow rlw;
-  QuickChatManager qcm(cm, pm, rlw);
+  game::OpponentContext opponents;
+  QuickChatManager qcm(cm, pm, rlw, opponents);
 
   qcm.Start(nullptr); // Headless start
   qcm.SetTestMode(true);
@@ -504,7 +782,13 @@ void TestQuickChatManagerTestMode() {
   assert(acts[0].kind == ActivityKind::Simulated);
   assert(acts[0].source == L"Test");
 
+
+  // Verify that triggering when blocked under mutex_ returns cleanly without deadlocking:
+  // When worker_ is stopped, Trigger reaches line 212 while lock(mutex_) is held and calls block()
   qcm.Stop();
+  TriggerResult blockedRes = qcm.Trigger(1, TriggerSource::Ui);
+  assert(!blockedRes.accepted);
+  assert(blockedRes.reason == BlockReason::MasterDisabled);
   std::cout << "  -> QuickChatManager Test Mode OK\n";
 }
 
@@ -549,6 +833,738 @@ void TestMessageVariantSelection() {
   }
   std::cout << "  -> Message variant selection OK\n";
 }
+namespace {
+// Stick coordinates for a wheel angle: 0 is up, clockwise, y is down-positive (SDL axes).
+void StickAt(float angleDeg, float magnitude, float* x, float* y) {
+  const float rad = angleDeg * 3.14159265358979323846f / 180.0f;
+  *x = std::sin(rad) * magnitude;
+  *y = -std::cos(rad) * magnitude;
+}
+bool NearF(float a, float b) { return std::fabs(a - b) < 0.05f; }
+bool NearDeg(float a, float b) { return std::fabs(RadialAngleDelta(a, b)) < 0.05f; }
+}  // namespace
+
+void TestRadialAngleMapping() {
+  std::cout << "[Test] Radial angle mapping...\n";
+  // Y is down-positive, so "up" is negative Y. Getting this backwards mirrors the wheel.
+  assert(NearDeg(RadialAngleDeg(0.0f, -1.0f), 0.0f));
+  assert(NearDeg(RadialAngleDeg(1.0f, 0.0f), 90.0f));
+  assert(NearDeg(RadialAngleDeg(0.0f, 1.0f), 180.0f));
+  assert(NearDeg(RadialAngleDeg(-1.0f, 0.0f), 270.0f));
+  assert(NearDeg(RadialAngleDeg(0.7f, -0.7f), 45.0f));
+  assert(NearDeg(RadialAngleDeg(-0.7f, -0.7f), 315.0f));
+
+  const int sectors = static_cast<int>(kRadialSectorCount);
+  for (int s = 0; s < sectors; ++s) {
+    assert(RadialSectorForAngle(RadialSectorCenterDeg(s)) == s);
+    const float boundary = RadialSectorCenterDeg(s) + kRadialSectorHalfSpanDeg;
+    assert(RadialSectorForAngle(boundary - 0.1f) == s);
+    assert(RadialSectorForAngle(boundary + 0.1f) == (s + 1) % sectors);
+  }
+
+  // The 0/360 seam is not a special case: it is handled by the delta function alone.
+  assert(RadialSectorForAngle(359.0f) == 0);
+  assert(RadialSectorForAngle(1.0f) == 0);
+  assert(RadialSectorForAngle(-1.0f) == 0);
+  assert(RadialSectorForAngle(721.0f) == 0);
+  assert(NearF(RadialAngleDelta(359.0f, 1.0f), -2.0f));
+  assert(NearF(RadialAngleDelta(1.0f, 359.0f), 2.0f));
+  assert(NearF(RadialAngleDelta(90.0f, 45.0f), 45.0f));
+  assert(std::fabs(RadialAngleDelta(359.0f, 1.0f)) <= 180.0f);
+  std::cout << "  -> Radial angle mapping OK\n";
+}
+
+void TestRadialHysteresis() {
+  std::cout << "[Test] Radial hysteresis and snap...\n";
+  RadialTuning tuning{};
+  tuning.hysteresisDeg = 7;
+  tuning.snapDeg = 0;
+  const RadialSelectionConfig cfg = MakeSelectionConfig(tuning);
+
+  // A degree or two past the boundary is a resting thumb, not a decision.
+  assert(RadialResolveSector(0, 24.0f, cfg) == 0);
+  // Past the boundary plus the hysteresis margin it commits.
+  assert(RadialResolveSector(0, 31.0f, cfg) == 1);
+  // Identical behaviour on the other side of the 0/360 seam.
+  assert(RadialResolveSector(0, 336.0f, cfg) == 0);
+  assert(RadialResolveSector(0, 328.0f, cfg) == 7);
+
+  // Snap assist beats hysteresis: aimed at the neighbour's centre line, a deliberate
+  // flick lands immediately instead of waiting for the extra travel.
+  RadialTuning wide{};
+  wide.hysteresisDeg = 20;
+  wide.snapDeg = 0;
+  const RadialSelectionConfig noSnap = MakeSelectionConfig(wide);
+  wide.snapDeg = 12;
+  const RadialSelectionConfig withSnap = MakeSelectionConfig(wide);
+  assert(RadialResolveSector(0, 36.0f, noSnap) == 0);
+  assert(RadialResolveSector(0, 36.0f, withSnap) == 1);
+
+  // With no previous selection there is nothing to defend, so there is no friction.
+  for (int deg = 0; deg < 360; ++deg) {
+    const float angle = static_cast<float>(deg);
+    assert(RadialResolveSector(kRadialNoSector, angle, cfg) == RadialSectorForAngle(angle));
+    assert(RadialResolveSector(kRadialNoSector, angle, withSnap) == RadialSectorForAngle(angle));
+  }
+  std::cout << "  -> Radial hysteresis and snap OK\n";
+}
+
+void TestRadialDeadzones() {
+  std::cout << "[Test] Radial deadzones...\n";
+  RadialTuning tuning{};
+  tuning.enterDeadzone = 8000;  // 0.244 normalized
+  tuning.exitDeadzone = 5200;   // 0.159 normalized
+  RadialSelector sel;
+  sel.Configure(MakeSelectionConfig(tuning));
+
+  float x = 0.0f, y = 0.0f;
+  StickAt(90.0f, 0.10f, &x, &y);
+  RadialSample sample = sel.Update(x, y);
+  assert(!sample.armed);
+  assert(sample.sector == kRadialNoSector);
+
+  // Between the two thresholds while unarmed is still unarmed: arming costs the full
+  // enter magnitude, which is what stops a noisy centre from selecting anything.
+  StickAt(90.0f, 0.20f, &x, &y);
+  sample = sel.Update(x, y);
+  assert(!sample.armed);
+  assert(sample.sector == kRadialNoSector);
+
+  StickAt(90.0f, 0.60f, &x, &y);
+  sample = sel.Update(x, y);
+  assert(sample.armed);
+  assert(sample.sector == 2);
+  assert(sample.changed);
+  assert(NearDeg(sample.snappedAngleDeg, 90.0f));
+
+  // Falling back between exit and enter keeps the selection: the whole reason there are
+  // two thresholds instead of one.
+  StickAt(90.0f, 0.20f, &x, &y);
+  sample = sel.Update(x, y);
+  assert(sample.armed);
+  assert(sample.sector == 2);
+  assert(!sample.changed);
+
+  StickAt(90.0f, 0.10f, &x, &y);
+  sample = sel.Update(x, y);
+  assert(!sample.armed);
+  assert(sample.sector == kRadialNoSector);
+  assert(sample.changed);
+
+  // An inverted pair from a hand-edited config would latch the selection on or off
+  // forever, so it is repaired rather than trusted.
+  RadialTuning inverted{};
+  inverted.enterDeadzone = 6000;
+  inverted.exitDeadzone = 20000;
+  const RadialSelectionConfig repaired = MakeSelectionConfig(inverted);
+  assert(repaired.exitDeadzone < repaired.enterDeadzone);
+  assert(repaired.exitDeadzone > 0.0f);
+  RadialSelector repairedSel;
+  repairedSel.Configure(repaired);
+  StickAt(0.0f, 1.0f, &x, &y);
+  assert(repairedSel.Update(x, y).sector == 0);
+  assert(repairedSel.Update(0.0f, 0.0f).sector == kRadialNoSector);
+  std::cout << "  -> Radial deadzones OK\n";
+}
+
+void TestRadialRapidTransitions() {
+  std::cout << "[Test] Radial rapid transitions...\n";
+  RadialSelector sel;
+  sel.Configure(MakeSelectionConfig(RadialTuning{}));
+  const int sectors = static_cast<int>(kRadialSectorCount);
+
+  // A full revolution visits every sector once, in order, and never skips one.
+  std::vector<int> visited;
+  int previous = kRadialNoSector;
+  for (int step = 0; step < 180; ++step) {
+    float x = 0.0f, y = 0.0f;
+    StickAt(static_cast<float>(step) * 2.0f, 0.9f, &x, &y);
+    const RadialSample sample = sel.Update(x, y);
+    assert(sample.armed);
+    assert(sample.sector != kRadialNoSector);
+    if (previous != kRadialNoSector && sample.sector != previous)
+      assert((sample.sector - previous + sectors) % sectors == 1);
+    if (visited.empty() || visited.back() != sample.sector) visited.push_back(sample.sector);
+    previous = sample.sector;
+  }
+  const std::vector<int> expected{0, 1, 2, 3, 4, 5, 6, 7, 0};
+  assert(visited == expected);
+
+  // Jitter across a boundary is the flicker case: the highlight must settle, not blink.
+  RadialSelector jitter;
+  jitter.Configure(MakeSelectionConfig(RadialTuning{}));
+  float jx = 0.0f, jy = 0.0f;
+  StickAt(10.0f, 0.9f, &jx, &jy);
+  assert(jitter.Update(jx, jy).sector == 0);
+  int changes = 0;
+  for (int i = 0; i < 40; ++i) {
+    const float angle = kRadialSectorHalfSpanDeg + (i % 2 == 0 ? 3.0f : -3.0f);
+    StickAt(angle, 0.9f, &jx, &jy);
+    if (jitter.Update(jx, jy).changed) ++changes;
+  }
+  assert(changes <= 1);
+  assert(jitter.sector() == 0 || jitter.sector() == 1);
+  std::cout << "  -> Radial rapid transitions OK\n";
+}
+
+void TestVariantModes() {
+  std::cout << "[Test] Variant modes...\n";
+  int rolls = 0;
+  // Deterministic stand-in for the RNG, so every mode is observable without randomness.
+  const VariantSelector::RollFn roll = [&rolls](int n) { return n <= 0 ? 0 : rolls++ % n; };
+
+  const std::vector<size_t> four{0, 1, 2, 3};
+  const std::vector<size_t> sparse{2, 5, 7, 9};
+
+  // OrderedCycle is authored order, and it wraps.
+  VariantSelector ordered;
+  for (int pass = 0; pass < 3; ++pass)
+    for (size_t i = 0; i < sparse.size(); ++i)
+      assert(ordered.Next(1, VariantMode::OrderedCycle, sparse, roll) == sparse[i]);
+
+  // ShuffleBag: a bag uses every variant exactly once before reshuffling, and a fresh bag
+  // never opens with the line the previous bag closed on.
+  VariantSelector bag;
+  size_t lastPick = kNoPreviousVariant;
+  for (int round = 0; round < 6; ++round) {
+    std::vector<size_t> drawn;
+    for (size_t i = 0; i < four.size(); ++i) {
+      const size_t pick = bag.Next(7, VariantMode::ShuffleBag, four, roll);
+      if (i == 0 && lastPick != kNoPreviousVariant) assert(pick != lastPick);
+      assert(std::find(four.begin(), four.end(), pick) != four.end());
+      assert(std::find(drawn.begin(), drawn.end(), pick) == drawn.end());
+      drawn.push_back(pick);
+      lastPick = pick;
+    }
+    assert(drawn.size() == four.size());
+    assert(bag.BagRemaining(7) == 0);
+    assert(bag.Previous(7) == lastPick);
+  }
+
+  // Random never repeats the previous line while an alternative exists.
+  VariantSelector random;
+  size_t previous = kNoPreviousVariant;
+  for (int i = 0; i < 24; ++i) {
+    const size_t pick = random.Next(3, VariantMode::Random, four, roll);
+    assert(pick != previous);
+    assert(random.Previous(3) == pick);
+    previous = pick;
+  }
+  assert(random.BagRemaining(3) == 0);  // bag state belongs to ShuffleBag only
+
+  // State is per slot id: moving between two selected sectors must not shuffle either.
+  VariantSelector interleaved;
+  for (size_t i = 0; i < 8; ++i) {
+    assert(interleaved.Next(10, VariantMode::OrderedCycle, four, roll) == four[i % four.size()]);
+    assert(interleaved.Next(11, VariantMode::OrderedCycle, sparse, roll) ==
+           sparse[i % sparse.size()]);
+  }
+
+  // Editing a slot rebuilds its state instead of handing out an index into a list that no
+  // longer exists.
+  const std::vector<size_t> beforeEdit{0, 1, 2, 3, 4};
+  const std::vector<size_t> afterEdit{0, 1};
+  VariantSelector edited;
+  edited.Next(20, VariantMode::ShuffleBag, beforeEdit, roll);
+  edited.Next(20, VariantMode::ShuffleBag, beforeEdit, roll);
+  for (int i = 0; i < 6; ++i) {
+    const size_t pick = edited.Next(20, VariantMode::ShuffleBag, afterEdit, roll);
+    assert(std::find(afterEdit.begin(), afterEdit.end(), pick) != afterEdit.end());
+  }
+  VariantSelector editedCycle;
+  editedCycle.Next(21, VariantMode::OrderedCycle, beforeEdit, roll);
+  editedCycle.Next(21, VariantMode::OrderedCycle, beforeEdit, roll);
+  assert(editedCycle.Next(21, VariantMode::OrderedCycle, afterEdit, roll) == afterEdit.front());
+
+  // One variant always sends, in every mode, even though it repeats.
+  const std::vector<size_t> one{6};
+  VariantSelector solo;
+  for (int i = 0; i < 4; ++i) {
+    assert(solo.Next(30, VariantMode::Random, one, roll) == 6);
+    assert(solo.Next(31, VariantMode::ShuffleBag, one, roll) == 6);
+    assert(solo.Next(32, VariantMode::OrderedCycle, one, roll) == 6);
+  }
+  solo.Forget(30);
+  assert(solo.Previous(30) == kNoPreviousVariant);
+  assert(solo.Previous(31) == 6);
+  solo.Clear();
+  assert(solo.Previous(31) == kNoPreviousVariant);
+  std::cout << "  -> Variant modes OK\n";
+}
+
+void TestSectorCooldownState() {
+  std::cout << "[Test] Sector presentation state...\n";
+  ui::SectorInputs in;
+  assert(ui::ComputeSectorStatus(in).state == ui::SectorState::Empty);
+
+  in.hasSlot = true;
+  in.enabled = false;
+  in.hasMessage = true;
+  assert(ui::ComputeSectorStatus(in).state == ui::SectorState::Disabled);
+
+  in.enabled = true;
+  in.hasMessage = false;
+  assert(ui::ComputeSectorStatus(in).state == ui::SectorState::Disabled);
+
+  in.hasMessage = true;
+  ui::SectorStatus status = ui::ComputeSectorStatus(in);
+  assert(status.state == ui::SectorState::Available);
+  assert(status.cooldownRemainingMs == 0);
+
+  in.slotCooldownRemainingMs = 500;
+  in.slotCooldownTotalMs = 1500;
+  status = ui::ComputeSectorStatus(in);
+  assert(status.state == ui::SectorState::Cooldown);
+  assert(status.cooldownRemainingMs == 500);
+  assert(status.cooldownProgress > 0.0f && status.cooldownProgress < 1.0f);
+
+  // The global cooldown gates every sector on its own.
+  in.slotCooldownRemainingMs = 0;
+  in.slotCooldownTotalMs = 0;
+  in.globalCooldownRemainingMs = 300;
+  in.globalCooldownTotalMs = 600;
+  status = ui::ComputeSectorStatus(in);
+  assert(status.state == ui::SectorState::Cooldown);
+  assert(status.cooldownRemainingMs == 300);
+
+  // Both running: the longer wait is the one the user is actually waiting on.
+  in.slotCooldownRemainingMs = 900;
+  in.slotCooldownTotalMs = 1500;
+  status = ui::ComputeSectorStatus(in);
+  assert(status.cooldownRemainingMs == 900);
+  assert(NearF(status.cooldownProgress, 0.4f));
+  in.slotCooldownRemainingMs = 200;
+  status = ui::ComputeSectorStatus(in);
+  assert(status.cooldownRemainingMs == 300);
+  assert(NearF(status.cooldownProgress, 0.5f));
+
+  // Selection is tracked beside the state: a selected sector that cannot send must render
+  // as both, or the user sees a normal highlight and no message.
+  in.selected = true;
+  assert(ui::ComputeSectorStatus(in).selected);
+  assert(ui::ComputeSectorStatus(in).state == ui::SectorState::Cooldown);
+  in.globalCooldownRemainingMs = 0;
+  in.slotCooldownRemainingMs = 0;
+  assert(ui::ComputeSectorStatus(in).selected);
+  assert(ui::ComputeSectorStatus(in).state == ui::SectorState::Available);
+  in.enabled = false;
+  assert(ui::ComputeSectorStatus(in).selected);
+  in.hasSlot = false;
+  assert(ui::ComputeSectorStatus(in).selected);
+
+  assert(ui::FormatCooldown(800) == L"0.8s");
+  assert(ui::FormatCooldown(50) == L"0.1s");   // still blocked, so never "0.0s"
+  assert(ui::FormatCooldown(12000) == L"12s");
+  assert(ui::FormatCooldown(0).empty());
+  assert(ui::FormatCooldown(-40).empty());
+  std::cout << "  -> Sector presentation state OK\n";
+}
+
+void TestVariantPreviewLock() {
+  std::cout << "[Test] Radial preview lock...\n";
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  // Short so the simulated typing finishes quickly, distinct so a reroll between the
+  // preview and the send would be visible in the text.
+  cm.config().profiles[0].wheels[0].slots[0].messages = {L"alpha", L"beta", L"gamma", L"delta"};
+  ProfileManager pm(cm);
+  RocketLeagueWindow rlw;
+  game::OpponentContext opponents;
+  QuickChatManager qcm(cm, pm, rlw, opponents);
+  qcm.Start(nullptr);
+  qcm.SetTestMode(true);
+
+  const MessagePreview first = qcm.PreviewSlot(1);
+  assert(first.valid);
+  assert(first.variantCount == 4);
+  assert(!first.text.empty());
+  assert(first.variantIndex < 4);
+  // The lock: a sector held for many frames must show one line, not reroll every repaint.
+  for (int i = 0; i < 10; ++i) {
+    const MessagePreview again = qcm.PreviewSlot(1);
+    assert(again.valid);
+    assert(again.variantIndex == first.variantIndex);
+    assert(again.text == first.text);
+  }
+
+  // Leaving the sector releases the lock; re-entering resolves again and re-locks.
+  qcm.ReleasePreview(1);
+  const MessagePreview reentered = qcm.PreviewSlot(1);
+  assert(reentered.valid);
+  assert(!reentered.text.empty());
+  for (int i = 0; i < 5; ++i) {
+    const MessagePreview steady = qcm.PreviewSlot(1);
+    assert(steady.variantIndex == reentered.variantIndex);
+    assert(steady.text == reentered.text);
+  }
+
+  // What the overlay showed is exactly what gets typed.
+  const MessagePreview shown = qcm.PreviewSlot(1);
+  assert(shown.valid);
+  const TriggerResult res = qcm.Trigger(1, TriggerSource::Ui);
+  assert(res.accepted);
+  bool observed = false;
+  for (int i = 0; i < 60 && !observed; ++i) {
+    Sleep(50);
+    const TestSnapshot ts = qcm.TestState();
+    if (!ts.active && !ts.text.empty()) {
+      assert(ts.text == shown.text);
+      observed = true;
+    }
+  }
+  assert(observed);
+
+  // The send consumed the lock, so the next selection resolves afresh.
+  const MessagePreview afterSend = qcm.PreviewSlot(1);
+  assert(afterSend.valid);
+  assert(afterSend.variantIndex < 4);
+  assert(!afterSend.text.empty());
+  qcm.ReleaseAllPreviews();
+  assert(qcm.PreviewSlot(1).valid);
+  assert(!qcm.PreviewSlot(9999).valid);  // no such slot
+  qcm.Stop();
+  std::cout << "  -> Radial preview lock OK\n";
+}
+
+void TestRadialControlConflicts() {
+  std::cout << "[Test] Radial control conflicts...\n";
+  RadialControlSet shipped;
+  shipped.activationIsGamepad = true;
+  shipped.activation = Pad::Back;
+  shipped.nextWheel = Pad::RB | Pad::RT;
+  shipped.prevWheel = Pad::LB | Pad::LT;
+  shipped.confirm = 0;
+  shipped.multiplePages = true;
+  assert(ValidateRadialControls(shipped) == RadialControlIssue::None);
+
+  RadialControlSet overlap = shipped;
+  overlap.prevWheel = Pad::LB | Pad::RT;
+  assert(ValidateRadialControls(overlap) == RadialControlIssue::NextPrevOverlap);
+
+  // A button inside the held activation chord can never be "newly pressed".
+  RadialControlSet nextHeld = shipped;
+  nextHeld.activation = Pad::Back | Pad::RB;
+  assert(ValidateRadialControls(nextHeld) == RadialControlIssue::NextIsActivation);
+
+  RadialControlSet prevHeld = shipped;
+  prevHeld.activation = Pad::Back | Pad::LT;
+  assert(ValidateRadialControls(prevHeld) == RadialControlIssue::PrevIsActivation);
+
+  RadialControlSet confirmNav = shipped;
+  confirmNav.confirm = Pad::RB;
+  assert(ValidateRadialControls(confirmNav) == RadialControlIssue::ConfirmOverlapsNav);
+
+  RadialControlSet confirmHeld = shipped;
+  confirmHeld.activation = Pad::Back | Pad::A;
+  confirmHeld.confirm = Pad::A;
+  assert(ValidateRadialControls(confirmHeld) == RadialControlIssue::ConfirmIsActivation);
+
+  // Several wheels and no way to reach them is a real dead end; one wheel is fine.
+  RadialControlSet noNav = shipped;
+  noNav.nextWheel = 0;
+  noNav.prevWheel = 0;
+  assert(ValidateRadialControls(noNav) == RadialControlIssue::NavUnavailable);
+  noNav.multiplePages = false;
+  assert(ValidateRadialControls(noNav) == RadialControlIssue::None);
+
+  // A keyboard activation cannot clash with gamepad navigation.
+  RadialControlSet keyboard = shipped;
+  keyboard.activationIsGamepad = false;
+  keyboard.activation = Pad::RB;
+  assert(ValidateRadialControls(keyboard) == RadialControlIssue::None);
+
+  const RadialControlIssue issues[] = {
+      RadialControlIssue::NextPrevOverlap,    RadialControlIssue::NextIsActivation,
+      RadialControlIssue::PrevIsActivation,   RadialControlIssue::ConfirmOverlapsNav,
+      RadialControlIssue::ConfirmIsActivation, RadialControlIssue::NavUnavailable,
+  };
+  for (const auto issue : issues) {
+    const wchar_t* text = RadialControlIssueText(issue);
+    assert(text != nullptr && text[0] != L'\0');
+  }
+  assert(RadialControlIssueText(RadialControlIssue::None)[0] == L'\0');
+  std::cout << "  -> Radial control conflicts OK\n";
+}
+
+void TestDeadzoneCalibration() {
+  std::cout << "[Test] Deadzone calibration...\n";
+  // Without real travel there is nothing to base a threshold on; refusing beats guessing.
+  assert(!RecommendDeadzone(0.01f, 0.2f).valid);
+
+  const DeadzoneRecommendation clean = RecommendDeadzone(0.02f, 1.0f);
+  assert(clean.valid);
+  assert(clean.exitDeadzone < clean.enterDeadzone);
+  assert(!clean.noisyStick);
+  // Whatever it recommends has to survive the clamp the settings actually apply,
+  // otherwise accepting it would silently change the numbers the user was shown.
+  RadialTuning cleanTuning{};
+  cleanTuning.enterDeadzone = clean.enterDeadzone;
+  cleanTuning.exitDeadzone = clean.exitDeadzone;
+  ClampRadialTuning(cleanTuning);
+  assert(cleanTuning.enterDeadzone == clean.enterDeadzone);
+  assert(cleanTuning.exitDeadzone == clean.exitDeadzone);
+
+  const DeadzoneRecommendation noisy = RecommendDeadzone(0.25f, 1.0f);
+  assert(noisy.valid);
+  assert(noisy.noisyStick);
+  assert(noisy.enterDeadzone > clean.enterDeadzone);
+  assert(noisy.exitDeadzone < noisy.enterDeadzone);
+  RadialTuning noisyTuning{};
+  noisyTuning.enterDeadzone = noisy.enterDeadzone;
+  noisyTuning.exitDeadzone = noisy.exitDeadzone;
+  ClampRadialTuning(noisyTuning);
+  assert(noisyTuning.enterDeadzone == noisy.enterDeadzone);
+  assert(noisyTuning.exitDeadzone == noisy.exitDeadzone);
+
+  // The workflow, on an injected clock.
+  DeadzoneCalibrator cal;
+  assert(!cal.running() && !cal.complete());
+  assert(cal.phaseSecondsLeft() == 0);
+  cal.Begin(0);
+  assert(cal.running());
+  assert(cal.phase() == CalibrationPhase::Resting);
+  assert(cal.phaseSecondsLeft() > 0);
+  for (uint64_t t = 0; t < DeadzoneCalibrator::kRestMs; t += 100) {
+    assert(cal.Sample(0.02f, t));
+    assert(cal.phase() == CalibrationPhase::Resting);
+  }
+  assert(cal.Sample(0.02f, DeadzoneCalibrator::kRestMs));
+  assert(cal.phase() == CalibrationPhase::Rotating);
+  const float midway = cal.progress();
+  assert(midway > 0.0f && midway < 1.0f);
+  for (uint64_t t = 0; t < DeadzoneCalibrator::kRotateMs; t += 100) {
+    assert(cal.Sample(1.0f, DeadzoneCalibrator::kRestMs + t));
+    assert(cal.phase() == CalibrationPhase::Rotating);
+  }
+  assert(!cal.Sample(1.0f, DeadzoneCalibrator::kRestMs + DeadzoneCalibrator::kRotateMs));
+  assert(cal.complete());
+  assert(!cal.running());
+  assert(cal.progress() >= 0.999f);
+  assert(cal.phaseSecondsLeft() == 0);
+  const DeadzoneRecommendation measured = cal.Result();
+  assert(measured.valid);
+  assert(measured.exitDeadzone < measured.enterDeadzone);
+  assert(measured.peak >= 1.0f);
+  assert(measured.restNoise < 0.1f);
+
+  // Cancelling leaves nothing to apply.
+  cal.Begin(0);
+  assert(cal.Sample(0.03f, 200));
+  cal.Cancel();
+  assert(!cal.running());
+  assert(!cal.complete());
+  assert(!cal.Result().valid);
+  assert(!cal.Sample(0.03f, 400));
+  std::cout << "  -> Deadzone calibration OK\n";
+}
+
+void TestWheelEditorInteraction() {
+  std::cout << "[Test] Wheel editor interaction...\n";
+  const ui::WheelBox box{20.0f, 40.0f, 400.0f, 400.0f};
+  const ui::WheelGeometry g = ui::ComputeWheelGeometry(box);
+  assert(NearF(g.cx, box.x + box.w * 0.5f));
+  assert(NearF(g.cy, box.y + box.h * 0.5f));
+  assert(g.hubRadius < g.cardRadius);
+  assert(g.cardRadius < g.outerRadius);
+  assert(g.cardW > 0.0f && g.cardH > 0.0f);
+
+  // The hub and everything outside the wheel are deliberately not sectors.
+  assert(ui::SectorAtPoint(g, g.cx, g.cy) == ui::kWheelNoSector);
+  assert(ui::SectorAtPoint(g, g.cx + g.outerRadius * 2.0f, g.cy) == ui::kWheelNoSector);
+  for (int s = 0; s < static_cast<int>(kRadialSectorCount); ++s) {
+    float px = 0.0f, py = 0.0f;
+    ui::SectorCardCenter(g, s, &px, &py);
+    assert(ui::SectorAtPoint(g, px, py) == s);
+    const ui::WheelBox card = ui::SectorCardBox(g, s);
+    assert(NearF(card.x + card.w * 0.5f, px));
+    assert(NearF(card.y + card.h * 0.5f, py));
+  }
+
+  // A press that barely moves is a click; past the threshold it becomes a drag.
+  ui::WheelEditorState state;
+  assert(!state.held());
+  state.Begin(1, 3, 42, 100.0f, 100.0f);
+  assert(state.held());
+  assert(!state.Update(102.0f, 102.0f));
+  assert(!state.dragging);
+  assert(state.Update(110.0f, 100.0f));
+  assert(state.dragging);
+  assert(NearF(state.pointerX, 110.0f));
+  state.Clear();
+  assert(!state.held());
+  assert(!state.dragging);
+  assert(!state.Update(200.0f, 200.0f));
+
+  // Drop resolution: empty target moves, occupied target swaps, anything else is a no-op.
+  assert(ui::ResolveWheelDrop(0, 3, 0, 3, false).action == ui::WheelDropAction::None);
+  assert(ui::ResolveWheelDrop(0, 3, 0, 3, true).action == ui::WheelDropAction::None);
+  const ui::WheelDrop moved = ui::ResolveWheelDrop(0, 3, 0, 4, false);
+  assert(moved.action == ui::WheelDropAction::Move);
+  assert(moved.fromSector == 3 && moved.toSector == 4);
+  assert(ui::ResolveWheelDrop(0, 3, 0, 4, true).action == ui::WheelDropAction::Swap);
+  assert(ui::ResolveWheelDrop(0, 3, 0, ui::kWheelNoSector, false).action ==
+         ui::WheelDropAction::None);
+  assert(ui::ResolveWheelDrop(0, 3, 0, static_cast<int>(kRadialSectorCount), false).action ==
+         ui::WheelDropAction::None);
+  assert(ui::ResolveWheelDrop(0, ui::kWheelNoSector, 0, 2, false).action ==
+         ui::WheelDropAction::None);
+  assert(ui::ResolveWheelDrop(0, 3, ui::kWheelNone, 2, false).action ==
+         ui::WheelDropAction::None);
+  const ui::WheelDrop crossed = ui::ResolveWheelDrop(1, 2, 3, 5, true);
+  assert(crossed.action == ui::WheelDropAction::Swap);
+  assert(crossed.fromWheel == 1 && crossed.fromSector == 2);
+  assert(crossed.toWheel == 3 && crossed.toSector == 5);
+  std::cout << "  -> Wheel editor interaction OK\n";
+}
+
+void TestProfileRadialOverrides() {
+  std::cout << "[Test] Profile radial overrides...\n";
+  Settings global{};
+  global.radial.enterDeadzone = 9000;
+  global.radial.exitDeadzone = 4000;
+  global.radial.hysteresisDeg = 5;
+  global.radial.snapDeg = 9;
+  global.radialScalePercent = 140;
+  global.radialPositionMode = 2;
+  global.radialOffsetX = 30;
+  global.radialOffsetY = -40;
+  global.radialNextWheelButtons = Pad::RB;
+  global.radialPrevWheelButtons = Pad::LB;
+  global.variantMode = VariantMode::Random;
+
+  Profile profile;
+  profile.id = L"p1";
+  profile.name = L"Ranked";
+  profile.wheels = {{L"A", {}}, {L"B", {}}, {L"C", {}}};
+
+  // Nothing opted in: every value falls through, and so does a missing profile.
+  assert(ResolveRadialTuning(global, &profile) == global.radial);
+  assert(ResolveRadialTuning(global, nullptr) == global.radial);
+  assert(ResolveRadialScalePercent(global, &profile) == 140);
+  assert(ResolveRadialScalePercent(global, nullptr) == 140);
+  assert(ResolveRadialPositionMode(global, &profile) == 2);
+  assert(ResolveRadialPositionMode(global, nullptr) == 2);
+  assert(ResolveRadialOffsetX(global, &profile) == 30);
+  assert(ResolveRadialOffsetY(global, &profile) == -40);
+  assert(ResolveRadialNextButtons(global, &profile) == Pad::RB);
+  assert(ResolveRadialNextButtons(global, nullptr) == Pad::RB);
+  assert(ResolveRadialPrevButtons(global, &profile) == Pad::LB);
+  assert(ResolveRadialPrevButtons(global, nullptr) == Pad::LB);
+  assert(ResolveRadialStartWheel(global, &profile) == 0);
+  assert(ResolveRadialStartWheel(global, nullptr) == 0);
+
+  // Each flag switches exactly its own value over to the profile.
+  profile.radial.overrideTuning = true;
+  profile.radial.tuning = {14000, 7000, 12, 4, RadialStick::Left};
+  assert(ResolveRadialTuning(global, &profile) == profile.radial.tuning);
+  assert(ResolveRadialScalePercent(global, &profile) == 140);
+
+  profile.radial.overrideScale = true;
+  profile.radial.scalePercent = 80;
+  assert(ResolveRadialScalePercent(global, &profile) == 80);
+
+  profile.radial.overridePosition = true;
+  profile.radial.positionMode = 5;
+  profile.radial.offsetX = -120;
+  profile.radial.offsetY = 90;
+  assert(ResolveRadialPositionMode(global, &profile) == 5);
+  assert(ResolveRadialOffsetX(global, &profile) == -120);
+  assert(ResolveRadialOffsetY(global, &profile) == 90);
+
+  profile.radial.overrideNav = true;
+  profile.radial.nextWheelButtons = Pad::DPadRight;
+  profile.radial.prevWheelButtons = Pad::DPadLeft;
+  assert(ResolveRadialNextButtons(global, &profile) == Pad::DPadRight);
+  assert(ResolveRadialPrevButtons(global, &profile) == Pad::DPadLeft);
+
+  // A start wheel is clamped to the pages that actually exist: a deleted page must not
+  // open the overlay on nothing.
+  profile.radial.overrideStartWheel = true;
+  profile.radial.startWheel = 1;
+  assert(ResolveRadialStartWheel(global, &profile) == 1);
+  profile.radial.startWheel = 9;
+  assert(ResolveRadialStartWheel(global, &profile) == 2);
+  profile.radial.startWheel = -3;
+  assert(ResolveRadialStartWheel(global, &profile) == 0);
+  profile.radial.startWheel = 2;
+  profile.wheels.resize(1);
+  assert(ResolveRadialStartWheel(global, &profile) == 0);
+
+  // Variant mode precedence: slot, then profile, then global.
+  QuickChatSlot slot;
+  slot.id = 1;
+  slot.messages = {L"one", L"two"};
+  slot.variantMode = kInheritVariantMode;
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::Random);
+  assert(ResolveVariantMode(global, &profile, nullptr) == VariantMode::Random);
+  profile.radial.overrideVariantMode = true;
+  profile.radial.variantMode = VariantMode::OrderedCycle;
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::OrderedCycle);
+  assert(ResolveVariantMode(global, nullptr, &slot) == VariantMode::Random);
+  slot.variantMode = static_cast<int>(VariantMode::ShuffleBag);
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::ShuffleBag);
+  // A corrupt slot value falls through instead of selecting a bogus mode.
+  slot.variantMode = 99;
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::OrderedCycle);
+  slot.variantMode = -7;
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::OrderedCycle);
+  profile.radial.overrideVariantMode = false;
+  assert(ResolveVariantMode(global, &profile, &slot) == VariantMode::Random);
+
+  // Overrides survive a save + load round trip, by value.
+  Config cfg = MakeDefaultConfig();
+  Profile& saved = cfg.profiles[0];
+  saved.radial.overrideTuning = true;
+  saved.radial.tuning = {12000, 6000, 10, 8, RadialStick::Left};
+  saved.radial.overrideScale = true;
+  saved.radial.scalePercent = 175;
+  saved.radial.overridePosition = true;
+  saved.radial.positionMode = 4;
+  saved.radial.offsetX = 66;
+  saved.radial.offsetY = -77;
+  saved.radial.overrideStartWheel = true;
+  saved.radial.startWheel = 1;
+  saved.radial.overrideNav = true;
+  saved.radial.nextWheelButtons = Pad::DPadRight;
+  saved.radial.prevWheelButtons = Pad::DPadLeft;
+  saved.radial.overrideVariantMode = true;
+  saved.radial.variantMode = VariantMode::OrderedCycle;
+  saved.wheels[0].slots[0].variantMode = static_cast<int>(VariantMode::Random);
+  saved.wheels[0].slots[1].variantMode = kInheritVariantMode;
+  cfg.settings.variantMode = VariantMode::ShuffleBag;
+  cfg.settings.radial.stick = RadialStick::Left;
+  cfg.settings.radialConfirmButtons = Pad::A;
+
+  Config loaded = MakeDefaultConfig();
+  assert(FromJson(ToJson(cfg), loaded));
+  const Profile& restored = loaded.profiles[0];
+  assert(restored.radial.overrideTuning);
+  assert(restored.radial.tuning == saved.radial.tuning);
+  assert(restored.radial.overrideScale && restored.radial.scalePercent == 175);
+  assert(restored.radial.overridePosition && restored.radial.positionMode == 4);
+  assert(restored.radial.offsetX == 66 && restored.radial.offsetY == -77);
+  assert(restored.radial.overrideStartWheel && restored.radial.startWheel == 1);
+  assert(restored.radial.overrideNav);
+  assert(restored.radial.nextWheelButtons == Pad::DPadRight);
+  assert(restored.radial.prevWheelButtons == Pad::DPadLeft);
+  assert(restored.radial.overrideVariantMode);
+  assert(restored.radial.variantMode == VariantMode::OrderedCycle);
+  assert(restored.wheels[0].slots[0].variantMode == static_cast<int>(VariantMode::Random));
+  assert(restored.wheels[0].slots[1].variantMode == kInheritVariantMode);
+  assert(loaded.settings.radial.stick == RadialStick::Left);
+  assert(loaded.settings.radialConfirmButtons == Pad::A);
+  assert(loaded.settings.variantMode == VariantMode::ShuffleBag);
+  // The restored overrides are what resolution now uses.
+  assert(ResolveRadialScalePercent(loaded.settings, &restored) == 175);
+  assert(ResolveRadialTuning(loaded.settings, &restored) == saved.radial.tuning);
+  assert(ResolveRadialStartWheel(loaded.settings, &restored) == 1);
+  assert(ResolveVariantMode(loaded.settings, &restored, &restored.wheels[0].slots[0]) ==
+         VariantMode::Random);
+  assert(ResolveVariantMode(loaded.settings, &restored, &restored.wheels[0].slots[1]) ==
+         VariantMode::OrderedCycle);
+  std::cout << "  -> Profile radial overrides OK\n";
+}
+
 void TestGamepadSystem() {
   std::cout << "[Test] Controller Input & Chord Resolution...\n";
 
@@ -888,29 +1904,29 @@ void TestGamepadSystem() {
 
   // -------------------------------------------------------------
   // I. Radial ownership
-  // Controller 2 opens radial. Controller 1 moves its stick.
-  // Controller 1 must NOT control the radial menu.
+  // Ownership routes sticks and buttons, and SDL numbers the first opened device 0, so
+  // device 0 must be a real owner rather than reading as "nothing selected".
   // -------------------------------------------------------------
   {
-    uint32_t radialOwner = 0;
-    GamepadStickState ctrl1Stick{ .rightX = 1.0f, .rightY = 0.0f, .active = true };
-    GamepadStickState ctrl2Stick{ .rightX = 0.0f, .rightY = 0.0f, .active = true };
+    GamepadDeviceId owner = kNoDevice;
+    assert(!HasDevice(owner));
 
-    // Controller 2 triggers radial menu
-    radialOwner = 2;
+    owner = 0;  // the first controller in the process opens the wheel
+    assert(HasDevice(owner));
 
-    // Radial stick query routes to radialOwner
-    auto queryRadialStick = [&](uint32_t ownerId) -> GamepadStickState {
-      if (ownerId == 2) return ctrl2Stick;
-      if (ownerId == 1) return ctrl1Stick;
-      return {};
+    GamepadStickState ownerStick{ .rightX = 0.0f, .rightY = 0.0f, .active = true };
+    GamepadStickState otherStick{ .rightX = 1.0f, .rightY = 0.0f, .active = true };
+    auto routeStick = [&](GamepadDeviceId id) -> GamepadStickState {
+      if (!HasDevice(id)) return {};
+      return id == 0 ? ownerStick : otherStick;
     };
 
-    auto stick = queryRadialStick(radialOwner);
+    auto stick = routeStick(owner);
     assert(stick.rightX == 0.0f && stick.rightY == 0.0f);
-    // Controller 1 deflection has no impact on radial owner
-    assert(ctrl1Stick.rightX == 1.0f);
-    assert(stick.rightX != ctrl1Stick.rightX);
+    // The non-owner's deflection never reaches the wheel.
+    assert(stick.rightX != otherStick.rightX);
+    // An unowned wheel reads nothing at all, instead of falling back to another pad.
+    assert(routeStick(kNoDevice).rightX == 0.0f);
     std::cout << "  -> I. Radial ownership OK\n";
   }
 
@@ -937,29 +1953,26 @@ void TestGamepadSystem() {
     assert(sm.state() == GamepadInputState::Idle);
     assert(sm.pendingChord() == 0);
 
-    // J2: Disconnect during radial menu
-    uint32_t radialOwner = 2;
-    bool radialConnected = true;
-    // Disconnect event for instance 2
-    if (radialOwner == 2) {
-      radialOwner = 0;
-      radialConnected = false;
-    }
-    assert(radialOwner == 0);
-    assert(!radialConnected); // Radial menu detects owner disconnected and cancels cleanly
+    // J2: Disconnect during the radial menu. Ownership drops to the sentinel, so stick
+    // routing goes dead instead of following another pad, and the overlay commits the
+    // sector the user had already highlighted (see test L).
+    GamepadDeviceId radialOwner = 0;
+    radialOwner = kNoDevice;  // HandleControllerRemoved for the owning instance
+    assert(!HasDevice(radialOwner));
 
-    // J3: Disconnect during bind capture
-    uint32_t captureLock = 1;
+    ui::RadialInputSnapshot snap;
+    snap.chordIsGamepad = true;
+    snap.sawChordHeld = true;
+    snap.chordHeld = false;
+    assert(ui::DecideRadial(snap) == ui::RadialDecision::Send);
+
+    // J3: Disconnect during bind capture -> lock released, nothing captured.
+    GamepadDeviceId captureLock = 1;
     bool capturing = true;
-    uint32_t captureChord = 0;
-    // Disconnect event for instance 1
-    if (captureLock == 1) {
-      captureLock = 0;
-      capturing = false;
-      captureChord = 0;
-    }
+    captureLock = kNoDevice;
+    capturing = false;
     assert(!capturing);
-    assert(captureLock == 0);
+    assert(!HasDevice(captureLock));
     std::cout << "  -> J. Disconnect handling OK\n";
   }
 
@@ -1015,35 +2028,32 @@ void TestGamepadSystem() {
   // -------------------------------------------------------------
   // L. Radial overlay lifecycle
   // The wheel opens from a posted message, so its first frames can run before the chord
-  // or its owning device is observable. It must not close until a real hold arms it.
+  // is observable. It must not close until a real hold arms it, and once armed, letting
+  // go must always commit - the release is the send.
   // -------------------------------------------------------------
   {
     using namespace chatter::ui;
     RadialInputSnapshot s;
     s.chordIsGamepad = true;
 
-    // L1: First frame, chord not yet visible and no owner published -> stay open.
-    s.ownerConnected = false;
+    // L1: First frame, chord not yet visible -> stay open.
     s.chordHeld = false;
     s.sawChordHeld = false;
     s.elapsedMs = 0;
     assert(DecideRadial(s) == RadialDecision::Keep);
-    assert(!RadialOwnerLost(s));
 
-    // L2: Chord observed held -> stay open, and ownership bookkeeping cannot override it.
+    // L2: Chord observed held -> stay open.
     s.chordHeld = true;
     s.elapsedMs = 60;
     assert(DecideRadial(s) == RadialDecision::Keep);
-    assert(!RadialOwnerLost(s));  // held input wins over a missing owner
 
-    // L3: Still held far past the grace -> still open. This is the reported bug.
-    s.ownerConnected = true;
+    // L3: Still held far past the grace -> still open.
     s.sawChordHeld = true;
     s.elapsedMs = 5000;
     assert(DecideRadial(s) == RadialDecision::Keep);
-    assert(!RadialOwnerLost(s));
 
-    // L4: Released after a genuine hold -> commit the highlighted segment.
+    // L4: Released after a genuine hold -> commit the highlighted segment. This is the
+    // reported bug: a release that produced nothing at all.
     s.chordHeld = false;
     assert(DecideRadial(s) == RadialDecision::Send);
 
@@ -1052,21 +2062,63 @@ void TestGamepadSystem() {
     s.elapsedMs = kRadialChordArmGraceMs + 1;
     assert(DecideRadial(s) == RadialDecision::Cancel);
 
-    // L6: Owner disconnects mid-hold after arming -> clean cancel.
-    s.ownerConnected = false;
-    s.sawChordHeld = true;
-    s.chordHeld = false;
-    assert(RadialOwnerLost(s));
+    // L6: Still inside the grace with nothing held yet -> keep waiting.
+    s.elapsedMs = kRadialChordArmGraceMs;
+    assert(DecideRadial(s) == RadialDecision::Keep);
 
     // L7: Preview and keyboard activation never auto-close on chord state.
+    s.sawChordHeld = false;
+    s.elapsedMs = 10000;
     s.previewMode = true;
     assert(DecideRadial(s) == RadialDecision::Keep);
-    assert(!RadialOwnerLost(s));
     s.previewMode = false;
     s.chordIsGamepad = false;
     assert(DecideRadial(s) == RadialDecision::Keep);
-    assert(!RadialOwnerLost(s));
     std::cout << "  -> L. Radial overlay lifecycle OK\n";
+  }
+
+  // -------------------------------------------------------------
+  // M. Chord release while unrelated button held (e.g. RT throttle)
+  // Configured: Touchpad (RadialMenu)
+  // Input: RT held, Touchpad down -> resolves Touchpad
+  //        Touchpad released while RT still held -> transitions to Held (not stuck in Resolved)
+  //        Touchpad pressed again while RT still held -> resolves Touchpad again!
+  // -------------------------------------------------------------
+  {
+    GamepadMatcher matcher({
+      {Pad::Touchpad, HotkeyKind::RadialMenu}
+    });
+    GamepadStateMachine sm(50);
+    auto t0 = std::chrono::steady_clock::now();
+
+    // 1. Throttle (RT) pressed first from idle
+    auto ev1 = sm.Update(Pad::RT, t0, matcher);
+    assert(!ev1.fired);
+    assert(sm.state() == GamepadInputState::Held);
+
+    // 2. While RT held, Touchpad pressed -> resolves Touchpad binding
+    auto ev2 = sm.Update(Pad::RT | Pad::Touchpad, t0 + std::chrono::milliseconds(20), matcher);
+    assert(ev2.fired);
+    assert(ev2.binding.buttons == Pad::Touchpad);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // 3. Touchpad released, but RT remains held!
+    auto ev3 = sm.Update(Pad::RT, t0 + std::chrono::milliseconds(200), matcher);
+    assert(!ev3.fired);
+    // State MUST NOT remain stuck in Resolved: it transitions to Held!
+    assert(sm.state() == GamepadInputState::Held);
+
+    // 4. While RT still held, Touchpad pressed again -> fires Touchpad again!
+    auto ev4 = sm.Update(Pad::RT | Pad::Touchpad, t0 + std::chrono::milliseconds(400), matcher);
+    assert(ev4.fired);
+    assert(ev4.binding.buttons == Pad::Touchpad);
+    assert(sm.state() == GamepadInputState::Resolved);
+
+    // 5. Release all -> Idle
+    auto ev5 = sm.Update(0, t0 + std::chrono::milliseconds(600), matcher);
+    assert(!ev5.fired);
+    assert(sm.state() == GamepadInputState::Idle);
+    std::cout << "  -> M. Chord release while unrelated button held OK\n";
   }
 
   std::cout << "  -> ALL Gamepad Input Tests PASSED!\n";
@@ -1077,13 +2129,27 @@ int wmain() {
   std::cout << "=== Chatter Smoke Test Suite ===\n";
   TestStringUtil();
   TestJson();
+  TestCredentialStore();
   TestKeyNames();
   TestConfigAndProfiles();
   TestFullBackupExportImport();
+  TestPackExportImport();
   TestLegacyConfigMigration();
+  TestOpponentTemplates();
   TestQuickChatManagerTestMode();
   TestMessageVariantSelection();
   TestGamepadSystem();
+  TestRadialAngleMapping();
+  TestRadialHysteresis();
+  TestRadialDeadzones();
+  TestRadialRapidTransitions();
+  TestVariantModes();
+  TestSectorCooldownState();
+  TestVariantPreviewLock();
+  TestRadialControlConflicts();
+  TestDeadzoneCalibration();
+  TestWheelEditorInteraction();
+  TestProfileRadialOverrides();
   std::cout << "=== ALL TESTS PASSED! ===\n";
   return 0;
 }
