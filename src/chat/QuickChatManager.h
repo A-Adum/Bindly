@@ -79,6 +79,8 @@ struct TriggerResult {
 struct MessagePreview {
   bool         valid = false;
   std::wstring text;
+  // Shown in the radial footer when a dynamic slot has no sendable variants.
+  std::wstring unavailableReason;
   size_t       variantIndex = 0;
   size_t       variantCount = 0;  // sendable variants, not raw list size
 };

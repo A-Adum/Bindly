@@ -60,7 +60,7 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
 
   const size_t slotCount = profile ? ProfileSlotCount(*profile) : 0;
-  const float contentHeight = outputHeight + 680.0f + std::max(30.0f, notesHeight) + static_cast<float>(slotCount) * 66.0f;
+  const float contentHeight = outputHeight + 850.0f + std::max(30.0f, notesHeight) + static_cast<float>(slotCount) * 66.0f;
   const float scroll = ui.BeginScroll(Hash("test.scroll"), area, contentHeight);
   float y = area.y - scroll;
 
@@ -80,6 +80,32 @@ void TestPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
           (ctx.chat.lastBlockText().empty() ? L"" : L"  ·  " + ctx.chat.lastBlockText()),
           {FontRole::Small, theme::kTextDim});
   y += 30.0f;
+
+  // A connected TCP socket is not proof that UpdateState packets are being
+  // decoded. Show roster and rank-provider readiness independently so a
+  // disabled exporter cannot masquerade as a quick-chat input failure.
+  const auto live = ctx.opponents.Snapshot();
+  ui.SectionLabel({area.x, y, area.w - 10.0f, 24.0f}, L"LIVE OPPONENT DATA");
+  y += 26.0f;
+  ui.Text({area.x, y, innerWidth, 24.0f},
+          L"Stats API: " + std::wstring(live.statsConnected ? L"connected" : L"offline") +
+          L"  ·  Team: " + (live.localTeamKnown ? std::to_wstring(live.localTeam) : L"unknown") +
+          L"  ·  Opponents: " + std::to_wstring(live.opponents.size()),
+          {FontRole::Small, live.localTeamKnown ? theme::kSuccess : theme::kWarning});
+  y += 24.0f;
+  ui.Text({area.x, y, innerWidth, 24.0f},
+          L"Rank API: " + std::wstring(live.rankLookupConfigured ? L"configured" : L"NOT configured") +
+          L"  ·  Playlist: " + game::OpponentContext::PlaylistName(live.playlistId),
+          {FontRole::Small, live.rankLookupConfigured ? theme::kSuccess : theme::kWarning});
+  y += 24.0f;
+  ui.Text({area.x, y, innerWidth, 28.0f},
+          live.status.empty() ? L"No live status yet" : live.status,
+          {FontRole::Small, theme::kTextDim});
+  y += 28.0f;
+  ui.Text({area.x, y, innerWidth, 55.0f},
+          L"If offline: enable PacketSendRate=10 and Port=49123 in Rocket League's TAGame\\Config\\TAStatsAPI.ini, then restart the game. Names require the roster; ranks/MMR additionally require CHATTER_RANK_API_URL.",
+          {FontRole::Small, theme::kTextDim, Align::Left, true, true});
+  y += 60.0f;
 
   // Test notes / event history
   ui.SectionLabel({area.x, y, area.w - 10.0f, 26.0f}, L"TEST EXECUTION LOG");

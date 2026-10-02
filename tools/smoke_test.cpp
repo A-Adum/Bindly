@@ -19,6 +19,7 @@
 #include "game/RocketLeagueWindow.h"
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
+#include "game/StatsApiPayload.h"
 #include "chat/SmartChatRules.h"
 #include "input/GamepadDefs.h"
 #include "input/GamepadMatcher.h"
@@ -679,6 +680,40 @@ void TestLegacyConfigMigration() {
 
 void TestOpponentTemplates() {
   std::cout << "[Test] Dynamic opponent templates...\n";
+  // The documented object and the actual TCP encoded-string representations of
+  // UpdateState.Data must decode to the same live roster.
+  auto tick = json::Value::Object();
+  auto players = json::Value::Array();
+  auto opponent = json::Value::Object();
+  opponent.set(L"Name", json::Value(L"ExampleOpponent"));
+  opponent.set(L"PrimaryId", json::Value(L"Epic|abc|0"));
+  opponent.set(L"TeamNum", json::Value(1));
+  players.push(std::move(opponent));
+  tick.set(L"Players", std::move(players));
+  auto game = json::Value::Object();
+  game.set(L"PlaylistId", json::Value(11));
+  game.set(L"bHasTarget", json::Value(true));
+  auto target = json::Value::Object();
+  target.set(L"TeamNum", json::Value(0));
+  game.set(L"Target", std::move(target));
+  tick.set(L"Game", std::move(game));
+  auto envelope = json::Value::Object();
+  std::wstring error;
+  envelope.set(L"Data", tick);
+  auto parsed = game::DecodeStatsApiPayload(envelope, &error);
+  assert(error.empty() && parsed[L"Players"].size() == 1);
+  assert(parsed[L"Game"][L"Target"][L"TeamNum"].asInt(-1) == 0);
+  envelope.set(L"Data", json::Value(Utf8ToWide(json::serialize(tick, false))));
+  parsed = game::DecodeStatsApiPayload(envelope, &error);
+  assert(error.empty() && parsed[L"Players"].size() == 1);
+  assert(parsed[L"Players"][0][L"Name"].asString() == L"ExampleOpponent");
+  envelope.set(L"Data", json::Value(L"{broken JSON"));
+  assert(!game::DecodeStatsApiPayload(envelope, &error).isObject() && !error.empty());
+  envelope.set(L"Data", json::Value(L"[]"));
+  assert(!game::DecodeStatsApiPayload(envelope, &error).isObject() && !error.empty());
+  envelope.set(L"Data", json::Value{});
+  assert(!game::DecodeStatsApiPayload(envelope, &error).isObject() && !error.empty());
+
 
   game::OpponentPlayer player;
   player.name = L"TrashTalker";

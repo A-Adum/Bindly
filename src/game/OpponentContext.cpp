@@ -16,6 +16,7 @@
 #include "core/Json.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
+#include "game/StatsApiPayload.h"
 #include "net/OpponentRankConfig.h"
 
 namespace chatter::game {
@@ -344,10 +345,20 @@ void OpponentContext::ProcessPacket(std::string_view text) {
     return;
   }
   if (event != L"UpdateState") return;
-  const auto& data = root[L"Data"];
+  // The live TCP API may deliver Data as a JSON-encoded string, even though the
+  // documentation shows an object. Rejecting that representation left every
+  // opponent selector permanently empty while the socket was "connected".
+  const auto data = DecodeStatsApiPayload(root, &parseError);
+  if (!parseError.empty()) {
+    LogWarn(L"game", L"Stats API UpdateState: %ls", parseError.c_str());
+    return;
+  }
   const auto& playersValue = data[L"Players"];
   const auto& gameValue = data[L"Game"];
-  if (!data.isObject() || !playersValue.isArray() || !gameValue.isObject()) return;
+  if (!data.isObject() || !playersValue.isArray() || !gameValue.isObject()) {
+    LogWarn(L"game", L"Stats API UpdateState: unexpected Data / Players / Game shape");
+    return;
+  }
 
   std::wstring matchGuid = data[L"MatchGuid"].asString();
   const int playlistId = gameValue[L"PlaylistId"].asInt(0);

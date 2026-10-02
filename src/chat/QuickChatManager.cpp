@@ -21,6 +21,27 @@ std::wstring CurrentTimeStr() {
   swprintf_s(buf, L"%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
   return buf;
 }
+
+std::wstring LiveDataError(const QuickChatSlot& slot, const game::OpponentSnapshot& snapshot) {
+  if (!snapshot.statsConnected)
+    return L"Stats API offline: enable PacketSendRate and restart Rocket League";
+  if (!snapshot.localTeamKnown)
+    return snapshot.status.empty() ? L"Waiting to identify your team" : snapshot.status;
+  if (slot.opponentTarget != OpponentTarget::None && snapshot.opponents.empty())
+    return L"No live opponents found yet";
+  if ((slot.opponentTarget == OpponentTarget::HighestRanked ||
+       slot.opponentTarget == OpponentTarget::LowestRanked) &&
+      std::none_of(snapshot.opponents.begin(), snapshot.opponents.end(),
+                   [](const game::OpponentPlayer& p) { return p.mmr >= 0; }))
+    return snapshot.rankLookupConfigured ? L"Opponent MMR not available yet"
+                                         : L"Highest/lowest target needs a configured rank API";
+  if (slot.opponentTarget != OpponentTarget::None &&
+      !game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget))
+    return L"Selected opponent is not in the live roster";
+  if (!snapshot.rankLookupConfigured)
+    return L"No message resolved; rank API is not configured";
+  return L"No matching rule or usable fallback; check rank data";
+}
 }  // namespace
 const wchar_t* BlockReasonText(BlockReason r) {
   switch (r) {
@@ -142,7 +163,10 @@ MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
   Settings settings = config_.settings();
   ClampSettings(settings);
   const auto pool = BuildPool(*slot, settings);
-  if (pool.candidates.empty()) return out;
+  if (pool.candidates.empty()) {
+    if (pool.dynamic) out.unavailableReason = LiveDataError(*slot, opponents_.Snapshot());
+    return out;
+  }
   out.variantCount = pool.candidates.size();
   std::vector<size_t> indices;
   for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
@@ -239,8 +263,15 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   // Match ordered rules against one live snapshot. Ineligible rules fall through
   // to the original slot variants, which remain backwards-compatible fallback text.
   const auto pool = BuildPool(*slot, settings);
-  if (pool.candidates.empty())
+  if (pool.candidates.empty()) {
+    if (pool.dynamic) {
+      // The generic block reason previously made a missing Stats API, empty
+      // roster and absent rank provider look identical to the user.
+      const auto detail = LiveDataError(*slot, opponents_.Snapshot());
+      LogWarn(L"chat", L"Slot %u (%ls): %ls", slotId, slot->name.c_str(), detail.c_str());
+    }
     return block(pool.dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
+  }
   std::vector<size_t> indices;
   for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
   const auto locked = previewLock_.find(slotId);

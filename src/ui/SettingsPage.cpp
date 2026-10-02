@@ -42,6 +42,15 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   }
   r += L"\n";
 
+  const auto live = ctx.opponents.Snapshot();
+  r += L"[Live Opponent API]\n";
+  r += L"Stats API Connected: " + std::wstring(live.statsConnected ? L"Yes" : L"No") + L"\n";
+  r += L"Local Team Detected: " + std::wstring(live.localTeamKnown ? L"Yes" : L"No") + L"\n";
+  r += L"Playlist: " + std::to_wstring(live.playlistId) + L"\n";
+  r += L"Opponent Count: " + std::to_wstring(live.opponents.size()) + L"\n";
+  r += L"Rank Provider Configured: " + std::wstring(live.rankLookupConfigured ? L"Yes" : L"No") + L"\n";
+  r += L"Live Status: " + live.status + L"\n\n";
+
   // Profiles & Binds
   r += L"[Profiles & Bindings]\n";
   const auto* active = ctx.config.activeProfile();

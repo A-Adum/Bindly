@@ -619,7 +619,8 @@ void RadialWindow::Paint() {
     // The exact outgoing line, quoted, resolved once on sector entry and locked. This is
     // the whole promise of the overlay: what is on screen is what gets typed.
     std::wstring body = preview_.valid ? L"\u201C" + preview_.text + L"\u201D"
-                                       : slot.primaryMessage();
+                                       : (preview_.unavailableReason.empty() ? slot.primaryMessage()
+                                                                            : preview_.unavailableReason);
     if (body.size() > 76) body = body.substr(0, 75) + L"…";
     D2D1_RECT_F bodyRect = D2D1::RectF(cx - 80 * scale, cy - 28 * scale, cx + 80 * scale, cy + 22 * scale);
     ComPtr<IDWriteTextLayout> layout;
@@ -651,10 +652,15 @@ void RadialWindow::Paint() {
         hintBrush = brushWarning.get();
         break;
       default:
-        hint = preview_.variantCount > 1
-                   ? L"Release to send · variant " + std::to_wstring(preview_.variantIndex + 1) +
-                         L" of " + std::to_wstring(preview_.variantCount)
-                   : std::wstring(L"Release to send");
+        if (!preview_.valid && !preview_.unavailableReason.empty()) {
+          hint = L"Cannot send · check Stats API / rank source";
+          hintBrush = brushWarning.get();
+        } else {
+          hint = preview_.variantCount > 1
+                     ? L"Release to send · variant " + std::to_wstring(preview_.variantIndex + 1) +
+                           L" of " + std::to_wstring(preview_.variantCount)
+                     : std::wstring(L"Release to send");
+        }
         break;
     }
     D2D1_RECT_F hintRect = D2D1::RectF(cx - 80 * scale, cy + 26 * scale, cx + 80 * scale, cy + 48 * scale);
