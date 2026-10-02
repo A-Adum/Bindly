@@ -53,7 +53,15 @@ OpponentTemplateResult ResolveOpponentTemplate(std::wstring_view input,
     return out;
   }
   if (!opponent) {
-    out.error = L"No live opponent is available for this slot";
+    // Playlist is match-level metadata and does not require an opponent target.
+    std::wstring playlistOnly(input);
+    ReplaceAll(playlistOnly, L"{playlist}", game::OpponentContext::PlaylistName(playlistId));
+    if (!HasOpponentPlaceholders(playlistOnly)) {
+      out.valid = true;
+      out.text = std::move(playlistOnly);
+    } else {
+      out.error = L"No live opponent is available for this slot";
+    }
     return out;
   }
 

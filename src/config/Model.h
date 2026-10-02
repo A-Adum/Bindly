@@ -195,6 +195,22 @@ struct ProfileRadialOverrides {
   bool         overrideVariantMode = false;
   VariantMode  variantMode = VariantMode::ShuffleBag;
 };
+// Ordered, user-authored rules select a message pool based on the optional live
+// opponent and playlist. Every message still requires an explicit radial activation.
+// First matching rule wins; the slot's ordinary messages are the fallback.
+enum class SmartRuleCondition : int {
+  Always = 0, Playlist = 1, RankAvailable = 2, RankUnavailable = 3,
+  MmrAtLeast = 4, MmrAtMost = 5, TierAtLeast = 6, TierAtMost = 7,
+};
+constexpr size_t kMaxSmartChatRules = 8;
+constexpr size_t kMaxSmartRuleVariants = 8;
+struct SmartChatRule {
+  SmartRuleCondition condition = SmartRuleCondition::Always;
+  int value = 0;       // Playlist ID, MMR, or rank tier, depending on condition.
+  int playlistId = 0;  // Optional additional filter (0 = any known/unknown playlist).
+  std::vector<std::wstring> messages;
+};
+
 // A quick chat occupies one sector of one radial wheel. Quick chats are intentionally NOT
 // individually bindable; the radial menu is the only way to send them, so a profile can
 // hold far more messages than a keyboard could ever bind.
@@ -212,10 +228,17 @@ struct QuickChatSlot {
   // When set, placeholders such as {name}, {rank} and {mmr} are resolved from the
   // current opponent roster at preview time. Sending remains entirely user-triggered.
   OpponentTarget            opponentTarget = OpponentTarget::None;
+  std::vector<SmartChatRule> smartRules;  // evaluated in order; messages above are fallback
 
   // First non-empty variant, or an empty string. Used for previews and list rows.
   const std::wstring& primaryMessage() const;
-  bool                hasMessage() const { return !primaryMessage().empty(); }
+  bool hasMessage() const {
+    if (!primaryMessage().empty()) return true;
+    for (const auto& rule : smartRules)
+      for (const auto& message : rule.messages)
+        if (!message.empty()) return true;
+    return false;
+  }
   size_t              variantCount() const { return messages.size(); }
 };
 

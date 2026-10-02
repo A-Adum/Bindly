@@ -19,6 +19,7 @@
 #include "game/RocketLeagueWindow.h"
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
+#include "chat/SmartChatRules.h"
 #include "input/GamepadDefs.h"
 #include "input/GamepadMatcher.h"
 #include "input/GamepadState.h"
@@ -708,6 +709,9 @@ void TestOpponentTemplates() {
   assert(resolved.valid);
   assert(resolved.text == L"TrashTalker is Diamond III Division II at 1038 MMR in 2v2 on Epic");
 
+  const auto playlistOnly = ResolveOpponentTemplate(L"Playing {playlist}", nullptr, 11);
+  assert(playlistOnly.valid && playlistOnly.text == L"Playing 2v2");
+
   // Static variants remain valid without live opponent data.
   const auto fixed = ResolveOpponentTemplate(L"What a save!", nullptr, 11);
   assert(fixed.valid && fixed.text == L"What a save!");
@@ -745,6 +749,57 @@ void TestOpponentTemplates() {
   assert(legacy.opponentTarget == OpponentTarget::None);
 
   std::cout << "  -> Dynamic opponent templates OK\n";
+}
+
+void TestSmartChatRules() {
+  std::cout << "[Test] Smart chat rules...\n";
+  QuickChatSlot slot;
+  slot.id = 123;
+  slot.messages = {L"No condition matched"};
+  slot.opponentTarget = OpponentTarget::Opponent1;
+  SmartChatRule diamond;
+  diamond.condition = SmartRuleCondition::TierAtMost;
+  diamond.value = 15;  // Diamond III or below
+  diamond.playlistId = 11;
+  diamond.messages = {L"Diamond-specific: {name}", L"Other diamond line"};
+  SmartChatRule ssl;
+  ssl.condition = SmartRuleCondition::TierAtLeast;
+  ssl.value = 22;
+  ssl.playlistId = 11;
+  ssl.messages = {L"SSL: {name}"};
+  SmartChatRule unknown;
+  unknown.condition = SmartRuleCondition::RankUnavailable;
+  unknown.messages = {L"No rank yet"};
+  slot.smartRules = {diamond, ssl, unknown};
+
+  assert(SelectSmartRule(slot, {11, true, true, 900, 14}) == 0);
+  assert(SelectSmartRule(slot, {11, true, true, 3002, 22}) == 1);
+  assert(SelectSmartRule(slot, {13, true, true, 3002, 22}) == kFallbackSmartRule);
+  assert(SelectSmartRule(slot, {11, true, false, -1, -1}) == 2);
+  assert(SelectSmartRule(slot, {11, false, false, -1, -1}) == kFallbackSmartRule);
+  assert(SmartRuleMessages(slot, 0).size() == 2);
+  assert(SmartRuleMessages(slot, kFallbackSmartRule) == slot.messages);
+
+  slot.smartRules.insert(slot.smartRules.begin(), {SmartRuleCondition::Always, 0, 0, {L"first"}});
+  assert(SelectSmartRule(slot, {11, true, true, 3002, 22}) == 0);
+  slot.smartRules.erase(slot.smartRules.begin());
+  assert(slot.hasMessage());
+  QuickChatSlot ruleOnly = slot;
+  ruleOnly.messages.clear();
+  assert(ruleOnly.hasMessage());  // Rule-only wheel sectors must stay selectable.
+
+  QuickChatSlot restored;
+  assert(FromJson(ToJson(slot), restored));
+  assert(restored.smartRules.size() == 3);
+  assert(restored.smartRules[0].playlistId == 11);
+  assert(restored.smartRules[0].condition == SmartRuleCondition::TierAtMost);
+  assert(restored.smartRules[0].messages[0] == diamond.messages[0]);
+  assert(SelectSmartRule(restored, {11, true, true, 3002, 22}) == 1);
+  SmartChatRule invalid;
+  invalid.condition = static_cast<SmartRuleCondition>(99);
+  invalid.messages = {L"Never send invalid condition"};
+  assert(!SmartRuleMatches(invalid, {11, true, true, 3002, 22}));
+  std::cout << "  -> Smart chat rules OK\n";
 }
 
 void TestQuickChatManagerTestMode() {
@@ -2143,6 +2198,7 @@ int wmain() {
   TestPackExportImport();
   TestLegacyConfigMigration();
   TestOpponentTemplates();
+  TestSmartChatRules();
   TestQuickChatManagerTestMode();
   TestMessageVariantSelection();
   TestGamepadSystem();

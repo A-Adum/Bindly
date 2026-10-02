@@ -78,6 +78,20 @@ Value ToJson(const QuickChatSlot& slot) {
   if (slot.variantMode >= 0) v.set(L"variantMode", Value(slot.variantMode));
   if (slot.opponentTarget != OpponentTarget::None)
     v.set(L"opponentTarget", Value(static_cast<int>(slot.opponentTarget)));
+  if (!slot.smartRules.empty()) {
+    auto rules = Value::Array();
+    for (const auto& rule : slot.smartRules) {
+      auto r = Value::Object();
+      r.set(L"condition", Value(static_cast<int>(rule.condition)));
+      r.set(L"value", Value(rule.value));
+      if (rule.playlistId) r.set(L"playlistId", Value(rule.playlistId));
+      auto variants = Value::Array();
+      for (const auto& message : rule.messages) variants.push(Value(message));
+      r.set(L"messages", std::move(variants));
+      rules.push(std::move(r));
+    }
+    v.set(L"smartRules", std::move(rules));
+  }
   return v;
 }
 Value ToJson(const QuickChatWheel& wheel) {
@@ -215,6 +229,26 @@ bool FromJson(const Value& v, QuickChatSlot& out) {
                         opponentTarget <= static_cast<int>(OpponentTarget::HighestRanked))
                            ? static_cast<OpponentTarget>(opponentTarget)
                            : OpponentTarget::None;
+  out.smartRules.clear();
+  if (v[L"smartRules"].isArray()) {
+    for (const auto& entry : v[L"smartRules"].items()) {
+      if (!entry.isObject() || out.smartRules.size() >= kMaxSmartChatRules) continue;
+      SmartChatRule rule;
+      int condition = -1;
+      Read(entry, L"condition", condition);
+      if (condition < 0 || condition > static_cast<int>(SmartRuleCondition::TierAtMost)) continue;
+      rule.condition = static_cast<SmartRuleCondition>(condition);
+      Read(entry, L"value", rule.value);
+      Read(entry, L"playlistId", rule.playlistId);
+      if (entry[L"messages"].isArray()) {
+        for (const auto& text : entry[L"messages"].items()) {
+          if (text.isString() && rule.messages.size() < kMaxSmartRuleVariants)
+            rule.messages.push_back(text.asString());
+        }
+      }
+      out.smartRules.push_back(std::move(rule));
+    }
+  }
   int channel = static_cast<int>(out.channel); Read(v,L"channel",channel);
   out.channel = channel >= 0 && channel <= 2 ? static_cast<ChatChannel>(channel) : ChatChannel::All;
   return true;
@@ -498,6 +532,20 @@ void SanitizeProfile(Profile& p) {
       if (static_cast<int>(slot.opponentTarget) < static_cast<int>(OpponentTarget::None) ||
           static_cast<int>(slot.opponentTarget) > static_cast<int>(OpponentTarget::HighestRanked))
         slot.opponentTarget = OpponentTarget::None;
+      if (slot.smartRules.size() > kMaxSmartChatRules) slot.smartRules.resize(kMaxSmartChatRules);
+      std::erase_if(slot.smartRules, [](const SmartChatRule& rule) {
+        return static_cast<int>(rule.condition) < 0 ||
+               static_cast<int>(rule.condition) > static_cast<int>(SmartRuleCondition::TierAtMost);
+      });
+      for (auto& rule : slot.smartRules) {
+        rule.value = std::clamp(rule.value, 0, 5000);
+        rule.playlistId = std::clamp(rule.playlistId, 0, 1024);
+        if (rule.condition == SmartRuleCondition::TierAtLeast ||
+            rule.condition == SmartRuleCondition::TierAtMost) rule.value = std::clamp(rule.value, 0, 22);
+        for (auto& message : rule.messages) { message = SanitizeMessage(message); BoundText(message,500); }
+        std::erase_if(rule.messages, [](const std::wstring& m) { return m.empty(); });
+        if (rule.messages.size() > kMaxSmartRuleVariants) rule.messages.resize(kMaxSmartRuleVariants);
+      }
     }
   }
   p.nextSlotId = unused();

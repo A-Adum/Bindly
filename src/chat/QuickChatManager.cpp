@@ -77,40 +77,51 @@ void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LO
 void QuickChatManager::Notify(ChatterEvent tag, uint32_t slot) {
   if (uiWindow_) PostMessageW(uiWindow_, WM_CHATTER_EVENT, static_cast<WPARAM>(tag), slot);
 }
-std::optional<std::wstring> QuickChatManager::ResolveSlotMessage(const QuickChatSlot& slot,
-                                                                 size_t variantIndex,
-                                                                 uint64_t* contextRevision,
-                                                                 std::wstring* error) const {
-  if (contextRevision) *contextRevision = 0;
-  if (error) error->clear();
-  if (variantIndex >= slot.messages.size()) return std::nullopt;
-  const auto& raw = slot.messages[variantIndex];
-  const bool hasTokens = HasOpponentPlaceholders(raw);
-  if (!hasTokens && slot.opponentTarget == OpponentTarget::None) return raw;
-
+QuickChatManager::ResolvedPool QuickChatManager::BuildPool(
+    const QuickChatSlot& slot, const Settings& settings) const {
+  ResolvedPool pool;
+  // Only one read per activation: never mix data from two roster revisions.
   const auto snapshot = opponents_.Snapshot();
-  if (contextRevision) *contextRevision = snapshot.revision;
   const auto target = game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget);
-  const auto resolved = ResolveOpponentTemplate(raw, target ? &*target : nullptr, snapshot.playlistId);
-  if (!resolved.valid) {
-    if (error) *error = resolved.error;
-    return std::nullopt;
+  const SmartChatContext context{snapshot.playlistId, target.has_value(),
+                                 target && target->hasRank(), target ? target->mmr : -1,
+                                 target ? target->tier : -1};
+  pool.dynamic = slot.opponentTarget != OpponentTarget::None || !slot.smartRules.empty();
+  // Ordered rules: a matching rule whose messages cannot currently be resolved
+  // (e.g. rank is known but the MMR placeholder is still missing) is skipped.
+  // The original messages are the final fallback in every case.
+  auto collect = [&](const std::vector<std::wstring>& source) {
+    pool.candidates.clear();
+    for (size_t i = 0; i < source.size(); ++i) {
+      const auto& raw = source[i];
+      const bool tokens = HasOpponentPlaceholders(raw);
+      if (tokens) pool.dynamic = true;
+      const auto resolved = tokens
+          ? ResolveOpponentTemplate(raw, target ? &*target : nullptr, snapshot.playlistId)
+          : OpponentTemplateResult{true, raw, {}};
+      if (!resolved.valid || resolved.text.empty() ||
+          SanitizeMessage(resolved.text) != resolved.text ||
+          CodePointCount(resolved.text) > static_cast<size_t>(settings.maxMessageLength)) continue;
+      try { (void)WideToUtf8(resolved.text); } catch (...) { continue; }
+      pool.candidates.push_back({i, raw, resolved.text});
+    }
+    return !pool.candidates.empty();
+  };
+  bool found = false;
+  for (size_t i = 0; i < slot.smartRules.size(); ++i) {
+    if (!SmartRuleMatches(slot.smartRules[i], context)) continue;
+    if (collect(slot.smartRules[i].messages)) {
+      pool.ruleIndex = i;
+      found = true;
+      break;
+    }
   }
-  return resolved.text;
-}
-
-std::vector<size_t> QuickChatManager::SendableVariants(const QuickChatSlot& slot,
-                                                       const Settings& settings) const {
-  std::vector<size_t> sendable;
-  sendable.reserve(slot.messages.size());
-  for (size_t i = 0; i < slot.messages.size(); ++i) {
-    const auto candidate = ResolveSlotMessage(slot, i);
-    if (!candidate || candidate->empty() || SanitizeMessage(*candidate) != *candidate) continue;
-    if (CodePointCount(*candidate) > static_cast<size_t>(settings.maxMessageLength)) continue;
-    try { (void)WideToUtf8(*candidate); } catch (...) { continue; }
-    sendable.push_back(i);
+  if (!found) {
+    pool.ruleIndex = kFallbackSmartRule;
+    collect(slot.messages);
   }
-  return sendable;
+  if (pool.dynamic) pool.opponentRevision = snapshot.revision;
+  return pool;
 }
 std::wstring QuickChatManager::CooldownKey(uint32_t slotId) const {
   const auto* profile = config_.activeProfile();
@@ -130,40 +141,37 @@ MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
   if (!slot) return out;
   Settings settings = config_.settings();
   ClampSettings(settings);
-  const auto sendable = SendableVariants(*slot, settings);
-  if (sendable.empty()) return out;
-  out.variantCount = sendable.size();
+  const auto pool = BuildPool(*slot, settings);
+  if (pool.candidates.empty()) return out;
+  out.variantCount = pool.candidates.size();
+  std::vector<size_t> indices;
+  for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
 
-  // Lock both the variant and the expanded opponent text. If the live roster/rank
-  // revision changes while the sector is held, resolve a fresh preview instead of ever
-  // sending a different player/rank from the text the user saw.
-  const auto currentOpponentRevision = opponents_.Snapshot().revision;
+  // The locked preview includes the selected rule AND the live snapshot revision.
+  // If either changes, the old wording cannot accidentally be sent to a new target.
   const auto locked = previewLock_.find(slotId);
-  size_t chosen = kNoPreviousVariant;
-  if (locked != previewLock_.end() &&
-      std::find(sendable.begin(), sendable.end(), locked->second.variantIndex) != sendable.end() &&
-      locked->second.variantIndex < slot->messages.size() &&
-      locked->second.sourceTemplate == slot->messages[locked->second.variantIndex] &&
-      (locked->second.opponentRevision == 0 ||
-       locked->second.opponentRevision == currentOpponentRevision)) {
-    chosen = locked->second.variantIndex;
-    out.text = locked->second.resolvedText;
+  const auto same = locked == previewLock_.end() ? pool.candidates.end() :
+      std::find_if(pool.candidates.begin(), pool.candidates.end(), [&](const ResolvedMessage& candidate) {
+        return candidate.index == locked->second.variantIndex &&
+               candidate.source == locked->second.sourceTemplate &&
+               candidate.text == locked->second.resolvedText &&
+               pool.ruleIndex == locked->second.ruleIndex &&
+               pool.opponentRevision == locked->second.opponentRevision;
+      });
+  if (same != pool.candidates.end()) {
+    out.variantIndex = same->index;
+    out.text = same->text;
   } else {
-    chosen = PickVariant(slotId, sendable);
-    uint64_t revision = 0;
-    auto resolved = ResolveSlotMessage(*slot, chosen, &revision);
-    if (!resolved) return out;
-    PreviewLock lock;
-    lock.variantIndex = chosen;
-    lock.sourceTemplate = slot->messages[chosen];
-    lock.resolvedText = *resolved;
-    lock.opponentRevision = revision;
-    previewLock_[slotId] = std::move(lock);
-    out.text = *resolved;
+    const size_t picked = PickVariant(slotId, indices);
+    const auto found = std::find_if(pool.candidates.begin(), pool.candidates.end(),
+                                    [&](const ResolvedMessage& item) { return item.index == picked; });
+    if (found == pool.candidates.end()) return out;
+    previewLock_[slotId] = PreviewLock{found->index, pool.ruleIndex, found->source,
+                                       found->text, pool.opponentRevision};
+    out.variantIndex = found->index;
+    out.text = found->text;
   }
-
   out.valid = true;
-  out.variantIndex = chosen;
   return out;
 }
 void QuickChatManager::ReleasePreview(uint32_t slotId) { previewLock_.erase(slotId); }
@@ -228,37 +236,33 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   // Radial menu is the only production path that can produce keyboard output.
   if (!test && source != TriggerSource::Radial)
     return block(BlockReason::GameNotForeground);
-  // A slot holds interchangeable phrasings. Collect the ones that are actually sendable,
-  // then pick one, so a single over-long or unencodable variant does not block the slot.
-  const auto sendable = SendableVariants(*slot, settings);
-  if (sendable.empty()) {
-    const bool dynamic = slot->opponentTarget != OpponentTarget::None ||
-                         std::any_of(slot->messages.begin(), slot->messages.end(),
-                                     [](const std::wstring& m) { return HasOpponentPlaceholders(m); });
-    return block(dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
-  }
-  // If the radial previewed dynamic text, the opponent context revision must still match.
-  // Otherwise sending is refused/re-resolved rather than silently changing the name/rank.
-  size_t chosenIndex = kNoPreviousVariant;
-  std::wstring chosen;
-  const uint64_t currentOpponentRevision = opponents_.Snapshot().revision;
+  // Match ordered rules against one live snapshot. Ineligible rules fall through
+  // to the original slot variants, which remain backwards-compatible fallback text.
+  const auto pool = BuildPool(*slot, settings);
+  if (pool.candidates.empty())
+    return block(pool.dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
+  std::vector<size_t> indices;
+  for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
   const auto locked = previewLock_.find(slotId);
-  if (locked != previewLock_.end() &&
-      std::find(sendable.begin(), sendable.end(), locked->second.variantIndex) != sendable.end() &&
-      locked->second.variantIndex < slot->messages.size() &&
-      locked->second.sourceTemplate == slot->messages[locked->second.variantIndex] &&
-      (locked->second.opponentRevision == 0 ||
-       locked->second.opponentRevision == currentOpponentRevision)) {
-    chosenIndex = locked->second.variantIndex;
-    chosen = locked->second.resolvedText;
-    previewLock_.erase(locked);
+  const auto same = locked == previewLock_.end() ? pool.candidates.end() :
+      std::find_if(pool.candidates.begin(), pool.candidates.end(), [&](const ResolvedMessage& candidate) {
+        return candidate.index == locked->second.variantIndex &&
+               candidate.source == locked->second.sourceTemplate &&
+               candidate.text == locked->second.resolvedText &&
+               pool.ruleIndex == locked->second.ruleIndex &&
+               pool.opponentRevision == locked->second.opponentRevision;
+      });
+  std::wstring chosen;
+  if (same != pool.candidates.end()) {
+    chosen = same->text;
   } else {
-    previewLock_.erase(slotId);
-    chosenIndex = PickVariant(slotId, sendable);
-    auto resolved = ResolveSlotMessage(*slot, chosenIndex);
-    if (!resolved) return block(BlockReason::DynamicTargetUnavailable);
-    chosen = std::move(*resolved);
+    const size_t index = PickVariant(slotId, indices);
+    const auto candidate = std::find_if(pool.candidates.begin(), pool.candidates.end(),
+         [&](const ResolvedMessage& item) { return item.index == index; });
+    if (candidate == pool.candidates.end()) return block(BlockReason::EmptyMessage);
+    chosen = candidate->text;
   }
+  previewLock_.erase(slotId);
   HWND window = test ? nullptr : game_.Window();
   if (!test && !window) return block(BlockReason::GameNotRunning);
   if (!test && (!foregroundHook_ || GetForegroundWindow() != window))

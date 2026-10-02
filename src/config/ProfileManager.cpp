@@ -72,6 +72,28 @@ bool ValidateImport(const json::Value& value, std::wstring& error) {
     } else if (!PlainText(slot[L"message"],500,false)) {
       error = L"Profile contains an invalid message."; return false;
     }
+    // The import validator must cover nested smart rule text too. Otherwise an
+    // imported pack could bypass the slot message size/control-character limits.
+    if (slot.has(L"smartRules")) {
+      const auto& rules = slot[L"smartRules"];
+      if (!rules.isArray() || rules.size() > kMaxSmartChatRules) {
+        error = L"Profile contains too many smart chat rules."; return false;
+      }
+      for (const auto& rule : rules.items()) {
+        if (!rule.isObject() || !rule[L"messages"].isArray() ||
+            rule[L"messages"].size() > kMaxSmartRuleVariants ||
+            !rule[L"condition"].isNumber() ||
+            rule[L"condition"].asDouble() < 0 || rule[L"condition"].asDouble() > 7 ||
+            rule[L"condition"].asDouble() != std::floor(rule[L"condition"].asDouble())) {
+          error = L"Profile contains an invalid smart chat rule."; return false;
+        }
+        for (const auto& text : rule[L"messages"].items()) {
+          if (!PlainText(text, 500, false)) {
+            error = L"Profile contains an invalid smart rule message."; return false;
+          }
+        }
+      }
+    }
     const uint32_t id = static_cast<uint32_t>(slot[L"id"].asDouble());
     if (!ids.insert(id).second) { error = L"Profile contains duplicate slot IDs."; return false; }
     return true;

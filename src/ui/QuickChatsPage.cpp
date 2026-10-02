@@ -1,6 +1,7 @@
 #include "ui/Pages.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_map>
 #include "core/PathUtil.h"
@@ -18,6 +19,7 @@ std::wstring SectorSubtitle(const QuickChatSlot& slot) {
   std::wstring text = ChannelShortName(slot.channel);
   if (slot.variantCount() > 1) text += L" · " + std::to_wstring(slot.variantCount()) + L" variants";
   if (slot.opponentTarget != OpponentTarget::None) text += L" · live";
+  if (!slot.smartRules.empty()) text += L" · " + std::to_wstring(slot.smartRules.size()) + L" rules";
   if (!slot.enabled) text += L" · off";
   return text;
 }
@@ -99,6 +101,9 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       if (ToLower(slot.name).find(filter) != std::wstring::npos) return true;
       for (const auto& message : slot.messages)
         if (ToLower(message).find(filter) != std::wstring::npos) return true;
+      for (const auto& rule : slot.smartRules)
+        for (const auto& message : rule.messages)
+          if (ToLower(message).find(filter) != std::wstring::npos) return true;
       return false;
     };
 
@@ -201,7 +206,17 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
                            L"  ·  " + RadialSectorName(r.sector);
       if (slot.variantCount() > 1) label += L"  ·  " + std::to_wstring(slot.variantCount()) + L" variants";
       ui.Text(content.CutTop(26), label, {FontRole::BodyStrong, slot.enabled ? theme::kText : theme::kTextMuted});
-      ui.Text(content, slot.hasMessage() ? slot.primaryMessage() : L"No message yet — edit to add one.",
+      const auto& primary = slot.primaryMessage();
+      std::wstring summary = primary;
+      if (summary.empty()) {
+        for (const auto& rule : slot.smartRules) {
+          for (const auto& message : rule.messages) {
+            if (!message.empty()) { summary = L"Rule: " + message; break; }
+          }
+          if (!summary.empty()) break;
+        }
+      }
+      ui.Text(content, !summary.empty() ? summary : L"No message yet — edit to add one.",
               {FontRole::Small, theme::kTextDim});
     }
     ui.EndScroll();
@@ -687,9 +702,12 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   }
   ui.Text(heading, L"Edit quick chat", {FontRole::Title});
   area.CutTop(12);
-  // Height grows with the variant list.
+  // Height grows with both fallback variants and each rule's message variants.
   const size_t variantRows = std::max<size_t>(slot->messages.size(), 1);
-  const float cardH = 666.0f + static_cast<float>(variantRows) * 64.0f;
+  float rulesH = 142.0f; // section title, explanation, add button, spacing
+  for (const auto& rule : slot->smartRules)
+    rulesH += 194.0f + static_cast<float>(std::max<size_t>(1, rule.messages.size())) * 58.0f;
+  const float cardH = 666.0f + static_cast<float>(variantRows) * 64.0f + rulesH;
   const float scroll = ui.BeginScroll(Hash("editor.scroll"), area, cardH + 26.0f);
   Rect content{area.x, area.y - scroll, area.w - 10, cardH + 26.0f};
   Rect card = content.CutTop(cardH);
@@ -699,10 +717,10 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   if (ui.TextBox(Id2("editor.name", slot->id), form.CutTop(36), &slot->name, {.placeholder = L"Give this slot a name", .maxLength = 120})) ctx.host.ConfigChanged(false);
   form.CutTop(16);
 
-  ui.SectionLabel(form.CutTop(26), L"MESSAGE VARIANTS · ONE IS PICKED AT RANDOM PER SEND");
+  ui.SectionLabel(form.CutTop(26), L"FALLBACK MESSAGE VARIANTS");
   ui.Text(form.CutTop(34),
-          L"Several phrasings of the same idea. Chatter never sends the same variant twice in a row,\n"
-          L"so repeated use does not look scripted. One variant behaves exactly like a fixed message.",
+          L"Used when no smart rule matches (or its data is unavailable).\n"
+          L"The chosen variant follows the selected Random, Shuffle bag, or Ordered cycle mode.",
           {FontRole::Small, theme::kTextDim, Align::Left, true, true});
 
   const auto maxLen = static_cast<size_t>(std::max(1, ctx.config.settings().maxMessageLength));
@@ -764,6 +782,151 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
             {FontRole::Small, theme::kTextDim});
   }
 
+  form.CutTop(18);
+  ui.SectionLabel(form.CutTop(26), L"SMART CHAT RULES · FIRST MATCH WINS");
+  ui.Text(form.CutTop(42),
+          L"Rules choose a different message pool when you activate this slot. They never\n"
+          L"send automatically. The variants above are used if no rule matches.",
+          {FontRole::Small, theme::kTextDim, Align::Left, true, true});
+  static const std::vector<std::wstring> conditions{
+      L"Always", L"Playlist equals", L"Rank available", L"Rank unavailable",
+      L"MMR at least", L"MMR at most", L"Rank tier at least", L"Rank tier at most"};
+  static const std::vector<std::wstring> playlists{
+      L"Any playlist", L"1v1", L"2v2", L"3v3", L"Hoops", L"Rumble", L"Dropshot", L"Snow Day"};
+  static constexpr std::array<int, 8> playlistIds{0, 10, 11, 13, 27, 28, 29, 30};
+  size_t moveRule = SIZE_MAX, deleteRule = SIZE_MAX;
+  int moveRuleBy = 0;
+  for (size_t i = 0; i < slot->smartRules.size(); ++i) {
+    auto& rule = slot->smartRules[i];
+    Rect title = form.CutTop(36);
+    ui.Text(title.CutLeft(145).centeredV(26), L"Rule " + std::to_wstring(i + 1) + L"  ·  priority " +
+            std::to_wstring(i + 1), {FontRole::BodyStrong, theme::kAccent});
+    const float controlsW = 36.0f * 3 + 12.0f;
+    Rect controls = title.CutRight(controlsW);
+    if (ui.IconButton(Id2("editor.rule.up", slot->id * 128 + i), controls.CutLeft(36), icon::kUp,
+                      {.enabled = i > 0, .tooltip = L"Raise rule priority"})) {
+      moveRule = i; moveRuleBy = -1;
+    }
+    controls.CutLeft(6);
+    if (ui.IconButton(Id2("editor.rule.down", slot->id * 128 + i), controls.CutLeft(36), icon::kDown,
+                      {.enabled = i + 1 < slot->smartRules.size(), .tooltip = L"Lower rule priority"})) {
+      moveRule = i; moveRuleBy = 1;
+    }
+    controls.CutLeft(6);
+    if (ui.IconButton(Id2("editor.rule.delete", slot->id * 128 + i), controls.CutLeft(36), icon::kDelete,
+                      {.tooltip = L"Delete this rule"})) deleteRule = i;
+
+    Rect row = form.CutTop(36);
+    ui.Text(row.CutLeft(116), L"Condition", {FontRole::BodyStrong});
+    int selectedCondition = std::clamp(static_cast<int>(rule.condition), 0, 7);
+    if (ui.Dropdown(Id2("editor.rule.condition", slot->id * 128 + i), row.CutLeft(230),
+                    &selectedCondition, conditions)) {
+      rule.condition = static_cast<SmartRuleCondition>(selectedCondition);
+      ctx.chat.ReleasePreview(slot->id);
+      ctx.host.ConfigChanged(false);
+    }
+    Rect playlistRow = form.CutTop(36);
+    ui.Text(playlistRow.CutLeft(116), L"Only in", {FontRole::BodyStrong});
+    int selectedPlaylist = 0;
+    auto playlistIt = std::find(playlistIds.begin(), playlistIds.end(), rule.playlistId);
+    if (playlistIt != playlistIds.end()) selectedPlaylist = static_cast<int>(playlistIt - playlistIds.begin());
+    if (ui.Dropdown(Id2("editor.rule.playlist", slot->id * 128 + i),
+                    playlistRow.CutLeft(230), &selectedPlaylist, playlists)) {
+      rule.playlistId = playlistIds[static_cast<size_t>(std::clamp(selectedPlaylist, 0, 7))];
+      ctx.chat.ReleasePreview(slot->id);
+      ctx.host.ConfigChanged(false);
+    }
+    if (rule.condition == SmartRuleCondition::Playlist ||
+        rule.condition == SmartRuleCondition::MmrAtLeast || rule.condition == SmartRuleCondition::MmrAtMost ||
+        rule.condition == SmartRuleCondition::TierAtLeast || rule.condition == SmartRuleCondition::TierAtMost) {
+      Rect thresholdRow = form.CutTop(36);
+      const bool isPlaylist = rule.condition == SmartRuleCondition::Playlist;
+      const bool isTier = rule.condition == SmartRuleCondition::TierAtLeast ||
+                          rule.condition == SmartRuleCondition::TierAtMost;
+      ui.Text(thresholdRow.CutLeft(116), isPlaylist ? L"Playlist" : (isTier ? L"Rank tier" : L"MMR"),
+              {FontRole::BodyStrong});
+      if (isPlaylist) {
+        int which = 0;
+        auto it = std::find(playlistIds.begin(), playlistIds.end(), rule.value);
+        if (it != playlistIds.end()) which = static_cast<int>(it - playlistIds.begin());
+        if (ui.Dropdown(Id2("editor.rule.value.playlist", slot->id * 128 + i),
+                        thresholdRow.CutLeft(230), &which, playlists)) {
+          rule.value = playlistIds[static_cast<size_t>(std::clamp(which, 0, 7))];
+          ctx.chat.ReleasePreview(slot->id);
+          ctx.host.ConfigChanged(false);
+        }
+      } else if (ui.Stepper(Id2("editor.rule.value", slot->id * 128 + i),
+                            thresholdRow.CutLeft(180), &rule.value, 0, isTier ? 22 : 5000,
+                            isTier ? 1 : 50, isTier ? L" tier" : L" MMR")) {
+        ctx.chat.ReleasePreview(slot->id);
+        ctx.host.ConfigChanged(false);
+      }
+      if (isTier) {
+        thresholdRow.CutLeft(10);
+        ui.Text(thresholdRow.centeredV(28), game::OpponentContext::RankNameFromTier(rule.value),
+                {FontRole::Small, theme::kTextDim});
+      }
+    }
+    size_t removeRuleVariant = SIZE_MAX;
+    for (size_t m = 0; m < rule.messages.size(); ++m) {
+      Rect messageRow = form.CutTop(58);
+      Rect del = messageRow.CutRight(36);
+      messageRow.CutRight(8);
+      if (ui.TextBox(Id2("editor.rule.message", slot->id * 1024 + i * 16 + m),
+                     messageRow.CutTop(36), &rule.messages[m],
+                     {.placeholder = L"Message if this rule matches", .maxLength = maxLen * 2})) {
+        rule.messages[m] = SanitizeMessage(rule.messages[m]);
+        ctx.chat.ReleasePreview(slot->id);
+        ctx.host.ConfigChanged(false);
+      }
+      const size_t length = CodePointCount(rule.messages[m]);
+      ui.Text(messageRow, std::to_wstring(length) + L" / " + std::to_wstring(maxLen) + L" characters",
+              {FontRole::Small, length > maxLen ? theme::kWarning : theme::kTextDim});
+      if (ui.IconButton(Id2("editor.rule.message.del", slot->id * 1024 + i * 16 + m),
+                        del.withH(36).centeredV(32), icon::kDelete,
+                        {.enabled = rule.messages.size() > 1, .tooltip = L"Remove rule variant"}))
+        removeRuleVariant = m;
+    }
+    if (removeRuleVariant != SIZE_MAX && rule.messages.size() > 1) {
+      rule.messages.erase(rule.messages.begin() + static_cast<ptrdiff_t>(removeRuleVariant));
+      ctx.chat.ReleasePreview(slot->id);
+      ctx.host.ConfigChanged(true);
+    }
+    Rect addVariant = form.CutTop(36);
+    if (ui.Button(Id2("editor.rule.message.add", slot->id * 128 + i),
+                  addVariant.CutLeft(145).centeredV(30), L"Add rule variant",
+                  {.enabled = rule.messages.size() < kMaxSmartRuleVariants})) {
+      rule.messages.emplace_back();
+      ctx.chat.ReleasePreview(slot->id);
+      ctx.host.ConfigChanged(true);
+    }
+    form.CutTop(12);
+  }
+  if (moveRule != SIZE_MAX) {
+    std::swap(slot->smartRules[moveRule],
+              slot->smartRules[static_cast<size_t>(static_cast<ptrdiff_t>(moveRule) + moveRuleBy)]);
+    ctx.chat.ReleasePreview(slot->id);
+    ctx.host.ConfigChanged(true);
+  }
+  if (deleteRule != SIZE_MAX) {
+    slot->smartRules.erase(slot->smartRules.begin() + static_cast<ptrdiff_t>(deleteRule));
+    ctx.chat.ReleasePreview(slot->id);
+    ctx.host.ConfigChanged(true);
+  }
+  Rect addRuleRow = form.CutTop(34);
+  if (ui.Button(Id2("editor.rule.add", slot->id), addRuleRow.CutLeft(145).centeredV(30), L"Add smart rule",
+                {.enabled = slot->smartRules.size() < kMaxSmartChatRules,
+                 .tooltip = L"Rules are evaluated in order; unmatched slots use fallback variants"})) {
+    SmartChatRule rule;
+    rule.condition = SmartRuleCondition::RankAvailable;
+    rule.messages.emplace_back();
+    slot->smartRules.push_back(std::move(rule));
+    ctx.chat.ReleasePreview(slot->id);
+    ctx.host.ConfigChanged(true);
+  }
+  ui.Text(addRuleRow.centeredV(26), L"  " + std::to_wstring(slot->smartRules.size()) + L" / " +
+          std::to_wstring(kMaxSmartChatRules) + L" rules", {FontRole::Small, theme::kTextDim});
+
   form.CutTop(14);
   ui.SectionLabel(form.CutTop(26), L"LIVE OPPONENT TARGET");
   ui.Text(form.CutTop(42),
@@ -799,7 +962,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     }
     ui.Text(form.CutTop(28), live, {FontRole::Small, target ? theme::kAccent : theme::kWarning});
   } else {
-    ui.Text(form.CutTop(28), L"Fixed text — opponent placeholders are not resolved.",
+    ui.Text(form.CutTop(28), L"Choose a target above to use rank/MMR conditions or opponent placeholders.",
             {FontRole::Small, theme::kTextDim});
   }
 

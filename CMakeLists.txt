@@ -31,6 +31,7 @@ add_executable(Chatter
     src/game/OpponentContext.cpp
     src/chat/QuickChatManager.cpp
     src/chat/OpponentTemplate.cpp
+    src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp
     src/net/AuthManager.cpp
     src/net/UpdateChecker.cpp
@@ -115,6 +116,7 @@ add_executable(smoke_test
     src/game/OpponentContext.cpp
     src/chat/QuickChatManager.cpp
     src/chat/OpponentTemplate.cpp
+    src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp
     src/ui/RadialPresentation.cpp
     src/ui/WheelEditor.cpp

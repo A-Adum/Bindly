@@ -26,6 +26,7 @@
 #include "app/Messages.h"
 #include "config/ConfigManager.h"
 #include "chat/VariantSelector.h"
+#include "chat/SmartChatRules.h"
 #include "game/OpponentContext.h"
 #include "config/Model.h"
 #include "config/ProfileManager.h"
@@ -169,14 +170,20 @@ class QuickChatManager {
     uint64_t generation = 0;
   };
 
-  // Sendable variant indices for a slot, honouring length/encoding limits, so one bad
-  // variant cannot block the whole slot. UI thread only.
-  std::vector<size_t> SendableVariants(const QuickChatSlot& slot, const Settings& settings) const;
-  // Expands live opponent placeholders. `contextRevision` is non-zero for dynamic text
-  // and lets PreviewSlot/Trigger guarantee that the exact previewed target is still live.
-  std::optional<std::wstring> ResolveSlotMessage(const QuickChatSlot& slot, size_t variantIndex,
-                                                  uint64_t* contextRevision = nullptr,
-                                                  std::wstring* error = nullptr) const;
+  // Build one immutable pool from a single roster snapshot, so rule selection and
+  // every placeholder use exactly the same opponent, rank, and playlist data.
+  struct ResolvedMessage {
+    size_t index = 0;
+    std::wstring source;
+    std::wstring text;
+  };
+  struct ResolvedPool {
+    size_t ruleIndex = kFallbackSmartRule;
+    uint64_t opponentRevision = 0;  // 0 for static legacy slots
+    bool dynamic = false;
+    std::vector<ResolvedMessage> candidates;
+  };
+  ResolvedPool BuildPool(const QuickChatSlot& slot, const Settings& settings) const;
   // Chooses which message variant to send for this slot, honouring the configured
   // variant mode. UI thread only, like Trigger().
   size_t PickVariant(uint32_t slotId, const std::vector<size_t>& candidates);
@@ -224,6 +231,7 @@ class QuickChatManager {
   VariantSelector variants_;
   struct PreviewLock {
     size_t variantIndex = kNoPreviousVariant;
+    size_t ruleIndex = kFallbackSmartRule;
     std::wstring sourceTemplate;
     std::wstring resolvedText;
     uint64_t opponentRevision = 0;
