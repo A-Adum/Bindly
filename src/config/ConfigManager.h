@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "config/Model.h"
 
@@ -14,11 +15,19 @@ namespace chatter {
 class ConfigManager {
  public:
   ConfigManager() = default;
+  // Alternate path for isolated filesystem regression tests; normal runs use ConfigPath().
+  explicit ConfigManager(std::wstring configPath) : configPathOverride_(std::move(configPath)) {}
 
-  // Loads %APPDATA%\Chatter\config.json. Missing/corrupt file -> defaults are created
-  // and written (a corrupt file is preserved as config.corrupt-<timestamp>.json).
-  // Never fails fatally; returns false when defaults had to be used.
+  // Loads %APPDATA%\Chatter\config.json. A missing first-install config creates defaults;
+  // an unreadable config (or a missing config with a backup) blocks all persistence until
+  // the user explicitly restores a validated backup. Never renames a failed config.
   bool Load();
+  bool needsRecovery() const { return persistenceBlocked_; }
+  bool hasValidBackup() const { return validBackup_; }
+  // Explicit recovery: snapshot the unreadable original before atomically installing a
+  // revalidated backup. Retains the .bak file. Never writes defaults over unreadable data.
+  bool RecoverFromBackup(std::wstring* error = nullptr);
+  const std::wstring& preservedConfigPath() const { return preservedConfigPath_; }
 
   // Marks the configuration dirty. The pending write is flushed by Tick() after
   // kAutoSaveDelayMs of quiet time, or immediately by SaveNow().
@@ -56,10 +65,14 @@ class ConfigManager {
  private:
   Config             config_;
   bool               dirty_ = false;
-  bool               persistenceBlocked_ = false;  // never overwrite an unpreserved corrupt file
+  bool               persistenceBlocked_ = false;  // never overwrite a rejected configuration
+  bool               validBackup_ = false;
   uint64_t           dirtySince_ = 0;   // GetTickCount64 when most recently dirtied
   uint64_t           revision_ = 1;
   std::wstring       lastError_;
+  std::wstring       configPathOverride_;
+  std::wstring       preservedConfigPath_;
+  std::wstring       Path() const;
 };
 
 }  // namespace chatter

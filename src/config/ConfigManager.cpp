@@ -12,63 +12,197 @@ namespace chatter {
 namespace {
 bool ReadConfig(const std::wstring& path, Config& config, std::wstring& error) {
   std::string bytes;
-  if (!ReadTextFile(path,bytes)) { error = L"Unable to read configuration file."; return false; }
-  const auto value = json::parse(bytes,&error);
-  if (!error.empty()) return false;
+  if (!ReadTextFile(path, bytes, &error)) return false;
+  const auto value = json::parse(bytes, &error);
+  if (!error.empty()) { error = L"Invalid JSON: " + error; return false; }
+  // The general FromJson() deliberately tolerates missing fields for importing
+  // legacy fragments. A persisted *whole configuration* must have its identity
+  // and data roots, or a truncated '{}' would silently become factory defaults.
+  if (!value.isObject() || value[L"kind"].asString() != L"chatter.config" ||
+      !value[L"version"].isNumber() || !value[L"settings"].isObject() ||
+      !value[L"profiles"].isArray() || value[L"profiles"].size() == 0 ||
+      !value[L"activeProfileId"].isString()) {
+    error = L"Configuration is missing required fields (kind, version, settings, "
+            L"profiles, or activeProfileId). It may be truncated.";
+    return false;
+  }
   Config parsed = MakeDefaultConfig();
-  if (!FromJson(value,parsed)) { error = L"Configuration has an invalid structure or unsupported version."; return false; }
+  if (!FromJson(value, parsed)) {
+    error = L"Configuration has an invalid structure or unsupported version.";
+    return false;
+  }
   config = std::move(parsed);
   return true;
 }
-bool PreserveCorrupt(const std::wstring& path, std::wstring& preserved) {
-  SYSTEMTIME now{}; GetSystemTime(&now);
-  wchar_t timestamp[64]{};
-  swprintf(timestamp,64,L"%04u%02u%02u-%02u%02u%02u-%03u",now.wYear,now.wMonth,now.wDay,
-           now.wHour,now.wMinute,now.wSecond,now.wMilliseconds);
-  const auto stem = path.substr(0,path.find_last_of(L'.')) + L".corrupt-" + timestamp;
-  for (uint32_t suffix = 0;; ++suffix) {
-    preserved = stem + (suffix ? L"-" + std::to_wstring(suffix) : L"") + L".json";
-    if (MoveFileExW(path.c_str(),preserved.c_str(),MOVEFILE_WRITE_THROUGH)) return true;
-    const DWORD e = GetLastError();
-    if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS) return false;
-    if (suffix == UINT32_MAX) return false;
+std::wstring TimestampedSnapshot(const std::wstring& path) {
+  SYSTEMTIME now{};
+  GetSystemTime(&now);
+  wchar_t stamp[64]{};
+  swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u-%03u", now.wYear, now.wMonth,
+             now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+  return path.substr(0, path.find_last_of(L'.')) + L".corrupt-" + stamp;
+}
+std::wstring SystemError(const wchar_t* prefix, DWORD code) {
+  wchar_t* detail = nullptr;
+  const DWORD count = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+      FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
+      reinterpret_cast<wchar_t*>(&detail), 0, nullptr);
+  std::wstring result = std::wstring(prefix) + L" (Windows error " + std::to_wstring(code) + L")";
+  if (count && detail) {
+    result += L": ";
+    result.append(detail, count);
+    while (!result.empty() && (result.back() == L'\r' || result.back() == L'\n')) result.pop_back();
   }
+  if (detail) LocalFree(detail);
+  return result;
 }
+} // namespace
+
+std::wstring ConfigManager::Path() const {
+  return configPathOverride_.empty() ? ConfigPath() : configPathOverride_;
 }
+
 bool ConfigManager::Load() {
   dirty_ = false;
   persistenceBlocked_ = false;
+  validBackup_ = false;
+  preservedConfigPath_.clear();
   lastError_.clear();
   config_ = MakeDefaultConfig();
   ++revision_;
   try {
-    const auto path = ConfigPath();
-    std::wstring error;
-    if (FileExists(path) && ReadConfig(path,config_,error)) return true;
-    const bool corrupt = FileExists(path);
-    std::wstring preserved;
-    if (corrupt && !PreserveCorrupt(path,preserved)) {
-      persistenceBlocked_ = true;
-      lastError_ = L"Could not preserve the unreadable configuration. Saving is disabled to protect it: " + path;
-    }
+    const auto path = Path();
+    std::wstring configError;
+    const bool configExists = FileExists(path);
+    if (configExists && ReadConfig(path, config_, configError)) return true;
+
+    const auto backup = path + L".bak";
+    const bool backupExists = FileExists(backup);
     Config recovered;
     std::wstring backupError;
-    const bool haveBackup = FileExists(path + L".bak") && ReadConfig(path + L".bak",recovered,backupError);
-    if (haveBackup) config_ = std::move(recovered);
-    else if (!corrupt) config_.settings.firstRun = true;
-    if (!persistenceBlocked_) {
+    validBackup_ = backupExists && ReadConfig(backup, recovered, backupError);
+
+    // There is nothing to recover on a genuine first install. In every other
+    // failure case, keep the files untouched and do not let defaults get saved.
+    if (!configExists && !backupExists) {
+      config_.settings.firstRun = true;
       MarkDirty();
-      const bool saved = SaveNow();
-      if (saved && corrupt) lastError_ = (haveBackup ? L"Recovered configuration from backup. " : L"Loaded defaults. ") +
-                                        std::wstring(L"Preserved the unreadable file at ") + preserved;
-      else if (saved && haveBackup) lastError_ = L"Recovered missing configuration from backup.";
+      if (!SaveNow()) {
+        persistenceBlocked_ = true;
+        lastError_ = L"Could not create new configuration at " + path + L". " + lastError_;
+      }
+      return false;
     }
-    return haveBackup;
-  } catch (const std::exception&) {
-    lastError_ = L"Could not load configuration. Defaults are active; the existing files have not been replaced.";
+
     persistenceBlocked_ = true;
+    lastError_ = (configExists ? L"Cannot load the existing configuration:\n" + path +
+         L"\nReason: " + configError :
+         L"The configuration is missing, but a backup exists:\n" + path);
+    lastError_ += L"\n\n";
+    if (validBackup_) {
+      lastError_ += L"A valid backup was found at:\n" + backup +
+                    L"\nChatter will not restore it without your approval.";
+    } else {
+      lastError_ += backupExists ? L"The backup is also unusable:\n" + backup +
+                                 L"\nReason: " + backupError :
+                                 L"No backup file was found.";
+    }
+    lastError_ += L"\n\nNothing has been moved, deleted, or overwritten.";
+    return false;
+  } catch (const std::exception& e) {
+    persistenceBlocked_ = true;
+    validBackup_ = false;
+    lastError_ = L"Could not load configuration at " + Path() + L": " +
+                 Utf8ToWide(e.what()) + L". No files were changed.";
     return false;
   }
+}
+
+bool ConfigManager::RecoverFromBackup(std::wstring* error) {
+  if (error) error->clear();
+  if (!persistenceBlocked_ || !validBackup_) {
+    if (error) *error = L"No pending recovery with a validated backup.";
+    return false;
+  }
+  const auto path = Path();
+  const auto backup = path + L".bak";
+  Config recovered;
+  std::wstring validationError;
+  // Revalidate at the time of the user's explicit decision: backup may have changed.
+  if (!ReadConfig(backup, recovered, validationError)) {
+    validBackup_ = false;
+    lastError_ = L"Backup is no longer valid: " + validationError;
+    if (error) *error = lastError_;
+    return false;
+  }
+
+  // Copy (never rename) the rejected original before committing a replacement.
+  // If the snapshot fails, abort without touching config.json or config.json.bak.
+  std::wstring preserved;
+  if (FileExists(path)) {
+    const std::wstring stem = TimestampedSnapshot(path);
+    bool copied = false;
+    for (unsigned suffix = 0; suffix < 1000; ++suffix) {
+      preserved = stem + (suffix ? L"-" + std::to_wstring(suffix) : L"") + L".json";
+      if (CopyFileW(path.c_str(), preserved.c_str(), TRUE)) { copied = true; break; }
+      const DWORD code = GetLastError();
+      if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) {
+        lastError_ = SystemError(L"Cannot preserve original configuration", code);
+        if (error) *error = lastError_;
+        return false;
+      }
+    }
+    if (!copied) {
+      lastError_ = L"Unable to allocate a unique snapshot filename; recovery cancelled.";
+      if (error) *error = lastError_;
+      return false;
+    }
+  }
+
+  // Use a unique sibling staging file and an atomic rename. Do NOT use the
+  // ordinary WriteTextFileAtomic(path, ...) here: it would rotate the bad
+  // original into config.json.bak, destroying the only validated backup.
+  const std::wstring stem = path + L".restore." + std::to_wstring(GetCurrentProcessId()) +
+                            L"." + std::to_wstring(GetTickCount64());
+  std::wstring staging;
+  bool staged = false;
+  for (unsigned suffix = 0; suffix < 1000; ++suffix) {
+    staging = stem + L"." + std::to_wstring(suffix);
+    if (CopyFileW(backup.c_str(), staging.c_str(), TRUE)) { staged = true; break; }
+    const DWORD code = GetLastError();
+    if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) {
+      lastError_ = SystemError(L"Cannot stage validated backup", code);
+      if (error) *error = lastError_;
+      return false;
+    }
+  }
+  if (!staged) {
+    lastError_ = L"Unable to allocate a temporary recovery filename.";
+    if (error) *error = lastError_;
+    return false;
+  }
+  Config stagedConfig;
+  if (!ReadConfig(staging, stagedConfig, validationError)) {
+    DeleteFileW(staging.c_str());
+    lastError_ = L"Staged backup validation failed: " + validationError;
+    if (error) *error = lastError_;
+    return false;
+  }
+  if (!MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    const DWORD code = GetLastError();
+    DeleteFileW(staging.c_str());
+    lastError_ = SystemError(L"Cannot install recovered configuration", code);
+    if (error) *error = lastError_;
+    return false;
+  }
+  config_ = std::move(stagedConfig);
+  dirty_ = false;
+  persistenceBlocked_ = false;
+  validBackup_ = false;
+  preservedConfigPath_ = std::move(preserved);
+  lastError_.clear();
+  ++revision_;
+  return true;
 }
 void ConfigManager::MarkDirty() {
   ClampSettings(config_.settings);
@@ -87,7 +221,7 @@ bool ConfigManager::SaveNow() {
   try {
     ClampSettings(config_.settings);
     const auto text = json::serialize(ToJson(config_));
-    if (!WriteTextFileAtomic(ConfigPath(),text,&lastError_)) { dirty_ = true; return false; }
+    if (!WriteTextFileAtomic(Path(),text,&lastError_)) { dirty_ = true; return false; }
     dirty_ = false;
     lastError_.clear();
     return true;
@@ -174,21 +308,47 @@ bool ConfigManager::ImportFullBackup(const std::wstring& sourcePath, std::wstrin
       return false;
     }
 
-    SaveNow();
-    const auto path = ConfigPath();
+    if (persistenceBlocked_) {
+      if (error) *error = L"Settings are locked for recovery. Restore the validated backup first.";
+      return false;
+    }
+    if (dirty_ && !SaveNow()) {
+      if (error) *error = lastError_;
+      return false;
+    }
+    const auto path = Path();
     SYSTEMTIME now{};
     GetSystemTime(&now);
     wchar_t timestamp[64]{};
-    swprintf_s(timestamp, L"%04u%02u%02u-%02u%02u%02u", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    std::wstring preImportBackup = path + L".pre-import-" + timestamp + L".bak";
-    std::string currentBytes;
-    if (ReadTextFile(path, currentBytes)) {
-      WriteTextFile(preImportBackup, currentBytes, nullptr);
+    swprintf_s(timestamp, L"%04u%02u%02u-%02u%02u%02u-%03u", now.wYear, now.wMonth,
+               now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    const std::wstring stem = path + L".pre-import-" + timestamp;
+    std::wstring preImportBackup;
+    if (FileExists(path)) {
+      bool copied = false;
+      for (unsigned suffix = 0; suffix < 1000; ++suffix) {
+        preImportBackup = stem + (suffix ? L"-" + std::to_wstring(suffix) : L"") + L".bak";
+        if (CopyFileW(path.c_str(), preImportBackup.c_str(), TRUE)) { copied = true; break; }
+        const DWORD code = GetLastError();
+        if (code != ERROR_FILE_EXISTS && code != ERROR_ALREADY_EXISTS) {
+          if (error) *error = SystemError(L"Cannot preserve existing configuration before import", code);
+          return false;
+        }
+      }
+      if (!copied) {
+        if (error) *error = L"Could not allocate a unique pre-import backup filename.";
+        return false;
+      }
     }
-
+    std::wstring writeError;
+    if (!WriteTextFileAtomic(path, json::serialize(ToJson(imported)), &writeError)) {
+      if (error) *error = writeError;
+      return false;
+    }
     config_ = std::move(imported);
-    MarkDirty();
-    SaveNow();
+    dirty_ = false;
+    ++revision_;
+    lastError_.clear();
     return true;
   } catch (const std::exception& e) {
     if (error) *error = L"Import failed: " + Utf8ToWide(e.what());

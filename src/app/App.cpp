@@ -62,6 +62,36 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   }
 
   const bool loaded = config_.Load();
+  bool restoredBackup = false;
+  // Never run with temporary defaults while a real config or backup is unreadable:
+  // ordinary app shutdown and UI changes must not overwrite a user's data.
+  if (config_.needsRecovery()) {
+    if (config_.hasValidBackup()) {
+      const std::wstring question = config_.lastError() +
+          L"\n\nRestore this backup now? The rejected original will first be copied to "
+          L"config.corrupt-<timestamp>.json and the backup will be kept intact. "
+          L"Choose No to exit without changing any files.";
+      if (MessageBoxW(nullptr, question.c_str(), L"Chatter — Settings recovery",
+                      MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) != IDYES)
+        return 1;
+      std::wstring recoveryError;
+      if (!config_.RecoverFromBackup(&recoveryError)) {
+        const auto message = L"Recovery failed. Existing settings and backup have not been "
+                             L"replaced.\n\n" + recoveryError;
+        MessageBoxW(nullptr, message.c_str(), L"Chatter — Settings recovery failed",
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+        return 1;
+      }
+      restoredBackup = true;
+    } else {
+      const auto message = config_.lastError() +
+          L"\n\nChatter will exit to prevent replacing your settings with defaults. "
+          L"Repair config.json, or restore a valid config.json.bak, then launch again.";
+      MessageBoxW(nullptr, message.c_str(), L"Chatter — Settings cannot be loaded",
+                  MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+      return 1;
+    }
+  }
   auto& settings = config_.settings();
   settings.requireForeground = true;
   settings.processName = L"RocketLeague.exe";
@@ -86,7 +116,8 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
   if (!loaded || !config_.lastError().empty())
-    window_->Toast(config_.lastError().empty() ? L"Default configuration created." : config_.lastError(),
+    window_->Toast(restoredBackup ? L"Settings recovered from validated backup; original preserved." :
+                   config_.lastError().empty() ? L"Default configuration created." : config_.lastError(),
                    ui::ToastKind::Warning);
   if (!hotkeysReady_) {
     bindingIssue_ = L"Global hotkeys could not initialize. Quick chat is unavailable.";

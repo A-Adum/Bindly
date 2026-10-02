@@ -27,8 +27,8 @@ std::wstring ExecutableDir();
 bool FileExists(const std::wstring& path);
 bool EnsureDirectory(const std::wstring& path);
 
-// Strict UTF-8, at most 16 MiB. Failure clears utf8Out.
-bool ReadTextFile(const std::wstring& path, std::string& utf8Out);
+// Strict UTF-8, at most 16 MiB. Failure clears utf8Out and optionally explains why.
+bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* error = nullptr);
 
 // Atomic replace: writes a unique sibling "<path>.tmp.<pid>.<sequence>" and flushes
 // it, keeps the previous file as "<path>.bak", then ReplaceFileW/MoveFileExW into

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -510,6 +511,99 @@ void TestFullBackupExportImport() {
   assert(cm2.config().profiles[0].wheels[0].name == cm.config().profiles[0].wheels[0].name);
   DeleteFileW(exportPath.c_str());
   std::cout << "  -> Full Backup Export/Import OK\n";
+}
+
+void TestConfigRecovery() {
+  std::cout << "[Test] Non-destructive configuration recovery...\n";
+  // ConfigManager is pointed at an isolated temp folder; these tests must never
+  // modify the developer's real %APPDATA%\Chatter\config.json.
+  wchar_t temp[MAX_PATH]{};
+  assert(GetTempPathW(MAX_PATH, temp) != 0);
+  const std::wstring directory = std::wstring(temp) + L"Chatter-Recovery-Test-" +
+      std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+  assert(EnsureDirectory(directory));
+  const auto path = directory + L"\\config.json";
+  const auto backup = path + L".bak";
+  std::wstring error;
+
+  // Genuine first launch is still allowed to create defaults.
+  ConfigManager fresh(path);
+  assert(!fresh.Load() && !fresh.needsRecovery());
+  assert(FileExists(path));
+
+  Config expected = MakeDefaultConfig();
+  expected.settings.radialScalePercent = 153;
+  const auto validBytes = json::serialize(ToJson(expected));
+  const std::string corruptBytes = "{ invalid config";
+  assert(WriteTextFile(backup, validBytes, &error));
+  assert(WriteTextFile(path, corruptBytes, &error));
+
+  ConfigManager rejected(path);
+  assert(!rejected.Load());
+  assert(rejected.needsRecovery() && rejected.hasValidBackup());
+  assert(rejected.lastError().find(L"Invalid JSON") != std::wstring::npos);
+  assert(rejected.lastError().find(path) != std::wstring::npos);
+  assert(rejected.lastError().find(backup) != std::wstring::npos);
+  rejected.MarkDirty();
+  assert(!rejected.SaveNow());
+  rejected.Tick();
+  std::string current;
+  assert(ReadTextFile(path, current) && current == corruptBytes);
+  assert(ReadTextFile(backup, current) && current == validBytes);
+
+  // No recovery is automatic. An explicit acceptance creates a preservation
+  // snapshot and restores validated data without consuming the .bak file.
+  assert(rejected.RecoverFromBackup(&error));
+  assert(!rejected.needsRecovery() && !rejected.hasValidBackup());
+  assert(rejected.settings().radialScalePercent == 153);
+  assert(FileExists(rejected.preservedConfigPath()));
+  assert(ReadTextFile(rejected.preservedConfigPath(), current) && current == corruptBytes);
+  assert(ReadTextFile(path, current) && current == validBytes);
+  assert(ReadTextFile(backup, current) && current == validBytes);
+  assert(rejected.SaveNow());
+
+  // Both files broken: do not start in writable default mode; show the actual
+  // reason for each and leave both original byte sequences untouched.
+  const std::string brokenBackup = "not JSON either";
+  assert(WriteTextFile(path, corruptBytes, &error));
+  assert(WriteTextFile(backup, brokenBackup, &error));
+  ConfigManager bothBroken(path);
+  assert(!bothBroken.Load() && bothBroken.needsRecovery() && !bothBroken.hasValidBackup());
+  assert(bothBroken.lastError().find(L"Invalid JSON") != std::wstring::npos);
+  assert(!bothBroken.RecoverFromBackup(&error));
+  assert(!bothBroken.SaveNow());
+  assert(ReadTextFile(path, current) && current == corruptBytes);
+  assert(ReadTextFile(backup, current) && current == brokenBackup);
+
+  // A syntactically valid but incomplete file is also rejected (not silently
+  // treated as a blank profile).
+  assert(WriteTextFile(path, "{}", &error));
+  ConfigManager truncated(path);
+  assert(!truncated.Load() && truncated.needsRecovery());
+  assert(truncated.lastError().find(L"missing required fields") != std::wstring::npos);
+  assert(ReadTextFile(path, current) && current == "{}");
+
+  // A missing primary with an existing backup also requires user consent.
+  assert(DeleteFileW(path.c_str()));
+  assert(WriteTextFile(backup, validBytes, &error));
+  ConfigManager missing(path);
+  assert(!missing.Load() && missing.needsRecovery() && missing.hasValidBackup());
+  assert(!FileExists(path));
+  assert(missing.RecoverFromBackup(&error));
+  assert(missing.preservedConfigPath().empty());
+  assert(ReadTextFile(path, current) && current == validBytes);
+  assert(ReadTextFile(backup, current) && current == validBytes);
+
+  // A valid v1 top-level config is not mistaken for corruption.
+  auto legacyRoot = ToJson(expected);
+  legacyRoot.set(L"version", json::Value(1));
+  assert(WriteTextFile(path, json::serialize(legacyRoot), &error));
+  ConfigManager legacy(path);
+  assert(legacy.Load() && !legacy.needsRecovery());
+  assert(legacy.settings().radialScalePercent == 153);
+
+  std::filesystem::remove_all(std::filesystem::path(directory));
+  std::cout << "  -> Configuration recovery preserves corrupt originals and validated backups OK\n";
 }
 
 void TestPackExportImport() {
@@ -2230,6 +2324,7 @@ int wmain() {
   TestKeyNames();
   TestConfigAndProfiles();
   TestFullBackupExportImport();
+  TestConfigRecovery();
   TestPackExportImport();
   TestLegacyConfigMigration();
   TestOpponentTemplates();

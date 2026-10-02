@@ -149,24 +149,31 @@ bool FileExists(const std::wstring& path) {
   const DWORD attributes = GetFileAttributesW(path.c_str());
   return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
-bool ReadTextFile(const std::wstring& path, std::string& utf8Out) {
+bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* error) {
   utf8Out.clear();
-  if (path.empty() || path.find(L'\0') != path.npos) return false;
+  if (error) error->clear();
+  if (path.empty() || path.find(L'\0') != path.npos)
+    return Fail(error, L"Invalid file path", ERROR_INVALID_NAME);
   FileHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-  if (!file.valid() || GetFileType(file.handle) != FILE_TYPE_DISK) return false;
+  if (!file.valid()) return Fail(error, L"Cannot open file for reading");
+  if (GetFileType(file.handle) != FILE_TYPE_DISK)
+    return Fail(error, L"Configuration is not a disk file", ERROR_INVALID_HANDLE);
   LARGE_INTEGER size{};
-  if (!GetFileSizeEx(file.handle, &size) || size.QuadPart < 0 ||
-      static_cast<uint64_t>(size.QuadPart) > kMaxFileBytes) return false;
+  if (!GetFileSizeEx(file.handle, &size)) return Fail(error, L"Cannot determine file size");
+  if (size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) > kMaxFileBytes)
+    return Fail(error, L"Configuration exceeds the 16 MiB limit", ERROR_FILE_TOO_LARGE);
   std::string text(static_cast<size_t>(size.QuadPart), '\0');
   size_t offset = 0;
   while (offset < text.size()) {
     DWORD received = 0;
     const DWORD count = static_cast<DWORD>(std::min<size_t>(text.size() - offset, 1024 * 1024));
-    if (!ReadFile(file.handle, text.data() + offset, count, &received, nullptr) || !received) return false;
+    if (!ReadFile(file.handle, text.data() + offset, count, &received, nullptr))
+      return Fail(error, L"Cannot read file");
+    if (!received) return Fail(error, L"File ended before all bytes could be read", ERROR_HANDLE_EOF);
     offset += received;
   }
-  if (!ValidateText(text, nullptr)) return false;
+  if (!ValidateText(text, error)) return false;
   utf8Out = std::move(text);
   return true;
 }
