@@ -1,0 +1,86 @@
+# Builds the single static Chatter.exe on every push. Pushing a `v*` tag also
+# publishes it as a GitHub Release, which is what the in-app update checker reads.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SDL_VERSION: 2.30.12
+  SDL_SHA256: dddafbf0705a8cbe1f97c69680886ce147ed4d38f1d04e03523681298e081b0f
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "currentVersion = L\"${version}\"" src/net/UpdateChecker.h || {
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match currentVersion in src/net/UpdateChecker.h"
+            exit 1
+          }
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Put MinGW first on PATH
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+
+      - name: Fetch SDL2 static library
+        shell: bash
+        run: |
+          curl -sSLf -o sdl.tgz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL2-devel-${SDL_VERSION}-mingw.tar.gz"
+          echo "${SDL_SHA256}  sdl.tgz" | sha256sum -c -
+          tar -xzf sdl.tgz "SDL2-${SDL_VERSION}/x86_64-w64-mingw32/lib/libSDL2.a"
+          mkdir -p third_party/sdl2/lib
+          mv "SDL2-${SDL_VERSION}/x86_64-w64-mingw32/lib/libSDL2.a" third_party/sdl2/lib/
+
+      - name: Build Chatter.exe
+        shell: cmd
+        run: call build-mingw.bat
+
+      - name: Run smoke tests
+        shell: bash
+        run: |
+          g++ -std=c++20 -O2 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+            -D_WIN32_WINNT=0x0A00 -I src -I res -I third_party/sdl2/include \
+            tools/smoke_test.cpp src/core/*.cpp src/config/*.cpp src/input/*.cpp \
+            src/game/RocketLeagueWindow.cpp src/game/OpponentContext.cpp \
+            src/chat/QuickChatManager.cpp src/chat/OpponentTemplate.cpp src/chat/SmartChatRules.cpp src/chat/VariantSelector.cpp \
+            src/ui/RadialPresentation.cpp src/ui/WheelEditor.cpp \
+            third_party/sdl2/lib/libSDL2.a -o build/smoke_test.exe \
+            -municode -static -static-libgcc -static-libstdc++ \
+            -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi \
+            -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid -lwinmm -limm32 \
+            -loleaut32 -lversion -lsetupapi -ldinput8 -lwininet -lcrypt32 -ldbghelp -lws2_32
+          build/smoke_test.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chatter
+          path: build/Chatter.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/Chatter.exe --title "Chatter ${GITHUB_REF_NAME#v}" --generate-notes

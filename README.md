@@ -2,6 +2,10 @@
 
 A native Windows desktop companion that provides a fully customizable external quick-chat system for Rocket League, with full support for **Controllers (Xbox / PlayStation / Switch / PC Gamepads)**, **Keyboards**, and **Mouse buttons**.
 
+## Download
+
+Grab **`Chatter.exe`** from the [latest release](https://github.com/A-Adum/ChatPad/releases/latest) and run it. It is a single self-contained executable: no installer, no DLLs, nothing to build.
+
 ---
 
 ## What It Is & How It Works
@@ -84,6 +88,7 @@ If window focus changes away from Rocket League at any point during typing, the 
 * Either:
   * **MinGW-w64 GCC 13+** (with C++20 support and Direct2D/DirectWrite headers)
   * **Visual Studio 2022** (MSVC v143+ with C++20)
+* The SDL2 2.30.12 static library, which is not committed: copy `x86_64-w64-mingw32/lib/libSDL2.a` from [`SDL2-devel-2.30.12-mingw.tar.gz`](https://github.com/libsdl-org/SDL/releases/tag/release-2.30.12) into `third_party\sdl2\lib\`.
 
 ### Option 1: MinGW-w64 (Command Line)
 Simply run the included build script:
@@ -98,6 +103,9 @@ Run the MSVC build script:
 build-msvc.bat
 ```
 Or open the project folder in Visual Studio or VS Code with CMake.
+
+### Releasing
+Every push to `main` is built and tested by `.github/workflows/build.yml`. To publish a release, bump the version (`CMakeLists.txt`, `res/Chatter.rc`, `src/net/UpdateChecker.h`/`.cpp`) and push a matching tag, e.g. `git tag v1.1.0 && git push origin v1.1.0`. The workflow attaches `Chatter.exe` to the release.
 
 ---
 
