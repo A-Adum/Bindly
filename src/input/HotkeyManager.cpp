@@ -1,14 +1,31 @@
 #include "input/HotkeyManager.h"
 #include "input/KeyNames.h"
+#include "input/InputSender.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
 #include <algorithm>
 namespace chatter {
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 namespace {
 HotkeyManager* instance = nullptr; // one message-loop owner, never accessed by workers
 constexpr UINT kCaptureDone = WM_APP + 11;
 constexpr UINT kMouseTrigger = WM_APP + 12;
 constexpr UINT_PTR kCaptureTimer = 1;
+// While any mapped key is down, re-check focus this often even without timed edges, so a
+// toggled key never stays held in another window.
+constexpr uint64_t kMappingFocusCheckUs = 50'000;
+// The async key state can lag our own injected key-up; never mistake that for the user.
+constexpr uint64_t kOwnReleaseGraceUs = 100'000;
+uint64_t NowMicros() {
+  static const int64_t frequency = [] {
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart;
+  }();
+  LARGE_INTEGER t; QueryPerformanceCounter(&t);
+  return static_cast<uint64_t>(t.QuadPart / frequency * 1'000'000 +
+                               t.QuadPart % frequency * 1'000'000 / frequency);
+}
 uint32_t Modifiers() {
   uint32_t m = 0;
   if (GetAsyncKeyState(VK_CONTROL) & 0x8000) m |= Mod::Ctrl;
@@ -30,10 +47,17 @@ bool HotkeyManager::Initialize(HINSTANCE inst, TriggerFn callback) {
                            HWND_MESSAGE, nullptr, inst, this);
   if (!window_) return false;
   instance = this;
+  mappingWake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (mappingWake_) {
+    mappingStop_ = false;
+    mappingThread_ = std::thread(&HotkeyManager::MappingThreadMain, this);
+  }
   gamepad_.Initialize(window_);
   return true;
 }
 void HotkeyManager::Shutdown() {
+  ReleaseMappings();
+  StopMappingThread();
   gamepad_.Shutdown();
   onCapture_ = {};
   if (capturing_) FinishCapture(false, {});
@@ -44,6 +68,13 @@ void HotkeyManager::Shutdown() {
   onTrigger_ = {};
 }
 void HotkeyManager::UnregisterAll() {
+  gamepad_.SetMappingMask(0);
+  mappingTarget_ = {};
+  UpdateMappings(0, nullptr);
+  if (window_) {
+    MSG msg;
+    while (PeekMessageW(&msg, window_, WM_CHATTER_MAPPING, WM_CHATTER_MAPPING, PM_REMOVE)) {}
+  }
   for (int id : registeredIds_) if (id) UnregisterHotKey(window_, id);
   registeredIds_.clear(); status_.clear();
   if (mouseHook_) { UnhookWindowsHookEx(mouseHook_); mouseHook_ = nullptr; }
@@ -93,6 +124,117 @@ void HotkeyManager::ApplyBindings() {
   gamepad_.SetBindings(std::move(gpBinds));
   RefreshMouseHook();
 }
+void HotkeyManager::SetButtonMappings(const ButtonMap& map, std::function<HWND()> target) {
+  if (!window_ || capturing_) return;
+  {
+    std::lock_guard lock(mappingMutex_);
+    buttonMap_ = map;
+    // Never turn an output into a registered Chatter action.
+    reservedKeys_.clear();
+    for (const auto& s : status_) if (s.registered && !s.key.isGamepad()) reservedKeys_.push_back(s.key);
+  }
+  mappingTarget_ = std::move(target);
+  uint32_t mask = 0;
+  for (size_t i = 0; i < map.size(); ++i) {
+    if (!map[i].vk) continue;
+    // Single-button controls take priority; multi-button prefixes go through
+    // the same resolver as the wheel and profile controls.
+    const Hotkey source{InputDevice::Gamepad, 0, 0, kMappingButtons[i]};
+    if (std::none_of(status_.begin(), status_.end(), [&](const auto& s) {
+      return s.registered && s.key == source;
+    })) mask |= kMappingButtons[i];
+  }
+  gamepad_.SetMappingMask(mask);
+}
+
+void HotkeyManager::ReleaseMappings() {
+  UpdateMappings(mappingButtons_, nullptr);
+}
+
+void HotkeyManager::UpdateMappings(uint32_t buttons, HWND foreground) {
+  const bool allowed = foreground && mappingTarget_ && !capturing_ &&
+                       foreground == mappingTarget_() && foreground == GetForegroundWindow();
+  if (allowed && !mappingHolding_)
+    mappingLayout_ = GetKeyboardLayout(GetWindowThreadProcessId(foreground, nullptr));
+  mappingButtons_ = buttons;
+  if (!mappingWake_) return;
+  {
+    std::lock_guard lock(mappingMutex_);
+    // Every state is queued, not just the latest, so a tap shorter than a wake-up is kept.
+    mappingQueue_.push_back({buttons, allowed, foreground, mappingLayout_});
+  }
+  SetEvent(mappingWake_);
+}
+
+void HotkeyManager::StopMappingThread() {
+  if (!mappingThread_.joinable()) return;
+  {
+    std::lock_guard lock(mappingMutex_);
+    mappingStop_ = true;
+  }
+  SetEvent(mappingWake_);
+  mappingThread_.join();
+  CloseHandle(mappingWake_);
+  mappingWake_ = nullptr;
+}
+
+void HotkeyManager::MappingThreadMain() {
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+  if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);  // pre-1803 Windows
+  MappingOutputs outputs;
+  ButtonMap map{};
+  std::vector<Hotkey> reserved;
+  std::vector<MappingCommand> batch;
+  MappingCommand state;
+  std::array<uint64_t, 256> ownReleaseAt{};
+  uint64_t deadline = MappingOutputs::kNoDeadline;
+  auto emit = [&](uint32_t vk, bool down) {
+    const uint64_t now = NowMicros();
+    if (down) {
+      if ((GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) && now - ownReleaseAt[vk & 0xFF] > kOwnReleaseGraceUs)
+        return false;
+      const Hotkey key{vk, Modifiers()};
+      if (std::find(reserved.begin(), reserved.end(), key) != reserved.end()) return false;
+      if (GetForegroundWindow() != state.foreground) return false;
+    }
+    INPUT event = MappingInput(vk, down, state.layout);
+    if (SendInput(1, &event, sizeof(INPUT)) != 1) return false;
+    if (!down) ownReleaseAt[vk & 0xFF] = now;
+    return true;
+  };
+  for (bool stop = false; !stop;) {
+    HANDLE handles[] = {mappingWake_, timer};
+    DWORD waitCount = 1;
+    if (deadline != MappingOutputs::kNoDeadline && timer) {
+      const uint64_t now = NowMicros();
+      // Relative due time in 100 ns units; a deadline already passed fires immediately.
+      LARGE_INTEGER due;
+      due.QuadPart = -static_cast<LONGLONG>(deadline > now ? (deadline - now) * 10 : 1);
+      if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) waitCount = 2;
+    }
+    WaitForMultipleObjects(waitCount, handles, FALSE, INFINITE);
+    {
+      std::lock_guard lock(mappingMutex_);
+      batch.swap(mappingQueue_);
+      map = buttonMap_;
+      reserved = reservedKeys_;
+      stop = mappingStop_;
+    }
+    for (const auto& command : batch) {
+      state = command;
+      deadline = outputs.Update(map, state.buttons, state.allowed, NowMicros(), emit);
+    }
+    batch.clear();
+    // Timed edge or focus check. Losing focus releases everything, like a release command.
+    if (state.allowed && GetForegroundWindow() != state.foreground) state.allowed = false;
+    deadline = outputs.Update(map, state.buttons, state.allowed, NowMicros(), emit);
+    if (outputs.holding()) deadline = std::min(deadline, NowMicros() + kMappingFocusCheckUs);
+    mappingHolding_ = outputs.holding();
+  }
+  if (timer) CloseHandle(timer);
+}
+
 void HotkeyManager::RefreshMouseHook() {
   bool needed = std::any_of(status_.begin(), status_.end(), [](const auto& s) {
     return s.registered && IsMouseVk(s.key.vk);
@@ -202,6 +344,10 @@ LRESULT CALLBACK HotkeyManager::WndProcThunk(HWND w, UINT msg, WPARAM wp, LPARAM
   return self ? self->WndProc(w, msg, wp, lp) : DefWindowProcW(w, msg, wp, lp);
 }
 LRESULT HotkeyManager::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_CHATTER_MAPPING) {
+    UpdateMappings(static_cast<uint32_t>(wp), reinterpret_cast<HWND>(lp));
+    return 0;
+  }
   if (msg == WM_HOTKEY) { OnHotkey(static_cast<int>(wp)); return 0; }
   if (msg == WM_TIMER && wp == kCaptureTimer) { CancelCapture(); return 0; }
   if (msg == kCaptureDone) { FinishCapture(wp != 0 && capturedKey_.valid(), capturedKey_); return 0; }

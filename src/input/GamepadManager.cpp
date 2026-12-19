@@ -101,6 +101,13 @@ void GamepadManager::ClearBindings() {
   matcher_.Clear();
 }
 
+void GamepadManager::SetMappingMask(uint32_t mask) {
+  std::lock_guard lock(mutex_);
+  mappingMask_ = mask;
+  mappingSource_ = {};
+  mappingFocus_ = nullptr;
+}
+
 void GamepadManager::SetChordResolutionMs(uint32_t ms) {
   chordResolutionMs_.store(ms, std::memory_order_relaxed);
   std::lock_guard lock(mutex_);
@@ -498,6 +505,7 @@ void GamepadManager::PollingThread() {
       deviceCount = devices_.size();
       isCapturing = capturing_.load(std::memory_order_relaxed);
       auto now = std::chrono::steady_clock::now();
+      GamepadDeviceId actionDevice = kNoDevice;
       bool autoMode = (preferredController_.empty() || preferredController_ == L"auto");
 
       for (auto& [id, dev] : devices_) {
@@ -536,6 +544,7 @@ void GamepadManager::PollingThread() {
           if (canTrigger) {
             auto res = dev->stateMachine.Update(dev->currentButtons, now, matcher_);
             if (res.fired) {
+              actionDevice = id;
               // The radial menu is a hold interaction: it stays open only while its chord is
               // down. A tap shorter than the resolution window resolves after release, so
               // opening the overlay there would flash it open and immediately close it.
@@ -576,6 +585,28 @@ void GamepadManager::PollingThread() {
             }
           }
         }
+      }
+
+      if (mappingMask_) {
+        auto it = devices_.find(activeControllerId_);
+        auto* dev = it != devices_.end() ? it->second.get() : nullptr;
+        const bool eligible = dev && (autoMode || dev->name == preferredController_);
+        const uint32_t buttons = eligible ? dev->currentButtons & mappingMask_ : 0;
+        const HWND focus = (buttons || mappingFocus_) ? GetForegroundWindow() : nullptr;
+        // Hold a prefix until the existing resolver has had a chance to claim it.
+        // Wheel navigation and profile chords must not also produce game input.
+        const bool blocked = !eligible || isCapturing || actionDevice == activeControllerId_ ||
+            (buttons && !focus) ||
+            dev->stateMachine.state() == GamepadInputState::Resolved ||
+            (mappingFocus_ && focus != mappingFocus_);
+        mappingSource_.Update(eligible ? dev->instanceId : kNoDevice, buttons,
+            eligible ? buttons & ~dev->prevButtons : 0,
+            eligible && dev->stateMachine.state() == GamepadInputState::ChordBuilding,
+            blocked, [&](uint32_t mask) {
+              return PostMessageW(targetWindow_, WM_CHATTER_MAPPING, mask,
+                                  reinterpret_cast<LPARAM>(mappingFocus_ ? mappingFocus_ : focus)) != 0;
+            });
+        mappingFocus_ = buttons ? focus : nullptr;
       }
 
       // Binding capture: locked to first active controller

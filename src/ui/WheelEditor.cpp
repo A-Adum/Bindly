@@ -14,12 +14,11 @@ WheelGeometry ComputeWheelGeometry(const WheelBox& box) {
   g.cy = box.y + box.h * 0.5f;
   const float extent = std::max(80.0f, std::min(box.w, box.h));
   g.outerRadius = extent * 0.5f;
-  // The cards sit inside the outer radius with enough room that a corner card does not
-  // clip the box, and the hub stays large enough to hold the wheel name and actions.
-  g.cardRadius = g.outerRadius * 0.70f;
-  g.hubRadius = g.outerRadius * 0.30f;
-  g.cardW = extent * 0.30f;
-  g.cardH = extent * 0.135f;
+  // Match the annular artwork: a non-interactive hub, then a ring of label centres.
+  g.cardRadius = g.outerRadius * 0.71f;
+  g.hubRadius = g.outerRadius * 0.44f;
+  g.cardW = extent * 0.23f;
+  g.cardH = extent * 0.11f;
   return g;
 }
 

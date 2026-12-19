@@ -16,6 +16,7 @@
 #include "core/Json.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
+#include "game/Playlists.h"
 #include "game/StatsApiPayload.h"
 #include "net/OpponentRankConfig.h"
 
@@ -24,7 +25,11 @@ namespace {
 
 constexpr uintptr_t kInvalidSocketValue = static_cast<uintptr_t>(INVALID_SOCKET);
 constexpr size_t kMaxStatsBuffer = 2 * 1024 * 1024;
-constexpr size_t kMaxRankResponse = 2 * 1024 * 1024;
+constexpr size_t kMaxRankResponse = 256 * 1024;
+// A rank changes at most once per match; failures are retried sooner so a transient
+// outage does not blank a whole session.
+constexpr auto kSkillCacheTtl = std::chrono::minutes(10);
+constexpr auto kSkillRetryAfter = std::chrono::minutes(1);
 
 std::wstring Environment(std::wstring_view name) {
   std::wstring key(name);
@@ -109,51 +114,27 @@ uint64_t HashRoster(int playlistId, int localTeam, const std::vector<OpponentPla
   return hash;
 }
 
-std::wstring FirstString(const json::Value& value,
-                         std::initializer_list<std::wstring_view> keys) {
-  for (auto key : keys) {
-    if (value[key].isString()) {
-      auto text = Trim(value[key].asString());
-      if (!text.empty()) return text;
+std::wstring PercentEncode(std::wstring_view text) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::wstring out;
+  for (unsigned char c : WideToUtf8(text)) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out.push_back(static_cast<wchar_t>(c));
+    } else {
+      out.push_back(L'%');
+      out.push_back(static_cast<wchar_t>(kHex[c >> 4]));
+      out.push_back(static_cast<wchar_t>(kHex[c & 15]));
     }
   }
-  return {};
+  return out;
 }
 
-int FirstInt(const json::Value& value, std::initializer_list<std::wstring_view> keys,
-             int fallback = -1) {
-  for (auto key : keys) if (value[key].isNumber()) return value[key].asInt(fallback);
-  return fallback;
-}
-
-const json::Value* PlayerArray(const json::Value& root) {
-  if (root.isArray()) return &root;
-  if (root[L"players"].isArray()) return &root[L"players"];
-  if (root[L"data"].isArray()) return &root[L"data"];
-  if (root[L"data"][L"players"].isArray()) return &root[L"data"][L"players"];
-  return nullptr;
-}
-
-const json::Value* PlaylistEntry(const json::Value& player, int playlistId) {
-  const json::Value* arrays[] = {&player[L"playlists"], &player[L"skills"], &player[L"ranks"]};
-  for (const auto* list : arrays) {
-    if (!list->isArray()) continue;
-    for (const auto& entry : list->items()) {
-      const int id = FirstInt(entry, {L"playlistId", L"playlist_id", L"playlist", L"id"});
-      if (id == playlistId) return &entry;
-    }
-  }
-  return nullptr;
-}
-
-void ApplyRankObject(OpponentPlayer& out, const json::Value& value) {
-  out.mmr = FirstInt(value, {L"mmr", L"rating", L"skill", L"skillRating"}, out.mmr);
-  out.tier = FirstInt(value, {L"tier", L"tierId", L"tier_id"}, out.tier);
-  out.division = FirstInt(value, {L"division", L"divisionId", L"division_id"}, out.division);
-  auto rank = FirstString(value, {L"rank", L"rankName", L"rank_name", L"tierName", L"tier_name"});
-  if (!rank.empty()) out.rank = std::move(rank);
-  auto shortRank = FirstString(value, {L"rankShort", L"rank_short", L"shortRank", L"short_rank"});
-  if (!shortRank.empty()) out.rankShort = std::move(shortRank);
+// Bots and split-screen guests report ids such as "Unknown|0|0"; PsyNet has no skills for them.
+bool IsRankableId(std::wstring_view primaryId) {
+  const size_t separator = primaryId.find(L'|');
+  return separator != std::wstring_view::npos && separator > 0 &&
+         ToLower(primaryId.substr(0, separator)) != L"unknown";
 }
 
 std::wstring WinInetError(DWORD error) {
@@ -188,6 +169,7 @@ bool SplitHttpsUrl(const std::wstring& url, std::wstring* host, INTERNET_PORT* p
 
 OpponentContext::OpponentContext() : rankConfig_(LoadRankConfig()) {
   state_.rankLookupConfigured = !rankConfig_.endpoint.empty();
+  state_.rankSource = rankConfig_.host;
   state_.status = L"Waiting for Rocket League Stats API";
 }
 
@@ -198,10 +180,11 @@ OpponentContext::RankConfig OpponentContext::LoadRankConfig() {
   out.endpoint = Environment(L"CHATTER_RANK_API_URL");
   if (out.endpoint.empty()) out.endpoint = Trim(net::kOpponentRankApiEndpoint);
   out.apiKey = Environment(L"CHATTER_RANK_API_KEY");
-  if (!out.endpoint.empty() && !StartsWith(ToLower(out.endpoint), L"https://")) {
-    LogWarn(L"game", L"CHATTER_RANK_API_URL must use HTTPS; rank lookup disabled");
-    out.endpoint.clear();
-    out.apiKey.clear();
+  std::wstring path;
+  INTERNET_PORT port = 0;
+  if (!SplitHttpsUrl(out.endpoint, &out.host, &port, &path)) {
+    LogWarn(L"game", L"Rank API URL must be a valid HTTPS URL; rank lookup disabled");
+    return {};
   }
   return out;
 }
@@ -211,13 +194,21 @@ void OpponentContext::Start(HWND notifyWindow) {
   notifyWindow_ = notifyWindow;
   stopping_ = false;
   worker_ = std::thread(&OpponentContext::WorkerMain, this);
+  if (!rankConfig_.endpoint.empty()) rankWorker_ = std::thread(&OpponentContext::RankWorkerMain, this);
 }
 
 void OpponentContext::Stop() {
-  stopping_ = true;
+  {
+    std::lock_guard lock(rankMutex_);
+    stopping_ = true;
+  }
+  rankCv_.notify_all();
+  // Closing the WinINet session is the documented way to abort a blocking request.
+  if (void* session = rankSession_.exchange(nullptr)) InternetCloseHandle(static_cast<HINTERNET>(session));
   const uintptr_t raw = activeSocket_.exchange(kInvalidSocketValue, std::memory_order_acq_rel);
   if (raw != kInvalidSocketValue) shutdown(static_cast<SOCKET>(raw), SD_BOTH);
   if (worker_.joinable()) worker_.join();
+  if (rankWorker_.joinable()) rankWorker_.join();
   notifyWindow_ = nullptr;
 }
 
@@ -252,9 +243,32 @@ std::optional<OpponentPlayer> OpponentContext::ResolveFromSnapshot(
       }
       return best ? std::optional<OpponentPlayer>(*best) : std::nullopt;
     }
+    case OpponentTarget::Random:
     case OpponentTarget::None: break;
   }
   return std::nullopt;
+}
+
+std::wstring OpponentContext::OpponentKey(const OpponentPlayer& player) {
+  // Bots can share a PrimaryId, so the display name is part of the identity.
+  return player.primaryId + L'\n' + player.name;
+}
+
+std::optional<size_t> OpponentContext::PickRandomOpponent(const OpponentSnapshot& snapshot,
+                                                          std::wstring_view current,
+                                                          std::wstring_view previous,
+                                                          int (*draw)(int count)) {
+  const auto& roster = snapshot.opponents;
+  if (roster.empty()) return std::nullopt;
+  std::vector<size_t> pool;
+  for (size_t i = 0; i < roster.size(); ++i) {
+    const auto key = OpponentKey(roster[i]);
+    if (!current.empty() && key == current) return i;
+    if (key != previous) pool.push_back(i);
+  }
+  if (pool.empty()) return 0;  // the only opponent is the previous one
+  const int picked = draw(static_cast<int>(pool.size()));
+  return pool[static_cast<size_t>(std::clamp(picked, 0, static_cast<int>(pool.size()) - 1))];
 }
 
 std::wstring OpponentContext::RankNameFromTier(int tier) {
@@ -284,19 +298,6 @@ std::wstring OpponentContext::RankShortName(std::wstring_view rankName) {
     return std::wstring(p.shortName) + (suffix.empty() ? L"" : suffix);
   }
   return std::wstring(rankName);
-}
-
-std::wstring OpponentContext::PlaylistName(int playlistId) {
-  switch (playlistId) {
-    case 10: return L"1v1";
-    case 11: return L"2v2";
-    case 13: return L"3v3";
-    case 27: return L"Hoops";
-    case 28: return L"Rumble";
-    case 29: return L"Dropshot";
-    case 30: return L"Snow Day";
-    default: return playlistId > 0 ? (L"Playlist " + std::to_wstring(playlistId)) : L"Unknown playlist";
-  }
 }
 
 void OpponentContext::Publish() {
@@ -330,6 +331,7 @@ void OpponentContext::ClearMatch(std::wstring status) {
     state_.matchGuid.clear();
     state_.opponents.clear();
     state_.status = std::move(status);
+    state_.rankStatus.clear();
     rosterFingerprint_ = 0;
   }
   Publish();
@@ -396,6 +398,7 @@ void OpponentContext::ProcessPacket(std::string_view text) {
   }
 
   const uint64_t fingerprint = HashRoster(playlistId, currentLocalTeam, roster);
+  const bool hasOpponents = !roster.empty();
   bool rosterChanged = false;
   bool stateChanged = false;
   {
@@ -412,9 +415,11 @@ void OpponentContext::ProcessPacket(std::string_view text) {
       }
     }
     const bool teamKnown = currentLocalTeam == 0 || currentLocalTeam == 1;
-    const std::wstring newStatus = teamKnown
-        ? (roster.empty() ? L"No opponents in the live roster" : L"Live opponent roster ready")
-        : L"Waiting to identify your team";
+    std::wstring newStatus = L"Waiting to identify your team";
+    if (teamKnown && !roster.empty()) newStatus = L"Live opponent roster ready";
+    else if (teamKnown && !PlaylistHasOpponents(playlistId))
+      newStatus = PlaylistName(playlistId) + L" has no opponents · start a match to load names";
+    else if (teamKnown) newStatus = L"No opponents in the live roster";
     rosterChanged = fingerprint != rosterFingerprint_;
     stateChanged = rosterChanged || state_.matchGuid != matchGuid || state_.playlistId != playlistId ||
                    state_.localTeam != currentLocalTeam || state_.localTeamKnown != teamKnown ||
@@ -430,149 +435,187 @@ void OpponentContext::ProcessPacket(std::string_view text) {
   // PacketSendRate can be high; do not repaint or invalidate a locked radial preview on
   // every telemetry tick when the roster/context is unchanged.
   if (stateChanged) Publish();
-  if (rosterChanged) MaybeRefreshRanks();
+  if (rosterChanged && hasOpponents) RequestRankRefresh();
 }
 
-void OpponentContext::MaybeRefreshRanks() {
-  if (rankConfig_.endpoint.empty()) return;
-  std::vector<OpponentPlayer> players;
-  int playlistId = 0;
-  {
-    std::lock_guard lock(mutex_);
-    players = state_.opponents;
-    playlistId = state_.playlistId;
+bool OpponentContext::ApplySkills(std::string_view responseJson, int playlistId,
+                                  OpponentPlayer* player) {
+  const int rankPlaylist = RankPlaylist(playlistId);
+  if (!player || !rankPlaylist) return false;
+  std::wstring parseError;
+  const auto root = json::parse(responseJson, &parseError);
+  const auto& playlists = root[L"playlists"];
+  if (!parseError.empty() || !playlists.isArray()) return false;
+  // A player with no entry has never played this playlist: clear any rank carried over
+  // from a previous playlist rather than show it under the wrong mode.
+  player->mmr = player->tier = player->division = -1;
+  player->rank.clear();
+  player->rankShort.clear();
+  for (const auto& entry : playlists.items()) {
+    if (!entry.isObject() || entry[L"id"].asInt(-1) != rankPlaylist) continue;
+    player->mmr = static_cast<int>(entry[L"mmr"].asDouble(-1.0) + 0.5);
+    player->tier = entry[L"tier"].asInt(-1);
+    player->division = entry[L"division"].asInt(-1);
+    player->rank = RankNameFromTier(player->tier);
+    player->rankShort = RankShortName(player->rank);
+    return true;
   }
-  if (players.empty() || playlistId <= 0) return;
+  return false;
+}
 
-  std::wstring error;
-  if (!FetchRanks(&players, playlistId, &error)) {
-    {
-      std::lock_guard lock(mutex_);
-      state_.status = error.empty() ? L"Rank lookup failed" : (L"Roster ready · " + error);
-    }
-    Publish();
-    return;
+void OpponentContext::RequestRankRefresh() {
+  if (rankConfig_.endpoint.empty()) return;
+  {
+    std::lock_guard lock(rankMutex_);
+    rankPending_ = true;
   }
+  rankCv_.notify_one();
+}
+
+void OpponentContext::ApplyCachedRanks(int playlistId) {
   {
     std::lock_guard lock(mutex_);
-    // A slow request must never apply ranks to a new match / playlist.
-    if (state_.playlistId != playlistId || state_.opponents.size() != players.size()) return;
-    for (size_t i = 0; i < players.size(); ++i) {
-      if (state_.opponents[i].primaryId != players[i].primaryId) return;
+    // A slow lookup must never apply ranks to a different playlist.
+    if (state_.playlistId != playlistId) return;
+    for (auto& player : state_.opponents) {
+      const auto it = skillCache_.find(player.primaryId);
+      if (it != skillCache_.end() && it->second.ok) ApplySkills(it->second.body, playlistId, &player);
     }
-    state_.opponents = std::move(players);
-    state_.status = L"Live opponent ranks ready";
   }
   Publish();
 }
 
-bool OpponentContext::FetchRanks(std::vector<OpponentPlayer>* players, int playlistId,
-                                 std::wstring* error) const {
-  if (!players || players->empty() || rankConfig_.endpoint.empty()) return false;
-  std::wstring host, path;
-  INTERNET_PORT port = 0;
-  if (!SplitHttpsUrl(rankConfig_.endpoint, &host, &port, &path)) {
-    if (error) *error = L"rank API URL is invalid";
-    return false;
+void OpponentContext::RefreshRanks() {
+  std::vector<std::wstring> ids;
+  int playlistId = 0;
+  {
+    std::lock_guard lock(mutex_);
+    playlistId = state_.playlistId;
+    for (const auto& player : state_.opponents) ids.push_back(player.primaryId);
+  }
+  if (ids.empty()) return;
+  if (!RankPlaylist(playlistId)) {
+    {
+      std::lock_guard lock(mutex_);
+      state_.rankStatus = L"Ranks are not tracked in " + PlaylistName(playlistId);
+    }
+    Publish();
+    return;
   }
 
-  auto requestBody = json::Value::Object();
-  requestBody.set(L"playlistId", json::Value(playlistId));
-  auto list = json::Value::Array();
-  for (const auto& player : *players) {
-    auto item = json::Value::Object();
-    item.set(L"primaryId", json::Value(player.primaryId));
-    item.set(L"name", json::Value(player.name));
-    list.push(std::move(item));
+  size_t found = 0, failed = 0;
+  std::wstring lastError;
+  for (const auto& id : ids) {
+    if (stopping_) return;
+    if (!IsRankableId(id)) continue;
+    auto& cached = skillCache_[id];
+    const auto now = std::chrono::steady_clock::now();
+    const bool fresh = cached.fetched != std::chrono::steady_clock::time_point{} &&
+                       now - cached.fetched < (cached.ok ? kSkillCacheTtl : kSkillRetryAfter);
+    if (!fresh) {
+      std::wstring error;
+      std::string body;
+      cached.ok = FetchSkills(id, &body, &error);
+      cached.fetched = now;
+      if (cached.ok) {
+        cached.body = std::move(body);
+        ApplyCachedRanks(playlistId);
+      } else {
+        lastError = std::move(error);
+      }
+    }
+    if (cached.ok) ++found;
+    else ++failed;
   }
-  requestBody.set(L"players", std::move(list));
-  const std::string body = json::serialize(requestBody, false);
+  if (stopping_) return;
+  {
+    std::lock_guard lock(mutex_);
+    if (state_.playlistId != playlistId) return;
+    state_.rankStatus = failed == 0
+        ? L"Ranks loaded for " + std::to_wstring(found) + L" opponent" + (found == 1 ? L"" : L"s")
+        : L"Ranks loaded for " + std::to_wstring(found) + L", failed for " + std::to_wstring(failed) +
+              (lastError.empty() ? L"" : L" · " + lastError);
+  }
+  Publish();
+}
 
-  HINTERNET internet = InternetOpenW(L"Chatter/1.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
-  if (!internet) {
-    if (error) *error = WinInetError(GetLastError());
+bool OpponentContext::FetchSkills(const std::wstring& primaryId, std::string* body,
+                                  std::wstring* error) const {
+  const auto session = static_cast<HINTERNET>(rankSession_.load());
+  if (!session) {
+    *error = L"rank lookup stopped";
     return false;
   }
-  DWORD timeout = 3500;
-  InternetSetOptionW(internet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
-  InternetSetOptionW(internet, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
-  InternetSetOptionW(internet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
-  HINTERNET connection = InternetConnectW(internet, host.c_str(), port, nullptr, nullptr,
-                                           INTERNET_SERVICE_HTTP, 0, 0);
-  if (!connection) {
-    if (error) *error = WinInetError(GetLastError());
-    InternetCloseHandle(internet);
-    return false;
-  }
-  HINTERNET request = HttpOpenRequestW(connection, L"POST", path.c_str(), nullptr, nullptr, nullptr,
+  const std::wstring url = rankConfig_.endpoint +
+                           (rankConfig_.endpoint.find(L'?') == std::wstring::npos ? L"?" : L"&") +
+                           L"playerId=" + PercentEncode(primaryId);
+  std::wstring headers = L"Accept: application/json\r\n";
+  if (!rankConfig_.apiKey.empty()) headers += L"Authorization: Bearer " + rankConfig_.apiKey + L"\r\n";
+  HINTERNET request = InternetOpenUrlW(session, url.c_str(), headers.c_str(),
+                                       static_cast<DWORD>(headers.size()),
                                        INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD |
-                                           INTERNET_FLAG_NO_CACHE_WRITE,
+                                           INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI,
                                        0);
   if (!request) {
-    if (error) *error = WinInetError(GetLastError());
-    InternetCloseHandle(connection); InternetCloseHandle(internet);
-    return false;
-  }
-  std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
-  if (!rankConfig_.apiKey.empty()) {
-    headers += L"Authorization: Bearer " + rankConfig_.apiKey + L"\r\n";
-    headers += L"X-API-Key: " + rankConfig_.apiKey + L"\r\n";
-  }
-  const BOOL sent = HttpSendRequestW(request, headers.c_str(), static_cast<DWORD>(headers.size()),
-                                     const_cast<char*>(body.data()), static_cast<DWORD>(body.size()));
-  if (!sent) {
-    if (error) *error = WinInetError(GetLastError());
-    InternetCloseHandle(request); InternetCloseHandle(connection); InternetCloseHandle(internet);
+    *error = WinInetError(GetLastError());
     return false;
   }
   DWORD status = 0, statusSize = sizeof(status);
   HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &statusSize, nullptr);
   std::string response;
   std::array<char, 8192> buffer{};
+  bool ok = true;
   for (;;) {
     DWORD got = 0;
     if (!InternetReadFile(request, buffer.data(), static_cast<DWORD>(buffer.size()), &got)) {
-      if (error) *error = WinInetError(GetLastError());
-      InternetCloseHandle(request); InternetCloseHandle(connection); InternetCloseHandle(internet);
-      return false;
+      *error = WinInetError(GetLastError());
+      ok = false;
+      break;
     }
     if (!got) break;
     if (response.size() + got > kMaxRankResponse) {
-      if (error) *error = L"rank API response is too large";
-      InternetCloseHandle(request); InternetCloseHandle(connection); InternetCloseHandle(internet);
-      return false;
+      *error = L"rank API response is too large";
+      ok = false;
+      break;
     }
     response.append(buffer.data(), got);
   }
-  InternetCloseHandle(request); InternetCloseHandle(connection); InternetCloseHandle(internet);
+  InternetCloseHandle(request);
+  if (!ok) return false;
   if (status < 200 || status >= 300) {
-    if (error) *error = L"rank API returned HTTP " + std::to_wstring(status);
+    *error = L"rank API returned HTTP " + std::to_wstring(status);
     return false;
   }
-
-  std::wstring parseError;
-  const auto root = json::parse(response, &parseError);
-  const auto* array = PlayerArray(root);
-  if (!parseError.empty() || !array) {
-    if (error) *error = L"rank API returned unexpected JSON";
-    return false;
-  }
-
-  std::unordered_map<std::wstring, const json::Value*> returned;
-  for (const auto& item : array->items()) {
-    if (!item.isObject()) continue;
-    const std::wstring id = FirstString(item, {L"primaryId", L"playerId", L"player_id", L"id"});
-    if (!id.empty()) returned[id] = &item;
-  }
-  for (auto& player : *players) {
-    const auto it = returned.find(player.primaryId);
-    if (it == returned.end()) continue;
-    ApplyRankObject(player, *it->second);
-    if (const auto* playlist = PlaylistEntry(*it->second, playlistId)) ApplyRankObject(player, *playlist);
-    if (player.rank.empty() && player.tier >= 0) player.rank = RankNameFromTier(player.tier);
-    if (player.rankShort.empty()) player.rankShort = RankShortName(player.rank);
-  }
+  *body = std::move(response);
   return true;
+}
+
+void OpponentContext::RankWorkerMain() {
+  HINTERNET session = InternetOpenW(L"Chatter/1.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+  if (!session) {
+    {
+      std::lock_guard lock(mutex_);
+      state_.rankStatus = L"Rank lookup unavailable: " + WinInetError(GetLastError());
+    }
+    Publish();
+    return;
+  }
+  DWORD timeout = 5000;
+  InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+  InternetSetOptionW(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+  InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+  rankSession_.store(session);
+  for (;;) {
+    {
+      std::unique_lock lock(rankMutex_);
+      rankCv_.wait(lock, [&] { return stopping_ || rankPending_; });
+      if (stopping_) break;
+      rankPending_ = false;
+    }
+    RefreshRanks();
+  }
+  // Stop() normally closes the session first; close it here when it has not.
+  if (void* open = rankSession_.exchange(nullptr)) InternetCloseHandle(static_cast<HINTERNET>(open));
 }
 
 void OpponentContext::WorkerMain() {

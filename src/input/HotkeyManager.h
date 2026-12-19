@@ -16,9 +16,12 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "config/Model.h"
@@ -51,6 +54,8 @@ class HotkeyManager {
   // Replaces registrations. Every duplicate combination is refused, not first-wins.
   void SetBindings(std::vector<HotkeyRequest> requests);
   void UnregisterAll();
+  void SetButtonMappings(const ButtonMap& map, std::function<HWND()> target);
+  void ReleaseMappings();
 
   const std::vector<HotkeyStatus>& status() const { return status_; }
   int                              failureCount() const;
@@ -90,6 +95,9 @@ class HotkeyManager {
   void    OnCapture(uint32_t vk, uint32_t mods);
   void    FinishCapture(bool captured, Hotkey key);
   void    RefreshMouseHook();
+  void    UpdateMappings(uint32_t buttons, HWND foreground);
+  void    MappingThreadMain();
+  void    StopMappingThread();
   void    ApplyBindings();
 
   HINSTANCE                 instance_ = nullptr;
@@ -110,6 +118,25 @@ class HotkeyManager {
   HWND captureOwner_ = nullptr;
   uint32_t mouseDown_ = 0;
   GamepadManager gamepad_;
+  // Mapping output runs on its own thread with a high-resolution timer, so a 1 ms tap or a
+  // turbo cadence is not stretched by UI rendering. The UI thread only queues button states.
+  struct MappingCommand {
+    uint32_t buttons = 0;
+    bool     allowed = false;
+    HWND     foreground = nullptr;
+    HKL      layout = nullptr;
+  };
+  ButtonMap buttonMap_{};                // guarded by mappingMutex_
+  std::vector<Hotkey> reservedKeys_;     // guarded by mappingMutex_
+  std::vector<MappingCommand> mappingQueue_;  // guarded by mappingMutex_
+  std::mutex mappingMutex_;
+  std::thread mappingThread_;
+  HANDLE mappingWake_ = nullptr;
+  bool mappingStop_ = false;             // guarded by mappingMutex_
+  std::atomic<bool> mappingHolding_{false};
+  uint32_t mappingButtons_ = 0;          // UI thread: last buttons queued
+  HKL mappingLayout_ = nullptr;          // UI thread: layout captured at first press
+  std::function<HWND()> mappingTarget_;
 };
 
 }  // namespace chatter

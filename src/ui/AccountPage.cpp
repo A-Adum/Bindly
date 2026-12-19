@@ -32,7 +32,7 @@ void Field(Context& ui, Id id, Rect& area, std::wstring_view label, std::wstring
   opts.enabled = enabled;
   opts.password = password;
   opts.maxLength = maxLength;
-  ui.TextBox(id, area.CutTop(38.0f), value, opts);
+  ui.TextBox(id, area.CutTop(32.0f), value, opts);
   area.CutTop(6.0f);
 }
 
@@ -68,40 +68,30 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
 
   Rect area = body.inset(theme::kPagePadding);
-  ui.Text(area.CutTop(32.0f), L"Account", {FontRole::Title});
-  ui.Text(area.CutTop(24.0f),
-          L"Optional Chatter account for cloud-backed features. Local quick chats continue to work without one.",
-          {FontRole::Body, theme::kTextDim});
-  area.CutTop(18.0f);
-
   if (auth.status == net::AuthStatus::Unconfigured) {
-    const float width = std::min(680.0f, area.w);
-    Rect card{area.cx() - width * 0.5f, area.y + 12.0f, width, 270.0f};
-    ui.Card(Hash("account.unconfigured"), card, false, false, &theme::kWarning);
-    Rect inner = card.inset(22.0f);
-    ui.Text(inner.CutTop(30.0f), L"Supabase is not configured", {FontRole::Heading, theme::kWarning});
-    ui.Text(inner.CutTop(64.0f),
-            L"The account client is installed, but this build has no Supabase project URL or public key yet. "
-            L"Do not place a service-role key in the desktop application.",
-            {FontRole::Body, theme::kTextDim, Align::Left, true, true});
-    inner.CutTop(8.0f);
-    ui.Text(inner.CutTop(92.0f),
-            L"Developer setup:\n"
-            L"1. Run supabase/schema.sql in the Supabase SQL editor.\n"
-            L"2. Put the Project URL and publishable key in src/net/SupabaseConfig.h.\n"
-            L"3. Keep email confirmation enabled and configure production SMTP before release.",
-            {FontRole::Small, theme::kText, Align::Left, true, true});
-    ui.Text(inner, L"For local testing, CHATTER_SUPABASE_URL and CHATTER_SUPABASE_PUBLISHABLE_KEY override the compiled values.",
-            {FontRole::Small, theme::kTextMuted, Align::Left, true, true});
+    ui.SectionHeading(area.CutTop(28), L"Local profiles");
+    ui.Text(area.CutTop(40), L"Sign-in isn't configured for this build. You can still create, edit and share profiles.",
+            {FontRole::Body, theme::kTextDim, Align::Left, false, true});
+    if (ui.Button(Hash("account.profiles"), area.CutTop(30).withW(140), L"Manage profiles", {.variant = ButtonVariant::Outline}))
+      ctx.host.NavigateTo(PageId::Profiles);
+    area.CutTop(24);
+    ui.HLine(area.x, area.right(), area.y);
+    area.CutTop(14);
+    ui.SectionHeading(area.CutTop(28), L"Account setup for developers");
+    ui.Text(area.CutTop(98),
+            L"Run supabase/schema.sql and set the project URL and publishable key in src/net/SupabaseConfig.h. "
+            L"Never include a service-role key. Enable email confirmation and configure production SMTP.\n\n"
+            L"For local testing, use CHATTER_SUPABASE_URL and CHATTER_SUPABASE_PUBLISHABLE_KEY.",
+            {FontRole::Small, theme::kTextDim, Align::Left, false, true});
     return;
   }
 
   if (auth.status == net::AuthStatus::SignedIn) {
     const float width = std::min(720.0f, area.w);
     Rect card{area.cx() - width * 0.5f, area.y + 8.0f, width, 330.0f};
-    ui.Card(Hash("account.signedin"), card, false);
+    ui.HLine(card.x, card.right(), card.y + 156);
     Rect inner = card.inset(22.0f);
-    ui.Text(inner.CutTop(20.0f), L"SIGNED IN", {FontRole::Caption, theme::kTextMuted});
+    ui.Text(inner.CutTop(20.0f), L"Signed in", {FontRole::Caption, theme::kTextMuted});
     ui.Text(inner.CutTop(34.0f), DisplayName(auth.user), {FontRole::Large, theme::kText});
     ui.Text(inner.CutTop(26.0f), auth.user.email, {FontRole::Body, theme::kTextDim});
     inner.CutTop(10.0f);
@@ -113,9 +103,9 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     ui.Badge({verified.x, verified.y + 3.0f, ui.BadgeWidth(badge) + 18.0f, 22.0f}, badge, badgeBg, badgeFg);
     inner.CutTop(14.0f);
 
-    ui.Text(inner.CutTop(24.0f), L"Cloud Sync", {FontRole::BodyStrong, theme::kText});
+    ui.Text(inner.CutTop(24.0f), L"Profile storage", {FontRole::BodyStrong, theme::kText});
     ui.Text(inner.CutTop(42.0f),
-            L"Account authentication is ready. Profile/device sync is intentionally separate and can be added on top of this identity.",
+            L"Your profiles are stored on this device. Use Profiles to export or share them.",
             {FontRole::Small, theme::kTextDim, Align::Left, true, true});
     inner.CutTop(14.0f);
 
@@ -135,7 +125,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     ButtonOpts signOutOpts;
     signOutOpts.variant = ButtonVariant::Danger;
     signOutOpts.enabled = ready;
-    if (ui.Button(Hash("account.signout"), signOut, auth.busy ? L"Working…" : L"Sign Out", signOutOpts)) {
+    if (ui.Button(Hash("account.signout"), signOut, auth.busy ? L"Working…" : L"Sign out", signOutOpts)) {
       ctx.auth.SignOut();
     }
 
@@ -159,7 +149,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
             L"Open the verification message from Chatter/Supabase. Once the link confirms your address, return here and sign in.",
             {FontRole::Body, theme::kTextDim, Align::Left, true, true});
     inner.CutTop(8.0f);
-    ui.Text(inner.CutTop(22.0f), L"EMAIL", {FontRole::Caption, theme::kTextMuted});
+    ui.Text(inner.CutTop(22.0f), L"Email", {FontRole::Caption, theme::kTextMuted});
     ui.Text(inner.CutTop(34.0f), auth.pendingEmail.empty() ? email_ : auth.pendingEmail,
             {FontRole::BodyStrong, theme::kText});
     inner.CutTop(12.0f);
@@ -191,11 +181,8 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     return;
   }
 
-  const float width = std::min(560.0f, area.w);
-  const float cardHeight = mode_ == Mode::SignUp ? 480.0f : mode_ == Mode::ForgotPassword ? 330.0f : 410.0f;
-  Rect card{area.cx() - width * 0.5f, area.y + 4.0f, width, std::min(cardHeight, area.h - 8.0f)};
-  ui.Card(Hash("account.form"), card, false);
-  Rect form = card.inset(24.0f);
+  const float width = std::min(384.0f, area.w);
+  Rect form{area.cx() - width * .5f, area.y + 20, width, area.h - 20};
 
   if (mode_ == Mode::ForgotPassword) {
     ui.Text(form.CutTop(32.0f), L"Reset password", {FontRole::Heading});
@@ -228,18 +215,13 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     return;
   }
 
-  Rect tabs = form.CutTop(38.0f);
-  Rect signInTab = tabs.CutLeft((tabs.w - 8.0f) * 0.5f);
-  tabs.CutLeft(8.0f);
+  static const std::vector<std::wstring> modes{L"Sign in", L"Create account"};
+  int tab = mode_ == Mode::SignIn ? 0 : 1;
+  if (ui.Segmented(Hash("account.mode"), form.CutTop(34), &tab, modes, !auth.busy)) {
+    mode_ = tab == 0 ? Mode::SignIn : Mode::SignUp;
+    localError_.clear();
+  }
   const bool signInMode = mode_ == Mode::SignIn;
-  if (ui.Button(Hash("account.tab.signin"), signInTab, L"Sign In", {.variant = ButtonVariant::Ghost, .enabled = !auth.busy, .active = signInMode})) {
-    mode_ = Mode::SignIn;
-    localError_.clear();
-  }
-  if (ui.Button(Hash("account.tab.signup"), tabs, L"Create Account", {.variant = ButtonVariant::Ghost, .enabled = !auth.busy, .active = !signInMode})) {
-    mode_ = Mode::SignUp;
-    localError_.clear();
-  }
   form.CutTop(12.0f);
 
   ui.Text(form.CutTop(30.0f), signInMode ? L"Welcome back" : L"Create your Chatter account",
@@ -268,12 +250,12 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     Rect actions = form.CutTop(38.0f);
     Rect forgot = actions.CutLeft(150.0f);
     actions.CutLeft(10.0f);
-    if (ui.Button(Hash("account.forgot"), forgot, L"Forgot Password?", Ghost(!auth.busy))) {
+    if (ui.Button(Hash("account.forgot"), forgot, L"Forgot password?", Ghost(!auth.busy))) {
       mode_ = Mode::ForgotPassword;
       localError_.clear();
     }
     if (ui.Button(Hash("account.signin"), actions,
-                  auth.busy ? L"Signing In…" : L"Sign In", Primary(!auth.busy))) {
+                  auth.busy ? L"Signing In…" : L"Sign in", Primary(!auth.busy))) {
       localError_.clear();
       const auto email = Trim(email_);
       if (!net::LooksLikeEmailAddress(email)) localError_ = L"Enter a valid email address.";
@@ -282,7 +264,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     }
   } else {
     if (ui.Button(Hash("account.signup"), form.CutTop(38.0f),
-                  auth.busy ? L"Creating Account…" : L"Create Account", Primary(!auth.busy))) {
+                  auth.busy ? L"Creating Account…" : L"Create account", Primary(!auth.busy))) {
       localError_.clear();
       const auto username = Trim(username_);
       const auto email = Trim(email_);

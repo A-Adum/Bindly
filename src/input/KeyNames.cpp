@@ -7,6 +7,10 @@
 namespace chatter {
 const std::vector<KeyName>& AllKeyNames() {
   static const std::vector<KeyName> keys = {
+    {VK_LBUTTON,L"MOUSE1",L"Left click"}, {VK_RBUTTON,L"MOUSE2",L"Right click"},
+    {VK_LSHIFT,L"LSHIFT",L"Left Shift"}, {VK_RSHIFT,L"RSHIFT",L"Right Shift"},
+    {VK_LCONTROL,L"LCTRL",L"Left Ctrl"}, {VK_RCONTROL,L"RCTRL",L"Right Ctrl"},
+    {VK_LMENU,L"LALT",L"Left Alt"}, {VK_RMENU,L"RALT",L"Right Alt"},
     {VK_MBUTTON,L"MOUSE3",L"Mouse 3"}, {VK_XBUTTON1,L"MOUSE4",L"Mouse 4"}, {VK_XBUTTON2,L"MOUSE5",L"Mouse 5"},
     {VK_BACK,L"BACKSPACE",L"Backspace"}, {VK_TAB,L"TAB",L"Tab"}, {VK_RETURN,L"ENTER",L"Enter"},
     {VK_PAUSE,L"PAUSE",L"Pause"}, {VK_CAPITAL,L"CAPSLOCK",L"Caps Lock"}, {VK_ESCAPE,L"ESC",L"Escape"},

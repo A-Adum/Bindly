@@ -41,6 +41,10 @@ If window focus changes away from Rocket League at any point during typing, the 
 * **Message Variants**:
   * A slot holds several interchangeable phrasings; one is picked per send and never repeats the previous line.
   * Saying the exact same thing every time is what makes an external chat tool obvious — this avoids it without any extra input.
+* **Button mapping** (Input & testing): Press a controller button or choose it from the list, then select a keyboard key or mouse button. Use **Record key** for keys not shown. Turn on **Enable button mappings** to use them across profiles. **Clear** removes the selected assignment.
+  * Each button has an **Action**: **Hold** (key down while held), **Tap** (one key press of a set length, 1–1000 ms, per button press), **Toggle** (press to hold the key, press again to release) or **Turbo** (repeated presses of a set length at a set interval while held). Timed presses use a high-resolution timer, so a 1 ms tap stays 1 ms. A game that samples key state once per frame can miss a very short tap; raise the press length if one does not register.
+  * Mappings only work with Rocket League focused and pause in Test mode, during chat sends and while the wheel is open; a toggled key is released when focus leaves the game. Chatter controls take priority. Release and press again after a pause.
+  * The original controller action still reaches the game. Unbind it in Rocket League if both actions fire. The mapping switch is independent of Quick chat.
 * **Dedicated Visual Controller Binding Editor** (for the four control binds):
   * Interactive vector controller diagram for Xbox and PlayStation controllers.
   * Visual button lighting on physical controller button presses.
@@ -52,8 +56,9 @@ If window focus changes away from Rocket League at any point during typing, the 
 * **Profile-Switch Bindings**:
   * Configurable binds (default: `Back + RB` / `Back + LB`) to cycle active profiles in-match with instant UI toast and tray feedback.
 * **External Radial Quick-Chat Wheel Overlay**:
-  * Optional transparent circular overlay centered on Rocket League.
-  * Hold activation button, tilt stick or D-pad towards any of the wheel's 8 sectors, and release to send. Bumpers flip between named wheels.
+  * The wheel editor and overlay share an eight-segment layout. The center shows your selected message before you release, and unavailable slots show why they cannot send.
+  * Choose **Preview wheel** to check size and placement without sending a chat.
+  * Hold activation button (default: touchpad), tilt the stick (default: left stick) or D-pad towards any of the wheel's 8 sectors, and release to send. Bumpers flip between named wheels. Xbox controllers have no touchpad: bind another button under Settings.
 * **Full Universal Controller Support (via SDL2 GameController & HIDAPI)**:
   * **PlayStation 5 DualSense**, **PlayStation 4 DualShock 4** (with native touchpad button support!).
   * **Xbox Series X/S**, **Xbox One**, **Xbox 360**, and Elite controllers.
@@ -76,6 +81,8 @@ If window focus changes away from Rocket League at any point during typing, the 
   * Automatic migration from older `ChatPad` folders if present.
   * Atomic file writes (`.tmp` flush + `.bak` rotation) ensure zero corruption on sudden power loss.
 * **Native GUI**:
+  * Switch profiles and turn quick chat on or off in the footer from any page.
+  * In **Settings**, use **Find a setting** to filter by section, title or description. Choose an accent under **Appearance**.
   * Rendered with Direct3D 11, Direct2D, and DirectWrite.
   * Window position & dimension memory with multi-monitor safety.
   * 0.00% CPU when minimized or idle in tray.

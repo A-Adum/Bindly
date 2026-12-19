@@ -40,19 +40,11 @@ in an opponent match. The message slot must target **Opponent 1/2/3** for
 
 ## IMPORTANT: opponent ranks / MMR are a separate service
 
-The *game's local Stats API does not provide opponent MMR or rank*. Chatter's
-rank backend is optional and currently **not configured in stock builds**:
-`src/net/OpponentRankConfig.h` has an empty default endpoint.
+The *game's local Stats API does not provide opponent MMR or rank*. Chatter
+looks ranks up per opponent ID through a PsyNet skill proxy; stock builds use the
+public mmr-api-v2 instance (see [DYNAMIC_OPPONENT_CHAT.md](DYNAMIC_OPPONENT_CHAT.md#2-rank-provider)).
 
-If you already run a compatible HTTPS rank-lookup service, point Chatter to it
-with `CHATTER_RANK_API_URL` and optionally `CHATTER_RANK_API_KEY`, then **fully
-restart Chatter**. The API contract is in `OpponentContext::FetchRanks`: POST
-JSON with `playlistId` and an array of `{primaryId,name}` objects, return a
-`players` array with matching `primaryId` values and rank/MMR fields. Do not
-put a privileged server key in the distributed desktop app. The OmniStats
-website API key is not automatically compatible with this endpoint.
-
-Until a provider is configured:
+If the proxy is unreachable or does not know a player:
 - `{name}` with **Opponent 1/2/3** can work when roster data is present.
 - `{rank}`, `{rank_short}`, `{rank_full}`, `{division}`, `{mmr}`, rank/MMR rules,
   and **Highest/Lowest ranked** targeting cannot resolve actual opponent ranks.

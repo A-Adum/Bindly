@@ -239,6 +239,15 @@ class QuickChatManager {
     uint64_t opponentRevision = 0;
   };
   std::unordered_map<uint32_t, PreviewLock> previewLock_;
+  // Random-target draws, per slot. `current` lives until the preview is released or the
+  // message is sent, so both name the same opponent; `previous` avoids an immediate repeat.
+  // BuildPool draws lazily, hence mutable; UI thread only like the preview lock.
+  struct RandomTarget {
+    std::wstring current;
+    std::wstring previous;
+  };
+  mutable std::unordered_map<uint32_t, RandomTarget> randomTarget_;
+  void EndRandomTarget(uint32_t slotId);
   TestSnapshot test_;
   std::wstring lastBlockText_;
   std::atomic<uint64_t> sentCount_{0};

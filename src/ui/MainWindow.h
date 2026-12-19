@@ -72,8 +72,9 @@ class MainWindow : public IAppHost {
 
   void Paint();
   void DrawFrame(Context& ui);
+  void DrawHeader(Context& ui, const Rect& r);
   void DrawSidebar(Context& ui, const Rect& r);
-  void DrawStatusStrip(Context& ui, const Rect& r);
+  void DrawFooter(Context& ui, const Rect& r);
   void DrawToast(Context& ui, const Rect& body);
   void DrawControllerEditorModal(Context& ui, const Rect& bounds);
   void DrawOnboardingModal(Context& ui, const Rect& bounds);
@@ -103,6 +104,7 @@ class MainWindow : public IAppHost {
   AccountPage    account_;
   SettingsPage   settings_;
   CalibrationPage calibration_;
+  MappingPage     mapping_;
   TestPage       test_;
   AboutPage      about_;
 
@@ -118,6 +120,7 @@ class MainWindow : public IAppHost {
   bool         controllerEditorOpen_ = false;
   std::function<void(bool, Hotkey)> controllerEditorDone_;
   uint32_t     controllerEditorChord_ = 0;
+  uint32_t     originalChord_ = 0;
   int          controllerEditorStyle_ = 0;
   bool         onboardingOpen_ = false;
   int          onboardingStep_ = 0;

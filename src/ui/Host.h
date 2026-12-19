@@ -17,7 +17,7 @@
 
 namespace chatter::ui {
 
-enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Count };
+enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Mapping, Count };
 
 enum class ToastKind { Info, Success, Warning, Error };
 
@@ -42,6 +42,14 @@ class IAppHost {
   virtual void BeginBindCapture(std::function<void(bool captured, Hotkey key)> done) = 0;
   virtual bool capturingBind() const = 0;
   virtual void BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial = {}) = 0;
+  void EditRadialBinding(Settings& settings) {
+    BeginControllerEditor([this, &settings](bool accepted, Hotkey key) {
+      if (accepted && !(key == settings.radialHotkey)) {
+        settings.radialHotkey = key;
+        ConfigChanged(true);
+      }
+    }, settings.radialHotkey);
+  }
   virtual bool controllerEditorOpen() const = 0;
   virtual void ShowOnboarding() = 0;
   virtual void CopyToClipboard(const std::wstring& text) = 0;

@@ -1,6 +1,7 @@
 // Chatter - plain configuration data model. No Win32, no logic.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -45,6 +46,39 @@ enum : uint32_t {
 };
 }  // namespace Pad
 
+// One Windows virtual key per physical button. Persist by button name, not index.
+inline constexpr std::array<uint32_t, 19> kMappingButtons{
+    Pad::A, Pad::B, Pad::X, Pad::Y, Pad::LB, Pad::RB, Pad::LT, Pad::RT,
+    Pad::LeftThumb, Pad::RightThumb, Pad::DPadUp, Pad::DPadDown, Pad::DPadLeft,
+    Pad::DPadRight, Pad::Back, Pad::Start, Pad::Guide, Pad::Touchpad, Pad::Misc1};
+
+// What a mapped button does with its key.
+enum class MappingMode : uint8_t {
+  Hold = 0,    // key is down exactly while the button is held
+  Tap = 1,     // every button press sends one key press lasting pressMs
+  Toggle = 2,  // one button press holds the key down, the next releases it
+  Turbo = 3,   // while held, presses the key for pressMs every intervalMs
+};
+constexpr int kMappingModeCount = 4;
+constexpr int kMinMappingPressMs = 1;
+constexpr int kMaxMappingPressMs = 1000;
+constexpr int kMaxMappingIntervalMs = 2000;
+
+struct ButtonAction {
+  uint8_t     vk = 0;  // 0 = unassigned
+  MappingMode mode = MappingMode::Hold;
+  uint16_t    pressMs = 10;     // Tap and Turbo
+  uint16_t    intervalMs = 50;  // Turbo: start-to-start time, always > pressMs
+
+  bool operator==(const ButtonAction&) const = default;
+};
+using ButtonMap = std::array<ButtonAction, kMappingButtons.size()>;
+// Storage names, indexed by MappingMode.
+inline constexpr std::array<const wchar_t*, kMappingModeCount> kMappingModeNames{
+    L"hold", L"tap", L"toggle", L"turbo"};
+// Keeps durations in range and a Turbo interval strictly longer than its press.
+void ClampButtonAction(ButtonAction& action);
+
 enum class InputDevice : uint8_t {
   Keyboard = 0,
   Gamepad = 1,
@@ -52,13 +86,16 @@ enum class InputDevice : uint8_t {
 
 enum class HotkeyKind { Cancel, NextProfile, PrevProfile, RadialMenu };
 
+// Accent palettes. Stored as an int, so existing values keep their slot; new ones append.
 enum class AppTheme : int {
-  ElectricBlue = 0,
-  MidnightNebula = 1,
-  EmeraldMint = 2,
-  SunsetEmber = 3,
-  StealthOnyx = 4,
+  Crimson = 0,
+  Violet = 1,
+  Emerald = 2,
+  Amber = 3,
+  Mono = 4,
+  Azure = 5,
 };
+inline constexpr int kAppThemeCount = 6;
 
 struct Hotkey;
 
@@ -127,6 +164,7 @@ enum class OpponentTarget : int {
   Opponent3 = 3,
   LowestRanked = 4,
   HighestRanked = 5,
+  Random = 6,  // a random opponent per activation; the preview and the send agree
 };
 
 enum class TimingPreset : int {
@@ -170,7 +208,7 @@ struct RadialTuning {
   int         exitDeadzone = 5200;   // magnitude below which the selection releases
   int         hysteresisDeg = 7;     // 0 = raw angle mapping
   int         snapDeg = 12;          // 0 = no assist
-  RadialStick stick = RadialStick::Right;
+  RadialStick stick = RadialStick::Left;
 
   bool operator==(const RadialTuning&) const = default;
 };
@@ -276,7 +314,7 @@ struct Settings {
   Hotkey cancelHotkey{0x58 /*X*/, Mod::Ctrl | Mod::Shift};
   Hotkey nextProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::RB};
   Hotkey prevProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::LB};
-  Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::Back};
+  Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::Touchpad};
   bool   enableRadialMenu = true;
   RadialTuning radial{};           // selection tuning (deadzones, hysteresis, stick)
   // Wheel navigation is a *set* of buttons, not a chord: any listed button acts. 0
@@ -303,6 +341,8 @@ struct Settings {
   bool   requireForeground = true;
 
   // --- Behaviour ---
+  bool       mappingsEnabled = false;
+  ButtonMap  buttonMap{};
   bool       quickChatEnabled = true;   // master switch
   bool       startWithWindows = false;
   bool       startMinimized = false;
@@ -312,7 +352,7 @@ struct Settings {
   bool       closeToTray = false;
   int          controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
   std::wstring preferredController = L"auto"; // "auto" or specific device name
-  AppTheme     appTheme = AppTheme::ElectricBlue;
+  AppTheme     appTheme = AppTheme::Crimson;
 
   // --- Window & session state ---
   int  windowX = -1;

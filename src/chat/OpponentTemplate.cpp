@@ -3,6 +3,7 @@
 #include <array>
 
 #include "core/StringUtil.h"
+#include "game/Playlists.h"
 
 namespace chatter {
 namespace {
@@ -55,7 +56,7 @@ OpponentTemplateResult ResolveOpponentTemplate(std::wstring_view input,
   if (!opponent) {
     // Playlist is match-level metadata and does not require an opponent target.
     std::wstring playlistOnly(input);
-    ReplaceAll(playlistOnly, L"{playlist}", game::OpponentContext::PlaylistName(playlistId));
+    ReplaceAll(playlistOnly, L"{playlist}", game::PlaylistName(playlistId));
     if (!HasOpponentPlaceholders(playlistOnly)) {
       out.valid = true;
       out.text = std::move(playlistOnly);
@@ -95,7 +96,7 @@ OpponentTemplateResult ResolveOpponentTemplate(std::wstring_view input,
   ReplaceAll(out.text, L"{rank_short}", rankShort);
   ReplaceAll(out.text, L"{division}", division);
   ReplaceAll(out.text, L"{mmr}", opponent->mmr >= 0 ? std::to_wstring(opponent->mmr) : L"");
-  ReplaceAll(out.text, L"{playlist}", game::OpponentContext::PlaylistName(playlistId));
+  ReplaceAll(out.text, L"{playlist}", game::PlaylistName(playlistId));
   ReplaceAll(out.text, L"{platform}", PlatformFromId(opponent->primaryId));
   std::wstring fullRank = rank;
   if (!division.empty()) fullRank += L" " + division;

@@ -20,8 +20,10 @@
 #include "game/RocketLeagueWindow.h"
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
+#include "game/Playlists.h"
 #include "game/StatsApiPayload.h"
 #include "chat/SmartChatRules.h"
+#include "input/ButtonMapping.h"
 #include "input/GamepadDefs.h"
 #include "input/GamepadMatcher.h"
 #include "input/GamepadState.h"
@@ -499,7 +501,9 @@ void TestFullBackupExportImport() {
   assert(cm.ExportFullBackup(exportPath, &err));
   assert(FileExists(exportPath));
 
-  ConfigManager cm2;
+  // Import into a scratch path: the default path is the user's real %APPDATA% config.
+  const std::wstring importPath = ExecutableDir() + L"\\chatter_test_import_config.json";
+  ConfigManager cm2(importPath);
   assert(cm2.ImportFullBackup(exportPath, &err));
   assert(cm2.config().profiles.size() == cm.config().profiles.size());
   assert(cm2.config().activeProfileId == cm.config().activeProfileId);
@@ -510,6 +514,8 @@ void TestFullBackupExportImport() {
   assert(cm2.config().profiles[0].wheels[0].slots[0].name == cm.config().profiles[0].wheels[0].slots[0].name);
   assert(cm2.config().profiles[0].wheels[0].name == cm.config().profiles[0].wheels[0].name);
   DeleteFileW(exportPath.c_str());
+  DeleteFileW(importPath.c_str());
+  DeleteFileW((importPath + L".bak").c_str());
   std::cout << "  -> Full Backup Export/Import OK\n";
 }
 
@@ -821,7 +827,22 @@ void TestOpponentTemplates() {
 
   assert(game::OpponentContext::RankNameFromTier(15) == L"Diamond III");
   assert(game::OpponentContext::RankShortName(L"Grand Champion II") == L"GCII");
-  assert(game::OpponentContext::PlaylistName(11) == L"2v2");
+  assert(game::PlaylistName(11) == L"2v2");
+  assert(game::PlaylistName(9) == L"Training" && !game::PlaylistHasOpponents(9));
+  assert(game::PlaylistName(2) == L"Casual 2v2" && game::PlaylistHasOpponents(2));
+  assert(game::PlaylistName(999) == L"Playlist 999" && game::PlaylistHasOpponents(999));
+  assert(game::PlaylistName(0) == L"Unknown playlist");
+  {
+    const std::string skills =
+        R"({"playlists":[{"id":11,"mmr":1785.4,"tier":21,"division":1},{"id":13,"mmr":1426,"tier":18,"division":3}]})";
+    game::OpponentPlayer ranked;
+    assert(game::OpponentContext::ApplySkills(skills, 2, &ranked));  // Casual 2v2 -> ranked 2v2
+    assert(ranked.mmr == 1785 && ranked.tier == 21 && ranked.division == 1);
+    assert(ranked.rank == L"Grand Champion III" && ranked.rankShort == L"GCIII");
+    assert(!game::OpponentContext::ApplySkills(skills, 10, &ranked));  // never played 1v1
+    assert(ranked.mmr == -1 && ranked.rank.empty());
+    assert(!game::OpponentContext::ApplySkills(skills, 9, &ranked));  // Training has no rank
+  }
 
   game::OpponentSnapshot roster;
   roster.opponents = {player};
@@ -832,6 +853,30 @@ void TestOpponentTemplates() {
   const auto highest = game::OpponentContext::ResolveFromSnapshot(roster, OpponentTarget::HighestRanked);
   assert(lowest && lowest->name == L"Low");
   assert(highest && highest->name == L"TrashTalker");
+  {
+    using game::OpponentContext;
+    game::OpponentPlayer third = player;
+    third.name = L"Third"; third.primaryId = L"Steam|third|0";
+    game::OpponentSnapshot three = roster;
+    three.opponents.push_back(third);
+    auto first = [](int) { return 0; };
+    auto last = [](int count) { return count - 1; };
+    const auto keyOf = [&](size_t i) { return OpponentContext::OpponentKey(three.opponents[i]); };
+    assert(!OpponentContext::PickRandomOpponent({}, L"", L"", first));
+    // Every opponent is reachable.
+    assert(*OpponentContext::PickRandomOpponent(three, L"", L"", first) == 0);
+    assert(*OpponentContext::PickRandomOpponent(three, L"", L"", last) == 2);
+    // The current draw sticks while that player is in the roster (preview == send).
+    assert(*OpponentContext::PickRandomOpponent(three, keyOf(1), L"", last) == 1);
+    // The previous target is skipped when anyone else is available.
+    assert(*OpponentContext::PickRandomOpponent(three, L"", keyOf(0), first) == 1);
+    game::OpponentSnapshot solo;
+    solo.opponents = {player};
+    assert(*OpponentContext::PickRandomOpponent(solo, L"", OpponentContext::OpponentKey(player), first) == 0);
+    // A current pick that left the match is replaced.
+    assert(*OpponentContext::PickRandomOpponent(roster, keyOf(2), L"", last) == 1);
+    assert(!OpponentContext::ResolveFromSnapshot(three, OpponentTarget::Random));
+  }
 
   const auto resolved = ResolveOpponentTemplate(
       L"{name} is {rank_full} at {mmr} MMR in {playlist} on {platform}", &player, 11);
@@ -1421,7 +1466,7 @@ void TestRadialControlConflicts() {
   std::cout << "[Test] Radial control conflicts...\n";
   RadialControlSet shipped;
   shipped.activationIsGamepad = true;
-  shipped.activation = Pad::Back;
+  shipped.activation = Pad::Touchpad;
   shipped.nextWheel = Pad::RB | Pad::RT;
   shipped.prevWheel = Pad::LB | Pad::LT;
   shipped.confirm = 0;
@@ -1723,7 +1768,7 @@ void TestProfileRadialOverrides() {
   saved.wheels[0].slots[0].variantMode = static_cast<int>(VariantMode::Random);
   saved.wheels[0].slots[1].variantMode = kInheritVariantMode;
   cfg.settings.variantMode = VariantMode::ShuffleBag;
-  cfg.settings.radial.stick = RadialStick::Left;
+  cfg.settings.radial.stick = RadialStick::Right;
   cfg.settings.radialConfirmButtons = Pad::A;
 
   Config loaded = MakeDefaultConfig();
@@ -1742,7 +1787,7 @@ void TestProfileRadialOverrides() {
   assert(restored.radial.variantMode == VariantMode::OrderedCycle);
   assert(restored.wheels[0].slots[0].variantMode == static_cast<int>(VariantMode::Random));
   assert(restored.wheels[0].slots[1].variantMode == kInheritVariantMode);
-  assert(loaded.settings.radial.stick == RadialStick::Left);
+  assert(loaded.settings.radial.stick == RadialStick::Right);
   assert(loaded.settings.radialConfirmButtons == Pad::A);
   assert(loaded.settings.variantMode == VariantMode::ShuffleBag);
   // The restored overrides are what resolution now uses.
@@ -2316,6 +2361,180 @@ void TestGamepadSystem() {
 }
 
 
+void TestButtonMapping() {
+  std::cout << "[Test] Controller keyboard and mouse mappings...\n";
+  Settings settings;
+  assert(!settings.mappingsEnabled);
+  settings.mappingsEnabled = true;
+  auto bind = [&](uint32_t button, uint8_t vk) {
+    auto it = std::find(kMappingButtons.begin(), kMappingButtons.end(), button);
+    assert(it != kMappingButtons.end());
+    settings.buttonMap[it - kMappingButtons.begin()].vk = vk;
+  };
+  bind(Pad::A, VK_SPACE);
+  bind(Pad::B, VK_SPACE);
+  bind(Pad::RT, VK_LBUTTON);
+  bind(Pad::LT, VK_RBUTTON);
+  bind(Pad::RB, VK_XBUTTON2);
+  bind(Pad::LeftThumb, VK_LSHIFT);
+  auto json = ToJson(settings);
+  Settings loaded;
+  FromJson(json, loaded);
+  assert(loaded.mappingsEnabled && loaded.buttonMap == settings.buttonMap);
+  auto invalid = json::Value::Object();
+  invalid.set(L"A", json::Value(L"NOT_A_KEY"));
+  invalid.set(L"B", json::Value(100));
+  invalid.set(L"RB+LB", json::Value(L"F1"));
+  json.set(L"buttonMap", invalid);
+  FromJson(json, loaded);
+  assert(loaded.buttonMap == ButtonMap{});
+
+  MappingSource source;
+  MappingOutputs outputs;
+  std::vector<int> events;
+  bool allowed = true;
+  auto emit = [&](uint32_t vk, bool down) {
+    events.push_back(down ? static_cast<int>(vk) : -static_cast<int>(vk));
+    return true;
+  };
+  auto publish = [&](uint32_t buttons) {
+    outputs.Update(settings.buttonMap, buttons, allowed, 0, emit);
+    return true;
+  };
+  auto expect = [&](std::initializer_list<int> edges) {
+    assert(events == std::vector<int>(edges));
+    events.clear();
+  };
+  source.Update(0, Pad::A, Pad::A, false, false, publish);
+  source.Update(0, Pad::A, 0, false, false, publish);
+  source.Update(0, Pad::A | Pad::B, Pad::B, false, false, publish);
+  source.Update(0, Pad::B, 0, false, false, publish);
+  expect({VK_SPACE});  // Both buttons share a key. No repeat or premature up.
+  source.Update(0, Pad::B | Pad::RT, Pad::RT, false, false, publish);
+  source.Update(0, Pad::RT, 0, false, false, publish);
+  source.Update(kNoDevice, 0, 0, false, true, publish);
+  expect({VK_LBUTTON, -VK_SPACE, -VK_LBUTTON});
+  source.Update(2, Pad::A, 0, false, false, publish); // Already down on takeover.
+  source.Update(2, 0, 0, false, false, publish);
+  source.Update(2, Pad::RB, Pad::RB, true, false, publish);
+  source.Update(2, Pad::RB, 0, false, true, publish); // Profile chord won.
+  source.Update(2, Pad::RB, 0, false, false, publish);
+  source.Update(2, 0, 0, false, false, publish);
+  expect({});
+  source.Update(2, Pad::RB, Pad::RB, true, false, publish);
+  source.Update(2, 0, 0, false, false, publish); // Unclaimed quick tap.
+  expect({VK_XBUTTON2, -VK_XBUTTON2});
+  source.Update(2, Pad::LT, Pad::LT, false, false, publish);
+  source.Update(2, Pad::LT, 0, false, true, publish); // Focus lost while held.
+  source.Update(2, Pad::LT, 0, false, false, publish);
+  expect({VK_RBUTTON, -VK_RBUTTON});
+  allowed = false;
+  source.Update(2, Pad::A, Pad::A, false, false, publish);
+  allowed = true;
+  source.Update(2, Pad::A | Pad::RT, Pad::RT, false, false, publish);
+  source.Update(1, Pad::LeftThumb, Pad::LeftThumb, false, false, publish);
+  outputs.Update(settings.buttonMap, 0, false, 0, emit);
+  expect({VK_LBUTTON, -VK_LBUTTON, VK_LSHIFT, -VK_LSHIFT});
+  outputs.Update(settings.buttonMap, Pad::A, true, 0, [](uint32_t, bool) { return false; });
+  outputs.Update(settings.buttonMap, 0, false, 0, emit);
+  expect({}); // No release of a key the user was already holding.
+  outputs.Update(settings.buttonMap, Pad::A, true, 0, emit);
+  assert(outputs.Update(settings.buttonMap, 0, false, 0, [](uint32_t, bool) { return false; }) ==
+         MappingOutputs::kRetryUs);  // A failed release asks to be retried.
+  assert(outputs.holding());
+  outputs.Update(settings.buttonMap, 0, false, 0, emit);
+  expect({VK_SPACE, -VK_SPACE});
+
+  // Timed actions. Times are microseconds.
+  auto index = [](uint32_t button) {
+    return static_cast<size_t>(std::find(kMappingButtons.begin(), kMappingButtons.end(), button) -
+                               kMappingButtons.begin());
+  };
+  ButtonMap timed{};
+  timed[index(Pad::RightThumb)] = {'Q', MappingMode::Tap, 1, 50};
+  timed[index(Pad::X)] = {'E', MappingMode::Toggle, 10, 50};
+  timed[index(Pad::Y)] = {'R', MappingMode::Turbo, 5, 20};
+  MappingOutputs clock;
+  // Tap: one 1 ms press however long the button is held.
+  assert(clock.Update(timed, Pad::RightThumb, true, 1000, emit) == 2000);
+  assert(clock.Update(timed, Pad::RightThumb, true, 1999, emit) == 2000);
+  clock.Update(timed, Pad::RightThumb, true, 2000, emit);
+  assert(clock.Update(timed, 0, true, 9000, emit) == MappingOutputs::kNoDeadline);
+  expect({'Q', -'Q'});
+  // A second press during a tap restarts it with a fresh down edge.
+  clock.Update(timed, Pad::RightThumb, true, 10000, emit);
+  clock.Update(timed, 0, true, 10500, emit);
+  clock.Update(timed, Pad::RightThumb, true, 10600, emit);
+  clock.Update(timed, Pad::RightThumb, true, 11600, emit);
+  expect({'Q', -'Q', 'Q', -'Q'});
+  // Toggle: press holds, next press releases; release in between does nothing.
+  clock.Update(timed, Pad::X, true, 20000, emit);
+  assert(clock.Update(timed, 0, true, 30000, emit) == MappingOutputs::kNoDeadline);
+  assert(clock.holding());
+  clock.Update(timed, Pad::X, true, 40000, emit);
+  clock.Update(timed, 0, true, 41000, emit);
+  expect({'E', -'E'});
+  clock.Update(timed, Pad::X, true, 50000, emit);
+  clock.Update(timed, 0, false, 51000, emit);  // Focus loss releases and resets the toggle.
+  clock.Update(timed, Pad::X, true, 52000, emit);
+  expect({'E', -'E', 'E'});
+  clock.Update(timed, 0, false, 53000, emit);
+  events.clear();
+  // Turbo: 5 ms down every 20 ms while held, then nothing after release.
+  uint64_t t = 100000;
+  uint64_t next = clock.Update(timed, Pad::Y, true, t, emit);
+  for (int i = 0; i < 4; ++i) next = clock.Update(timed, Pad::Y, true, next, emit);
+  assert(next == t + 45000);  // third press is down, releasing at 45 ms
+  clock.Update(timed, 0, true, t + 41000, emit);
+  expect({'R', -'R', 'R', -'R', 'R', -'R'});
+  assert(!clock.holding());
+
+  // Actions persist by name; plain holds keep the legacy string form.
+  settings.buttonMap = timed;
+  settings.buttonMap[index(Pad::A)].vk = VK_SPACE;
+  auto saved = ToJson(settings);
+  assert(saved[L"buttonMap"][L"A"].asString() == L"SPACE");
+  assert(saved[L"buttonMap"][GamepadButtonStorage(Pad::RightThumb)][L"mode"].asString() == L"tap");
+  assert(saved[L"buttonMap"][GamepadButtonStorage(Pad::RightThumb)][L"pressMs"].asInt() == 1);
+  Settings restored;
+  FromJson(saved, restored);
+  assert(restored.buttonMap == settings.buttonMap);
+  auto clampJson = json::Value::Object();
+  auto turbo = json::Value::Object();
+  turbo.set(L"key", json::Value(L"F"));
+  turbo.set(L"mode", json::Value(L"turbo"));
+  turbo.set(L"pressMs", json::Value(5000));
+  turbo.set(L"intervalMs", json::Value(3));
+  clampJson.set(GamepadButtonStorage(Pad::B), std::move(turbo));
+  saved.set(L"buttonMap", std::move(clampJson));
+  FromJson(saved, restored);
+  const auto& clamped = restored.buttonMap[index(Pad::B)];
+  assert(clamped.vk == 'F' && clamped.mode == MappingMode::Turbo);
+  assert(clamped.pressMs == kMaxMappingPressMs && clamped.intervalMs == kMaxMappingPressMs + 1);
+
+  const auto layout = GetKeyboardLayout(0);
+  auto key = MappingInput(VK_UP, true, layout);
+  auto release = MappingInput(VK_UP, false, layout);
+  assert(key.type == INPUT_KEYBOARD && key.ki.dwFlags & KEYEVENTF_EXTENDEDKEY);
+  assert(key.ki.wScan && key.ki.wScan == release.ki.wScan);
+  assert((key.ki.dwFlags ^ release.ki.dwFlags) == KEYEVENTF_KEYUP);
+  auto keypad = MappingInput(VK_NUMPAD8, true, layout);
+  assert(!(keypad.ki.dwFlags & KEYEVENTF_EXTENDEDKEY));
+  assert(MappingInput(VK_DELETE, true, layout).ki.dwFlags & KEYEVENTF_EXTENDEDKEY);
+  auto mouse = [&](uint32_t vk, DWORD downFlag, DWORD upFlag, DWORD data = 0) {
+    auto press = MappingInput(vk, true, layout);
+    auto up = MappingInput(vk, false, layout);
+    assert(press.type == INPUT_MOUSE && up.type == INPUT_MOUSE);
+    assert(press.mi.dwFlags == downFlag && up.mi.dwFlags == upFlag);
+    assert(press.mi.mouseData == data && up.mi.mouseData == data);
+  };
+  mouse(VK_LBUTTON, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+  mouse(VK_RBUTTON, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+  mouse(VK_MBUTTON, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+  mouse(VK_XBUTTON1, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1);
+  mouse(VK_XBUTTON2, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2);
+}
+
 int wmain() {
   std::cout << "=== Chatter Smoke Test Suite ===\n";
   TestStringUtil();
@@ -2332,6 +2551,7 @@ int wmain() {
   TestQuickChatManagerTestMode();
   TestMessageVariantSelection();
   TestGamepadSystem();
+  TestButtonMapping();
   TestRadialAngleMapping();
   TestRadialHysteresis();
   TestRadialDeadzones();

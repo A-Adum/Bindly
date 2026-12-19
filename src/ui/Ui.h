@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "ui/Renderer.h"
-#include "ui/Theme.h"
+#include "ui/WheelArt.h"
 
 namespace chatter::ui {
 
@@ -93,19 +93,20 @@ struct InputState {
 
 // ---------------------------------------------------------------- text -----
 enum class FontRole {
-  Body,         // 13.5 regular
-  BodyStrong,   // 13.5 semibold
-  Small,        // 11.5 regular
-  SmallStrong,  // 11.5 semibold
-  Caption,      // 10.5 semibold, letter-spaced section labels
-  Title,        // 20 semibold
-  Heading,      // 15.5 semibold
-  Large,        // 27 semibold
+  Body,         // 13 regular — default text, control labels
+  BodyStrong,   // 13 semibold — row titles, button labels
+  Small,        // 11.5 regular — row descriptions, secondary text
+  SmallStrong,  // 11.5 semibold — badges, compact labels
+  Caption,      // 11.5 semibold — nav group labels and small section labels (dim)
+  Title,        // 20 bold — page title in the header bar
+  Heading,      // 14.5 bold — section heading inside a page ("Display mode")
+  Large,        // 26 semibold — big numbers
   Mono,         // 12.5 monospace
   MonoSmall,    // 11 monospace
-  Icon,         // 15 icon font
-  IconSmall,    // 12 icon font
+  Icon,         // 14 icon font
+  IconSmall,    // 11 icon font
   IconLarge,    // 22 icon font
+  Nav,          // 14 semibold — sidebar navigation items
 };
 
 enum class Align { Left, Center, Right };
@@ -120,7 +121,9 @@ struct TextStyle {
 };
 
 // ------------------------------------------------------------- widgets -----
-enum class ButtonVariant { Primary, Secondary, Ghost, Danger, Success };
+// Primary: filled accent. Secondary: quiet filled control. Outline: rounded pill with a
+// border (toolbar/footer actions). Ghost: no chrome until hovered. Danger/Success: tinted.
+enum class ButtonVariant { Primary, Secondary, Ghost, Danger, Success, Outline };
 
 struct ButtonOpts {
   ButtonVariant  variant = ButtonVariant::Secondary;
@@ -129,7 +132,7 @@ struct ButtonOpts {
   const wchar_t* icon = nullptr;          // icon-font glyph drawn before the label
   Align          align = Align::Center;
   float          radius = theme::kRadiusControl;
-  const wchar_t* tooltip = nullptr;       // shown in the status strip on hover
+  const wchar_t* tooltip = nullptr;       // shown after a short hover
 };
 
 struct TextBoxOpts {
@@ -141,6 +144,7 @@ struct TextBoxOpts {
   bool           selectAllOnFocus = false;
   bool           password = false;      // mask rendering and block clipboard copy/cut
   const wchar_t* tooltip = nullptr;
+  const wchar_t* icon = nullptr;        // leading glyph, e.g. icon::kSearch
 };
 
 class Context {
@@ -171,6 +175,9 @@ class Context {
   void StrokeRound(const Rect& r, float radius, const D2D1_COLOR_F& c, float width = 1.0f);
   void FillCircle(float cx, float cy, float radius, const D2D1_COLOR_F& c);
   void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& c, float width = 1.0f);
+  void Wheel(float x, float y, float radius, const WheelArt::Sectors& sectors) {
+    if (rt_) wheel_.Draw(rt_, x, y, radius, sectors);
+  }
   // Ring progress indicator, t in [0,1]; used for the cooldown badge.
   void Ring(float cx, float cy, float radius, float thickness, float t,
             const D2D1_COLOR_F& track, const D2D1_COLOR_F& fill);
@@ -197,15 +204,43 @@ class Context {
                 bool enabled = true);
   void Badge(const Rect& r, std::wstring_view text, const D2D1_COLOR_F& bg,
              const D2D1_COLOR_F& fg, FontRole font = FontRole::SmallStrong);
+  // Segmented control: one choice out of a few short options. Returns true on change.
+  bool Segmented(Id id, const Rect& r, int* index, const std::vector<std::wstring>& items,
+                 bool enabled = true);
   // Measures the pill a Badge with this text needs.
   float BadgeWidth(std::wstring_view text, FontRole font = FontRole::SmallStrong) const;
   void ProgressBar(const Rect& r, float t, const D2D1_COLOR_F& fill);
+  // Sidebar item. `glyph` may be null for a text-only item.
   bool NavItem(Id id, const Rect& r, const wchar_t* glyph, std::wstring_view label,
                bool active, std::wstring_view trailingBadge = L"");
+  // Small dim label above a group of rows or nav items ("Application", "Gameplay").
   void SectionLabel(const Rect& r, std::wstring_view text);
-  // Card + title + description + trailing control area; returns the control rect.
+  // Bold in-page section heading ("Display mode"). Draw it in a ~26 DIP strip.
+  void SectionHeading(const Rect& r, std::wstring_view text);
+  // Flat setting row: title + optional description on the left, a control on the right,
+  // and a hairline below when `divider`. No background. Returns the control rect,
+  // `controlWidth` wide and kControlHeight tall, vertically centred.
+  Rect FieldRow(const Rect& r, std::wstring_view title, std::wstring_view description,
+                float controlWidth, bool divider = true);
+  // Same as FieldRow but inside its own bordered panel; for a lone row outside a list.
   Rect SettingRow(const Rect& r, std::wstring_view title, std::wstring_view description,
                   float controlWidth);
+  // Bordered flat surface for a distinct object (wheel canvas, preview, summary).
+  void Panel(const Rect& r, bool raised = false);
+  void HLine(float x0, float x1, float y, const D2D1_COLOR_F& c = theme::kDivider);
+  void VLine(float x, float y0, float y1, const D2D1_COLOR_F& c = theme::kDivider);
+  // Soft drop shadow under a rounded rect (stacked translucent layers).
+  void Shadow(const Rect& r, float radius, float spread = 14.0f, float alpha = 0.32f);
+  void StatusDot(float cx, float cy, const D2D1_COLOR_F& color, float radius = 4.0f);
+  void Icon(const Rect& r, const wchar_t* glyph, const D2D1_COLOR_F& color,
+            FontRole font = FontRole::Icon);
+  // Centred icon + title + one line of guidance, for lists with nothing in them.
+  void EmptyState(const Rect& r, const wchar_t* glyph, std::wstring_view title,
+                  std::wstring_view body);
+  // Dims the page and draws a raised modal card of the given size, centred in `bounds`.
+  // Returns the card's content rect (padding applied). Call from a Defer()ed callback.
+  Rect Modal(const Rect& bounds, float width, float height, std::wstring_view title = L"",
+             std::wstring_view subtitle = L"");
 
   // ---- scrolling ----
   // Returns the current scroll offset in DIPs; content must be laid out at
@@ -229,8 +264,9 @@ class Context {
   // Runs `fn` at EndFrame() so popups paint above everything else.
   void Defer(std::function<void()> fn);
 
-  // Hover tooltip text collected this frame (for the status strip).
-  const std::wstring& hoverTooltip() const { return hoverTooltip_; }
+  // Hover tooltips float under their control after a short delay. While one is waiting
+  // to appear the window must keep a repaint timer running.
+  bool tooltipPending() const { return tooltipPending_; }
 
  private:
   struct TextState {
@@ -254,6 +290,8 @@ class Context {
   IDWriteTextFormat* Format(FontRole role);
   ID2D1Brush*        Brush(const D2D1_COLOR_F& c);
   bool  Hovered(const Rect& r) const;   // respects clip stack + inert layer
+  void  SetTooltip(const Rect& anchor, const wchar_t* text);
+  void  DrawTooltip();
   bool  Clicked(Id id, const Rect& r, bool enabled);
   bool  Pressed(Id id) const { return active_ == id; }
   float CaretPhase() const;
@@ -262,6 +300,7 @@ class Context {
   ComPtr<IDWriteTextLayout> Layout(std::wstring_view text, FontRole font,
                                   float width, float height, bool wrap);
 
+  WheelArt    wheel_;
   Renderer*   renderer_ = nullptr;
   ID2D1RenderTarget* rt_ = nullptr;
   InputState  in_;
@@ -287,6 +326,10 @@ class Context {
   int dropdownScroll_ = 0;
   std::vector<Rect> scrollViews_;
   std::wstring hoverTooltip_;
+  Rect         hoverTooltipAnchor_{};
+  std::wstring shownTooltip_;           // tooltip whose delay is running / elapsed
+  uint64_t     tooltipSinceMs_ = 0;
+  bool         tooltipPending_ = false;
 
   std::vector<Rect>                      clipStack_;
   std::vector<Id>                        scrollStack_;

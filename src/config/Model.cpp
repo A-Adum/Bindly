@@ -41,8 +41,17 @@ const wchar_t* OpponentTargetName(OpponentTarget target) {
     case OpponentTarget::Opponent3: return L"Opponent 3";
     case OpponentTarget::LowestRanked: return L"Lowest-ranked opponent";
     case OpponentTarget::HighestRanked: return L"Highest-ranked opponent";
+    case OpponentTarget::Random: return L"Random opponent";
   }
   return L"None (fixed text)";
+}
+
+void ClampButtonAction(ButtonAction& action) {
+  if (static_cast<int>(action.mode) >= kMappingModeCount) action.mode = MappingMode::Hold;
+  action.pressMs = static_cast<uint16_t>(
+      std::clamp<int>(action.pressMs, kMinMappingPressMs, kMaxMappingPressMs));
+  action.intervalMs = static_cast<uint16_t>(
+      std::clamp<int>(action.intervalMs, action.pressMs + 1, kMaxMappingIntervalMs));
 }
 
 const wchar_t* RadialStickName(RadialStick s) {

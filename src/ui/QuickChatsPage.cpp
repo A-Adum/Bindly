@@ -1,19 +1,14 @@
 #include "ui/Pages.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <unordered_map>
 #include "core/PathUtil.h"
 #include "core/StringUtil.h"
+#include "game/Playlists.h"
 
 namespace chatter::ui {
 namespace {
-// The shared icon set only carries up/down chevrons; the wheel page strip needs sideways
-// ones, and they are used nowhere else.
-const wchar_t* const kChevronLeft = L"\uE76B";
-const wchar_t* const kChevronRight = L"\uE76C";
-
 // Second line of a sector card. Deliberately short: a card has room for two lines.
 std::wstring SectorSubtitle(const QuickChatSlot& slot) {
   std::wstring text = ChannelShortName(slot.channel);
@@ -48,23 +43,11 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   // BeginInert() would deaden every widget in the window for the rest of the session.
   [&] {
     Rect area = body.inset(theme::kPagePadding);
-    ui.Text(area.CutTop(32), L"Quick chats", {FontRole::Title});
-    ui.Text(area.CutTop(30),
-            L"Wheels are radial pages of 8 sectors. Drag a message onto a free sector to move it, onto a filled one to swap. Changes save automatically.",
-            {FontRole::Body, theme::kTextDim});
-    area.CutTop(12);
-    Rect tools = area.CutTop(36);
-    Rect view = tools.CutLeft(164);
-    if (ui.Button(Hash("slots.view.wheel"), view.CutLeft(80), L"Wheel",
-                  {.active = !listView_, .tooltip = L"Visual eight-sector wheel"})) {
-      listView_ = false;
-      drag_.Clear();
-      ui.ClearFocus();
-    }
-    view.CutLeft(4);
-    if (ui.Button(Hash("slots.view.list"), view.CutLeft(80), L"List",
-                  {.active = listView_, .tooltip = L"Flat list of every wheel"})) {
-      listView_ = true;
+    Rect tools = area.CutTop(32);
+    int view = listView_ ? 1 : 0;
+    static const std::vector<std::wstring> views{L"Wheel", L"List"};
+    if (ui.Segmented(Hash("slots.view"), tools.CutLeft(162), &view, views)) {
+      listView_ = view == 1;
       drag_.Clear();
       ui.ClearFocus();
     }
@@ -75,13 +58,13 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       tools.CutRight(8);
     }
     Rect resetCdBtn = tools.CutRight(140);
-    if (ui.Button(Hash("slots.resetcd"), resetCdBtn, L"Reset Cooldowns")) {
+    if (ui.Button(Hash("slots.resetcd"), resetCdBtn, L"Reset cooldowns", {.variant = ButtonVariant::Outline})) {
       ctx.chat.ClearCooldowns();
       ctx.host.Toast(L"Cooldowns reset to zero.", ToastKind::Info);
     }
     if (listView_) {
       tools.CutRight(10);
-      ui.TextBox(Hash("slots.filter"), tools, &filter_, {.placeholder = L"Filter by name or message", .maxLength = 256});
+      ui.TextBox(Hash("slots.filter"), tools, &filter_, {.placeholder = L"Filter by name or message", .icon = icon::kSearch});
       if (ui.Button(Hash("slots.addwheel"), addWheel, L"Add wheel", {.variant = ButtonVariant::Primary})) {
         ctx.profiles.AddWheel();
         ctx.host.ConfigChanged(true);
@@ -123,12 +106,12 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
     ui.Text(area.CutTop(28),
             std::to_wstring(ProfileSlotCount(*profile)) + L" messages across " +
-            std::to_wstring(profile->wheels.size()) + L" wheel(s) · " +
+            std::to_wstring(profile->wheels.size()) + L" wheels · " +
             std::to_wstring(shownSlots) + L" shown",
             {FontRole::Small, theme::kTextDim});
 
     constexpr float kHeaderH = 52.0f;
-    constexpr float kSlotH = 92.0f;
+    constexpr float kSlotH = 58.0f;
     float contentH = 0.0f;
     for (const auto& r : rows) contentH += r.header ? kHeaderH : kSlotH;
 
@@ -159,16 +142,16 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
           addToWheel = r.wheel;
         wheelActions.CutLeft(6);
         if (ui.IconButton(Id2("wheel.up", r.wheel), wheelActions.CutLeft(30).centeredV(30), icon::kUp,
-                          {.enabled = r.wheel > 0, .tooltip = L"Move wheel earlier"})) { moveWheel = r.wheel; wheelDelta = -1; }
+                          {.variant = ButtonVariant::Ghost, .enabled = r.wheel > 0, .tooltip = L"Move wheel earlier"})) { moveWheel = r.wheel; wheelDelta = -1; }
         wheelActions.CutLeft(4);
         if (ui.IconButton(Id2("wheel.down", r.wheel), wheelActions.CutLeft(30).centeredV(30), icon::kDown,
-                          {.enabled = r.wheel + 1 < active->wheels.size(), .tooltip = L"Move wheel later"})) { moveWheel = r.wheel; wheelDelta = 1; }
+                          {.variant = ButtonVariant::Ghost, .enabled = r.wheel + 1 < active->wheels.size(), .tooltip = L"Move wheel later"})) { moveWheel = r.wheel; wheelDelta = 1; }
         wheelActions.CutLeft(4);
         if (ui.IconButton(Id2("wheel.del", r.wheel), wheelActions.CutLeft(30).centeredV(30), icon::kDelete,
-                          {.enabled = active->wheels.size() > 1, .tooltip = L"Delete this wheel and its slots"}))
+                          {.variant = ButtonVariant::Ghost, .enabled = active->wheels.size() > 1, .tooltip = L"Delete this wheel and its slots"}))
           removeWheel = r.wheel;
 
-        ui.Text(inner.CutLeft(70).centeredV(24), L"WHEEL " + std::to_wstring(r.wheel + 1),
+        ui.Text(inner.CutLeft(70).centeredV(24), L"Wheel " + std::to_wstring(r.wheel + 1),
                 {FontRole::Caption, theme::kTextMuted});
         Rect nameBox = inner.CutLeft(std::min(240.0f, inner.w)).centeredV(30);
         if (ui.TextBox(Id2("wheel.name", r.wheel), nameBox, &wheel.name,
@@ -183,22 +166,25 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
       if (r.sector >= wheel.slots.size()) continue;
       auto& slot = wheel.slots[r.sector];
-      Rect card{area.x + 16, y, area.w - 26, kSlotH - 12};
+      Rect line{area.x, y, area.w - 10, kSlotH};
       y += kSlotH;
-      ui.Card(Id2("slots.row", slot.id), card, false);
-      Rect content = card.inset(12);
+      if (line.intersect(area).empty()) continue;
+      ui.HLine(line.x, line.right(), line.bottom() - .5f);
+      if (ui.input().mouseInside && line.contains(ui.input().mouseX, ui.input().mouseY)) ui.FillRect(line, theme::kHover);
+      ui.FillCircle(line.x + 6, line.cy(), 3, theme::ChannelColor(slot.channel));
+      Rect content = line.insetLTRB(20, 6, 0, 6);
       Rect actions = content.CutRight(230);
       Rect toggle = actions.CutLeft(44);
       if (ui.Toggle(Id2("slots.enabled", slot.id), toggle.centeredV(28), &slot.enabled)) ctx.host.ConfigChanged(true);
       actions.CutLeft(6);
       if (ui.IconButton(Id2("slots.up", slot.id), actions.CutLeft(30).centeredV(30), icon::kUp,
-                        {.enabled = r.sector > 0, .tooltip = L"Earlier sector"})) { move = slot.id; delta = -1; }
+                        {.variant = ButtonVariant::Ghost, .enabled = r.sector > 0, .tooltip = L"Earlier sector"})) { move = slot.id; delta = -1; }
       actions.CutLeft(4);
       if (ui.IconButton(Id2("slots.down", slot.id), actions.CutLeft(30).centeredV(30), icon::kDown,
-                        {.enabled = r.sector + 1 < wheel.slots.size(), .tooltip = L"Later sector"})) { move = slot.id; delta = 1; }
+                        {.variant = ButtonVariant::Ghost, .enabled = r.sector + 1 < wheel.slots.size(), .tooltip = L"Later sector"})) { move = slot.id; delta = 1; }
       actions.CutLeft(4);
       if (ui.IconButton(Id2("slots.dup", slot.id), actions.CutLeft(30).centeredV(30), icon::kCopy,
-                        {.tooltip = L"Duplicate slot"})) { duplicateSlotId = slot.id; }
+                        {.variant = ButtonVariant::Ghost, .tooltip = L"Duplicate slot"})) { duplicateSlotId = slot.id; }
       actions.CutLeft(4);
       if (ui.Button(Id2("slots.edit", slot.id), actions.centeredV(32), L"Edit")) edit = slot.id;
 
@@ -252,11 +238,7 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   if (!modal) return;
 
   // ---- wheel-level modals ----
-  ui.DimBackground();
-  const float width = std::min(520.0f, body.w - 40.0f);
-  Rect dialog{body.cx() - width * 0.5f, body.cy() - 170.0f, width, 340.0f};
-  ui.Card(Hash("qc.wheel.modal"), dialog, false);
-  Rect inner = dialog.inset(24);
+  Rect inner = ui.Modal(body, 500, 280);
   const wchar_t* title = wheelModal_ == WheelModal::Rename ? L"Rename wheel"
                        : wheelModal_ == WheelModal::Delete ? L"Delete wheel?"
                        : wheelModal_ == WheelModal::CopyToProfile ? L"Copy wheel to profile"
@@ -410,9 +392,9 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
   const Rect pageName = strip.centeredV(26);
   const bool canFlip = wheelCount > 1;
   int flip = 0;
-  if (ui.IconButton(Hash("qc.wheel.prev"), prevRect, kChevronLeft,
+  if (ui.IconButton(Hash("qc.wheel.prev"), prevRect, icon::kLeft,
                     {.enabled = canFlip, .tooltip = L"Previous wheel"})) flip = -1;
-  if (ui.IconButton(Hash("qc.wheel.next"), nextRect, kChevronRight,
+  if (ui.IconButton(Hash("qc.wheel.next"), nextRect, icon::kRight,
                     {.enabled = canFlip, .tooltip = L"Next wheel"})) flip = 1;
   area.CutTop(10);
 
@@ -439,7 +421,7 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
   // Painted after the flip so the label and the cards never disagree for a frame.
   ui.Text(pageName, profile->wheels[visibleWheel_].name, {FontRole::Heading});
   ui.Text(pageCaption.centeredV(22),
-          L"WHEEL " + std::to_wstring(visibleWheel_ + 1) + L" OF " + std::to_wstring(wheelCount),
+          L"Wheel " + std::to_wstring(visibleWheel_ + 1) + L" of " + std::to_wstring(wheelCount),
           {FontRole::Caption, theme::kTextMuted, Align::Right});
 
   Rect panel = area.CutRight(std::min(240.0f, std::max(180.0f, area.w * 0.36f)));
@@ -448,16 +430,25 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
   // ---- wheel actions ----
   enum class Act { None, Add, Duplicate, MoveUp, MoveDown, Export, Import };
   Act act = Act::None;
-  ui.SectionLabel(panel.CutTop(24), L"WHEEL ACTIONS");
+  ui.VLine(panel.x - 8, panel.y, panel.bottom());
+  panel.CutLeft(8);
+  ui.SectionHeading(panel.CutTop(32), L"Wheel actions");
   {
     const std::wstring& wheelName = profile->wheels[visibleWheel_].name;
     const float colW = (panel.w - 8.0f) * 0.5f;
     int cell = 0;
     const auto action = [&](const char* id, const wchar_t* label, const ButtonOpts& opts = {}) {
+      if (cell == 6 || cell == 10) {
+        ui.HLine(panel.x, panel.right(), panel.y + static_cast<float>(cell / 2) * 38 + 3);
+        panel.CutTop(14);
+      }
       const Rect r{panel.x + (cell % 2 ? colW + 8.0f : 0.0f),
-                   panel.y + static_cast<float>(cell / 2) * 38.0f, colW, 30.0f};
+                   panel.y + static_cast<float>(cell / 2) * 38.0f,
+                   opts.variant == ButtonVariant::Danger ? panel.w : colW, 30.0f};
       ++cell;
-      return ui.Button(Hash(id), r, label, opts);
+      ButtonOpts style = opts;
+      if (style.variant == ButtonVariant::Secondary) style.variant = ButtonVariant::Outline;
+      return ui.Button(Hash(id), r, label, style);
     };
     const auto openModal = [&](WheelModal which) {
       wheelModal_ = which;
@@ -471,11 +462,6 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
                {.variant = ButtonVariant::Primary, .tooltip = L"Create another radial page"})) act = Act::Add;
     if (action("qc.wheel.dup", L"Duplicate", {.tooltip = L"Copy this page and its messages"})) act = Act::Duplicate;
     if (action("qc.wheel.rename", L"Rename", {.tooltip = L"Rename this page"})) openModal(WheelModal::Rename);
-    if (action("qc.wheel.del", L"Delete",
-               {.variant = ButtonVariant::Danger, .tooltip = L"Delete this page and its messages"})) {
-      if (wheelCount <= 1) ctx.host.Toast(L"A profile keeps at least one wheel.", ToastKind::Warning);
-      else openModal(WheelModal::Delete);
-    }
     if (action("qc.wheel.copyprof", L"Copy to…", {.tooltip = L"Copy this page into another profile"})) {
       if (ctx.config.config().profiles.size() <= 1)
         ctx.host.Toast(L"Create another profile first.", ToastKind::Warning);
@@ -485,23 +471,28 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
                {.enabled = visibleWheel_ > 0, .tooltip = L"Show this page earlier in the overlay"})) act = Act::MoveUp;
     if (action("qc.wheel.movedown", L"Move down",
                {.enabled = visibleWheel_ + 1 < wheelCount, .tooltip = L"Show this page later in the overlay"})) act = Act::MoveDown;
-    if (action("qc.wheel.export", L"Export", {.tooltip = L"Write this page to a .json wheel file"})) act = Act::Export;
     if (action("qc.wheel.import", L"Import", {.tooltip = L"Add a page from a .json wheel file"})) act = Act::Import;
-    if (action("qc.wheel.savetpl", L"Save template", {.tooltip = L"Keep this page for reuse in any profile"}))
-      openModal(WheelModal::SaveTemplate);
+    if (action("qc.wheel.export", L"Export", {.tooltip = L"Write this page to a .json wheel file"})) act = Act::Export;
     if (action("qc.wheel.usetpl", L"Use template", {.tooltip = L"Add a saved page to this profile"})) {
       if (ListWheelTemplates().empty()) ctx.host.Toast(L"No wheel templates have been saved yet.", ToastKind::Info);
       else openModal(WheelModal::ImportTemplate);
     }
+    if (action("qc.wheel.savetpl", L"Save template", {.tooltip = L"Keep this page for reuse in any profile"}))
+      openModal(WheelModal::SaveTemplate);
+    if (action("qc.wheel.del", L"Delete wheel",
+               {.variant = ButtonVariant::Danger, .tooltip = L"Delete this page and its messages"})) {
+      if (wheelCount <= 1) ctx.host.Toast(L"A profile keeps at least one wheel.", ToastKind::Warning);
+      else openModal(WheelModal::Delete);
+    }
     panel.CutTop(static_cast<float>((cell + 1) / 2) * 38.0f + 8.0f);
     ui.Text(panel.CutTop(74),
-            L"Click a sector to edit it. Drag a card onto a free sector to move it, onto a filled one to swap. "
-            L"Hold a card over the page arrows to carry it to another wheel.",
+            L"Click to edit. Drag to move or swap messages. "
+            L"Drag over an arrow to switch wheels.",
             {FontRole::Small, theme::kTextDim, Align::Left, true, true});
   }
 
   // ---- geometry and hit testing ----
-  const float extent = std::min({area.w, area.h, 460.0f});
+  const float extent = std::min({area.w - 6, area.h - 6, 520.0f});
   const Rect wheelArea{area.x + (area.w - extent) * 0.5f,
                        area.y + std::max(0.0f, (area.h - extent) * 0.5f), extent, extent};
   const WheelGeometry g = ComputeWheelGeometry({wheelArea.x, wheelArea.y, wheelArea.w, wheelArea.h});
@@ -536,53 +527,40 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
     drag_.Clear();
   }
 
-  // ---- paint ----
-  for (int s = 0; s < static_cast<int>(kRadialSectorCount); ++s) {
-    float ex = 0.0f, ey = 0.0f;
-    SectorCardCenter(g, s, &ex, &ey);
-    const float dx = ex - g.cx, dy = ey - g.cy;
-    const float len = std::sqrt(dx * dx + dy * dy);
-    if (len <= g.hubRadius + g.cardH) continue;
-    const float ux = dx / len, uy = dy / len;
-    ui.Line(g.cx + ux * (g.hubRadius + 5.0f), g.cy + uy * (g.hubRadius + 5.0f),
-            g.cx + ux * (len - g.cardH * 0.5f), g.cy + uy * (len - g.cardH * 0.5f),
-            static_cast<size_t>(s) < slots.size() ? theme::kBorderStrong : theme::kBorder);
+  WheelArt::Sectors sectors{};
+  for (size_t i = 0; i < sectors.size(); ++i) {
+    const bool occupied = i < slots.size();
+    const bool source = drag_.dragging && visibleWheel_ == drag_.dragWheel && drag_.dragSector == int(i);
+    sectors[i] = {occupied, occupied && slots[i].enabled && !source, hoverSector_ == int(i), false};
   }
-  for (int s = 0; s < static_cast<int>(kRadialSectorCount); ++s) {
-    const WheelBox b = SectorCardBox(g, s);
-    const Rect card{b.x, b.y, b.w, b.h};
-    const bool occupied = static_cast<size_t>(s) < slots.size();
-    const bool hovered = hoverSector_ == s && !drag_.dragging;
-    const bool dropTarget = drag_.dragging && hoverSector_ == s;
-    const bool source = drag_.dragging && drag_.dragWheel == visibleWheel_ && drag_.dragSector == s;
-    const D2D1_COLOR_F fill = !occupied ? theme::kInput
-                            : source ? theme::kSurface
-                            : hovered ? theme::kCardHover
-                            : theme::kCard;
-    ui.FillRound(card, theme::kRadiusCard, fill);
-    ui.StrokeRound(card, theme::kRadiusCard,
-                   dropTarget ? theme::kAccent : hovered ? theme::kBorderStrong : theme::kBorder,
-                   dropTarget ? 2.0f : 1.0f);
-    Rect inner = card.inset(10.0f, 7.0f);
-    const float lineH = inner.h * 0.55f;
-    if (occupied) {
-      const auto& slot = slots[static_cast<size_t>(s)];
-      ui.Text(inner.CutTop(lineH), slot.name,
-              {FontRole::SmallStrong, slot.enabled ? theme::kText : theme::kTextMuted, Align::Center});
-      ui.Text(inner, SectorSubtitle(slot), {FontRole::Small, theme::kTextDim, Align::Center});
+  ui.Wheel(g.cx, g.cy, g.outerRadius, sectors);
+  for (size_t i = 0; i < sectors.size(); ++i) {
+    const auto b = SectorCardBox(g, static_cast<int>(i));
+    Rect label{b.x, b.y + b.h * .5f - 28, b.w, 54};
+    if (i < slots.size()) {
+      const auto& slot = slots[i];
+      ui.Text(label.CutTop(36), slot.name,
+              {FontRole::BodyStrong, sectors[i].available ? theme::kText : theme::kTextDim, Align::Center, true, true});
+      std::wstring detail = slot.enabled ? ChannelShortName(slot.channel) : L"Disabled";
+      if (slot.enabled && slot.variantCount() > 1) detail += L"  ·  " + std::to_wstring(slot.variantCount());
+      ui.Text(label, detail, {FontRole::Small, slot.enabled ? theme::ChannelColor(slot.channel) : theme::kTextDim, Align::Center});
     } else {
-      ui.Text(inner.CutTop(lineH), RadialSectorName(static_cast<size_t>(s)),
-              {FontRole::SmallStrong, theme::kTextMuted, Align::Center});
-      ui.Text(inner, L"Empty · click to fill", {FontRole::Small, theme::kTextMuted, Align::Center});
+      ui.Icon(label, icon::kAdd, sectors[i].selected ? theme::kText : theme::kTextDim);
     }
   }
-  ui.FillCircle(g.cx, g.cy, g.hubRadius, theme::kBorder);
-  ui.FillCircle(g.cx, g.cy, g.hubRadius - 1.5f, theme::kSurface);
-  Rect hub{g.cx - g.hubRadius, g.cy - 23.0f, g.hubRadius * 2.0f, 46.0f};
-  ui.Text(hub.CutTop(24), profile->wheels[visibleWheel_].name,
-          {FontRole::BodyStrong, theme::kText, Align::Center});
-  ui.Text(hub, std::to_wstring(slots.size()) + L" / " + std::to_wstring(kRadialSectorCount),
-          {FontRole::Small, theme::kTextDim, Align::Center});
+  const float hubWidth = g.hubRadius * 1.65f;
+  Rect hub{g.cx - hubWidth/2, g.cy - 34, hubWidth, 68};
+  if (hoverSector_ == kWheelNoSector) {
+    ui.Text(hub.CutTop(40), profile->wheels[visibleWheel_].name, {FontRole::Heading, theme::kText, Align::Center});
+    ui.Text(hub.CutTop(18), std::to_wstring(slots.size()) + L" / 8 slots", {FontRole::Small, theme::kTextDim, Align::Center});
+  } else {
+    const size_t index = static_cast<size_t>(hoverSector_);
+    const bool occupied = index < slots.size();
+    ui.Text(hub.CutTop(22), RadialSectorName(index), {FontRole::SmallStrong, theme::kAccentText, Align::Center});
+    const std::wstring_view preview = drag_.dragging ? (occupied ? L"Swap messages" : L"Move here") :
+        !occupied ? L"Add a message" : std::wstring_view(slots[index].primaryMessage());
+    ui.Text(hub, preview, {FontRole::BodyStrong, theme::kText, Align::Center, true, true});
+  }
   if (drag_.dragging) {
     // The card under the pointer, painted last so it floats above the panel.
     const auto* dragged = ctx.profiles.FindSlot(drag_.dragSlotId);
@@ -700,24 +678,16 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     editing_ = 0;
     ui.ClearFocus();
   }
-  ui.Text(heading, L"Edit quick chat", {FontRole::Title});
+  ui.SectionHeading(heading, L"Edit quick chat");
   area.CutTop(12);
-  // Height grows with both fallback variants and each rule's message variants.
-  const size_t variantRows = std::max<size_t>(slot->messages.size(), 1);
-  float rulesH = 142.0f; // section title, explanation, add button, spacing
-  for (const auto& rule : slot->smartRules)
-    rulesH += 194.0f + static_cast<float>(std::max<size_t>(1, rule.messages.size())) * 58.0f;
-  const float cardH = 666.0f + static_cast<float>(variantRows) * 64.0f + rulesH;
-  const float scroll = ui.BeginScroll(Hash("editor.scroll"), area, cardH + 26.0f);
-  Rect content{area.x, area.y - scroll, area.w - 10, cardH + 26.0f};
-  Rect card = content.CutTop(cardH);
-  ui.Card(Hash("editor.card"), card, false);
-  Rect form = card.inset(20);
-  ui.SectionLabel(form.CutTop(26), L"SLOT NAME");
+  const float scroll = ui.BeginScroll(Hash("editor.scroll"), area, editorHeight_);
+  const float start = area.y - scroll;
+  Rect form{area.x, start, std::min(900.0f, area.w - 10), 1e6f};
+  ui.SectionHeading(form.CutTop(26), L"Slot name");
   if (ui.TextBox(Id2("editor.name", slot->id), form.CutTop(36), &slot->name, {.placeholder = L"Give this slot a name", .maxLength = 120})) ctx.host.ConfigChanged(false);
   form.CutTop(16);
 
-  ui.SectionLabel(form.CutTop(26), L"FALLBACK MESSAGE VARIANTS");
+  ui.SectionHeading(form.CutTop(26), L"Message variants");
   ui.Text(form.CutTop(34),
           L"Used when no smart rule matches (or its data is unavailable).\n"
           L"The chosen variant follows the selected Random, Shuffle bag, or Ordered cycle mode.",
@@ -738,7 +708,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     ui.Text(row, std::to_wstring(length) + L" / " + std::to_wstring(maxLen) + L" characters",
             {FontRole::Small, length > maxLen ? theme::kWarning : theme::kTextDim});
     if (ui.IconButton(Id2("editor.variant.del", slot->id * 100 + i), del.withH(36).centeredV(32), icon::kDelete,
-                      {.enabled = slot->messages.size() > 1, .tooltip = L"Remove this variant"}))
+                      {.variant = ButtonVariant::Ghost, .enabled = slot->messages.size() > 1, .tooltip = L"Remove this variant"}))
       removeVariant = i;
     form.CutTop(6);
   }
@@ -783,7 +753,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   }
 
   form.CutTop(18);
-  ui.SectionLabel(form.CutTop(26), L"SMART CHAT RULES · FIRST MATCH WINS");
+  ui.SectionHeading(form.CutTop(26), L"Smart rules · first match wins");
   ui.Text(form.CutTop(42),
           L"Rules choose a different message pool when you activate this slot. They never\n"
           L"send automatically. The variants above are used if no rule matches.",
@@ -791,30 +761,39 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   static const std::vector<std::wstring> conditions{
       L"Always", L"Playlist equals", L"Rank available", L"Rank unavailable",
       L"MMR at least", L"MMR at most", L"Rank tier at least", L"Rank tier at most"};
-  static const std::vector<std::wstring> playlists{
-      L"Any playlist", L"1v1", L"2v2", L"3v3", L"Hoops", L"Rumble", L"Dropshot", L"Snow Day"};
-  static constexpr std::array<int, 8> playlistIds{0, 10, 11, 13, 27, 28, 29, 30};
+  static const std::vector<int> playlistIds = [] {
+    std::vector<int> ids{0};
+    for (const auto& playlist : game::kPlaylists)
+      if (playlist.ruleChoice) ids.push_back(playlist.id);
+    return ids;
+  }();
+  static const std::vector<std::wstring> playlists = [] {
+    std::vector<std::wstring> names;
+    for (int id : playlistIds) names.push_back(id ? game::PlaylistName(id) : L"Any playlist");
+    return names;
+  }();
+  const int lastPlaylist = static_cast<int>(playlistIds.size()) - 1;
   size_t moveRule = SIZE_MAX, deleteRule = SIZE_MAX;
   int moveRuleBy = 0;
   for (size_t i = 0; i < slot->smartRules.size(); ++i) {
     auto& rule = slot->smartRules[i];
     Rect title = form.CutTop(36);
     ui.Text(title.CutLeft(145).centeredV(26), L"Rule " + std::to_wstring(i + 1) + L"  ·  priority " +
-            std::to_wstring(i + 1), {FontRole::BodyStrong, theme::kAccent});
+            std::to_wstring(i + 1), {FontRole::BodyStrong, theme::kAccentText});
     const float controlsW = 36.0f * 3 + 12.0f;
     Rect controls = title.CutRight(controlsW);
     if (ui.IconButton(Id2("editor.rule.up", slot->id * 128 + i), controls.CutLeft(36), icon::kUp,
-                      {.enabled = i > 0, .tooltip = L"Raise rule priority"})) {
+                      {.variant = ButtonVariant::Ghost, .enabled = i > 0, .tooltip = L"Raise rule priority"})) {
       moveRule = i; moveRuleBy = -1;
     }
     controls.CutLeft(6);
     if (ui.IconButton(Id2("editor.rule.down", slot->id * 128 + i), controls.CutLeft(36), icon::kDown,
-                      {.enabled = i + 1 < slot->smartRules.size(), .tooltip = L"Lower rule priority"})) {
+                      {.variant = ButtonVariant::Ghost, .enabled = i + 1 < slot->smartRules.size(), .tooltip = L"Lower rule priority"})) {
       moveRule = i; moveRuleBy = 1;
     }
     controls.CutLeft(6);
     if (ui.IconButton(Id2("editor.rule.delete", slot->id * 128 + i), controls.CutLeft(36), icon::kDelete,
-                      {.tooltip = L"Delete this rule"})) deleteRule = i;
+                      {.variant = ButtonVariant::Ghost, .tooltip = L"Delete this rule"})) deleteRule = i;
 
     Rect row = form.CutTop(36);
     ui.Text(row.CutLeft(116), L"Condition", {FontRole::BodyStrong});
@@ -832,7 +811,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     if (playlistIt != playlistIds.end()) selectedPlaylist = static_cast<int>(playlistIt - playlistIds.begin());
     if (ui.Dropdown(Id2("editor.rule.playlist", slot->id * 128 + i),
                     playlistRow.CutLeft(230), &selectedPlaylist, playlists)) {
-      rule.playlistId = playlistIds[static_cast<size_t>(std::clamp(selectedPlaylist, 0, 7))];
+      rule.playlistId = playlistIds[static_cast<size_t>(std::clamp(selectedPlaylist, 0, lastPlaylist))];
       ctx.chat.ReleasePreview(slot->id);
       ctx.host.ConfigChanged(false);
     }
@@ -851,7 +830,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
         if (it != playlistIds.end()) which = static_cast<int>(it - playlistIds.begin());
         if (ui.Dropdown(Id2("editor.rule.value.playlist", slot->id * 128 + i),
                         thresholdRow.CutLeft(230), &which, playlists)) {
-          rule.value = playlistIds[static_cast<size_t>(std::clamp(which, 0, 7))];
+          rule.value = playlistIds[static_cast<size_t>(std::clamp(which, 0, lastPlaylist))];
           ctx.chat.ReleasePreview(slot->id);
           ctx.host.ConfigChanged(false);
         }
@@ -928,7 +907,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
           std::to_wstring(kMaxSmartChatRules) + L" rules", {FontRole::Small, theme::kTextDim});
 
   form.CutTop(14);
-  ui.SectionLabel(form.CutTop(26), L"LIVE OPPONENT TARGET");
+  ui.SectionHeading(form.CutTop(26), L"Live opponent target");
   ui.Text(form.CutTop(42),
           L"Optional: resolve opponent data when you select this slot. Use {name}, {rank},\n"
           L"{rank_short}, {rank_full}, {division}, {mmr}, {playlist}, or {platform} in a variant.",
@@ -938,11 +917,13 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
   static const std::vector<std::wstring> opponentTargets{
       OpponentTargetName(OpponentTarget::None), OpponentTargetName(OpponentTarget::Opponent1),
       OpponentTargetName(OpponentTarget::Opponent2), OpponentTargetName(OpponentTarget::Opponent3),
-      OpponentTargetName(OpponentTarget::LowestRanked), OpponentTargetName(OpponentTarget::HighestRanked)};
+      OpponentTargetName(OpponentTarget::LowestRanked), OpponentTargetName(OpponentTarget::HighestRanked),
+      OpponentTargetName(OpponentTarget::Random)};
   int opponentChoice = static_cast<int>(slot->opponentTarget);
   if (ui.Dropdown(Id2("editor.opponent", slot->id), opponentRow.CutLeft(240), &opponentChoice,
                   opponentTargets)) {
-    slot->opponentTarget = static_cast<OpponentTarget>(std::clamp(opponentChoice, 0, 5));
+    slot->opponentTarget = static_cast<OpponentTarget>(
+        std::clamp(opponentChoice, 0, static_cast<int>(OpponentTarget::Random)));
     ctx.chat.ReleasePreview(slot->id);
     ctx.host.ConfigChanged(false);
   }
@@ -950,7 +931,9 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     const auto snapshot = ctx.opponents.Snapshot();
     const auto target = ctx.opponents.Resolve(slot->opponentTarget);
     std::wstring live = L"Live: ";
-    if (target) {
+    if (slot->opponentTarget == OpponentTarget::Random && !snapshot.opponents.empty()) {
+      live += L"picks one of " + std::to_wstring(snapshot.opponents.size()) + L" opponents each time";
+    } else if (target) {
       live += target->name;
       if (!target->rank.empty()) live += L" · " + target->rank;
       if (target->division >= 0 && target->division <= 3) live += L" Div " + std::to_wstring(target->division + 1);
@@ -960,20 +943,21 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     } else {
       live += snapshot.status.empty() ? L"waiting for opponent data" : snapshot.status;
     }
-    ui.Text(form.CutTop(28), live, {FontRole::Small, target ? theme::kAccent : theme::kWarning});
+    const bool ready = target || (slot->opponentTarget == OpponentTarget::Random && !snapshot.opponents.empty());
+    ui.Text(form.CutTop(28), live, {FontRole::Small, ready ? theme::kAccent : theme::kWarning});
   } else {
     ui.Text(form.CutTop(28), L"Choose a target above to use rank/MMR conditions or opponent placeholders.",
             {FontRole::Small, theme::kTextDim});
   }
 
   form.CutTop(12);
-  ui.SectionLabel(form.CutTop(26), L"RADIAL POSITION");
+  ui.SectionHeading(form.CutTop(26), L"Wheel position");
   const auto at = ctx.profiles.LocateSlot(slot->id);
   const auto* activeProfile = ctx.config.activeProfile();
   std::wstring positionText = L"Unplaced";
   if (at.found && activeProfile && at.wheel < activeProfile->wheels.size())
     positionText = RadialPositionLabel(activeProfile->wheels[at.wheel], at.sector);
-  ui.Text(form.CutTop(30), positionText, {FontRole::Mono, theme::kAccent});
+  ui.Text(form.CutTop(30), positionText, {FontRole::Mono, theme::kAccentText});
 
   // Moving between wheels is the only way to change page, so it belongs here.
   Rect wheelRow = form.CutTop(36);
@@ -998,23 +982,23 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
       if (ctx.profiles.MoveSlotToWheel(slot->id, wheelIndices[targetMoveWheel_])) {
         ctx.host.ConfigChanged(true);
         ctx.host.Toast(L"Moved to " + wheelNames[targetMoveWheel_], ToastKind::Success);
+        ui.EndScroll();
+        return;
       }
     }
   }
   form.CutTop(8);
-  Rect channelRow = form.CutTop(36);
-  ui.Text(channelRow.CutLeft(116), L"Chat channel", {FontRole::BodyStrong});
+  Rect channelRow = ui.FieldRow(form.CutTop(44), L"Chat channel", L"", 240);
   int channel = static_cast<int>(slot->channel);
   static const std::vector<std::wstring> channels{L"All chat", L"Team chat", L"Party chat"};
   if (ui.Dropdown(Id2("editor.channel", slot->id), channelRow.withW(std::min(240.0f, channelRow.w)), &channel, channels)) {
     slot->channel = static_cast<ChatChannel>(channel);
     ctx.host.ConfigChanged(false);
   }
+  if (ui.Toggle(Id2("editor.enabled", slot->id), ui.FieldRow(form.CutTop(44), L"Enable this slot", L"", 44),
+                &slot->enabled)) ctx.host.ConfigChanged(true);
   form.CutTop(16);
-  if (ui.Checkbox(Id2("editor.enabled", slot->id), form.CutTop(32), &slot->enabled, L"Enable this slot")) ctx.host.ConfigChanged(true);
-  form.CutTop(22);
-  form.CutTop(14);
-  ui.SectionLabel(form.CutTop(24), L"TRANSFER TO ANOTHER PROFILE");
+  ui.SectionHeading(form.CutTop(24), L"Transfer to another profile");
   Rect transRow = form.CutTop(34);
   std::vector<std::wstring> otherProfileNames;
   std::vector<std::wstring> otherProfileIds;
@@ -1028,19 +1012,21 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     if (targetMoveProfile_ >= static_cast<int>(otherProfileNames.size())) targetMoveProfile_ = 0;
     ui.Dropdown(Hash("editor.trans.prof"), transRow.CutLeft(180), &targetMoveProfile_, otherProfileNames);
     transRow.CutLeft(8);
-    if (ui.Button(Hash("editor.trans.copy"), transRow.CutLeft(110), L"Copy to Profile")) {
+    if (ui.Button(Hash("editor.trans.copy"), transRow.CutLeft(110), L"Copy to profile")) {
       if (ctx.profiles.CopySlotToProfile(slot->id, otherProfileIds[targetMoveProfile_])) {
         ctx.host.ConfigChanged(false);
         ctx.host.Toast(L"Slot copied to " + otherProfileNames[targetMoveProfile_], ToastKind::Success);
       }
     }
     transRow.CutLeft(8);
-    if (ui.Button(Hash("editor.trans.move"), transRow.CutLeft(110), L"Move to Profile")) {
+    if (ui.Button(Hash("editor.trans.move"), transRow.CutLeft(110), L"Move to profile")) {
       std::wstring targetName = otherProfileNames[targetMoveProfile_];
       if (ctx.profiles.MoveSlotToProfile(slot->id, otherProfileIds[targetMoveProfile_])) {
         editing_ = 0;
         ctx.host.ConfigChanged(true);
         ctx.host.Toast(L"Slot moved to " + targetName, ToastKind::Success);
+        ui.EndScroll();
+        return;
       }
     }
   } else {
@@ -1054,7 +1040,7 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     ui.ClearFocus();
   }
   actions.CutLeft(8);
-  if (ui.Button(Hash("editor.duplicate"), actions.CutLeft(120), L"Duplicate Slot")) {
+  if (ui.Button(Hash("editor.duplicate"), actions.CutLeft(120), L"Duplicate slot")) {
     uint32_t newId = ctx.profiles.DuplicateSlot(slot->id);
     if (newId) {
       ctx.host.ConfigChanged(true);
@@ -1063,15 +1049,15 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
     }
   }
   actions.CutLeft(14);
-  ui.Text(actions, L"This editor never sends messages to the game.", {FontRole::Small, theme::kTextDim});
+  ui.Text(actions, L"Editing never sends a message.", {FontRole::Small, theme::kTextDim});
+  if (editorHeight_ != form.y - start + 8) {
+    editorHeight_ = form.y - start + 8;
+    ui.RequestRepaint();
+  }
   ui.EndScroll();
   if (modal) ui.EndInert();
   if (!modal) return;
-  ui.DimBackground();
-  Rect dialog{body.cx() - std::min(450.0f, body.w - 40) / 2, body.cy() - 116, std::min(450.0f, body.w - 40), 232};
-  ui.Card(Hash("editor.delete.modal"), dialog, false);
-  Rect inner = dialog.inset(24);
-  ui.Text(inner.CutTop(34), L"Delete this slot?", {FontRole::Heading});
+  Rect inner = ui.Modal(body, 450, 232, L"Delete this slot?");
   ui.Text(inner.CutTop(76), L"“" + slot->name + L"” will be removed from this profile. This cannot be undone.",
           {FontRole::Body, theme::kTextDim, Align::Left, true, true});
   inner.CutTop(24);

@@ -43,12 +43,6 @@ std::wstring Dec1(float v) { return Fmt(L"%.1f", v); }
 
 void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect area = body.inset(theme::kPagePadding);
-  ui.Text(area.CutTop(32.0f), L"Controller", {FontRole::Title});
-  ui.Text(area.CutTop(26.0f),
-          L"Live stick, button and radial diagnostics, plus optional deadzone calibration.",
-          {FontRole::Body, theme::kTextDim});
-  area.CutTop(10.0f);
-
   auto&          settings = ctx.config.settings();
   const Profile* profile = ctx.config.activeProfile();
   const RadialTuning          tuning = ResolveRadialTuning(settings, profile);
@@ -104,16 +98,16 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   const float w = area.w - 10.0f;
 
   auto section = [&](std::wstring_view title) {
-    ui.SectionLabel({area.x, y, w, 30.0f}, title);
+    ui.SectionHeading({area.x, y, w, 30.0f}, title);
     y += kSectionH;
   };
 
   // ---------------------------------------------------------------- device ----
-  section(L"DETECTED CONTROLLER");
+  section(L"Detected controller");
   Rect deviceCard{area.x, y, w, deviceCardH};
   y += deviceCardH + kCardGap;
-  ui.Card(Hash("calib.device"), deviceCard, false);
-  Rect di = deviceCard.inset(kCardPad);
+  ui.HLine(area.x, area.x + w, deviceCard.bottom());
+  Rect di = deviceCard.inset(0, 8);
 
   Rect deviceHead = di.CutTop(26.0f);
   {
@@ -141,7 +135,7 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     ui.Text(di.CutTop(20.0f), line, {FontRole::Small, theme::kTextDim});
   }
   if (extraDevices > 0) {
-    ui.Text(di.CutTop(18.0f), L"OTHER CONNECTED DEVICES", {FontRole::Caption, theme::kTextMuted});
+    ui.Text(di.CutTop(18.0f), L"Other connected devices", {FontRole::Caption, theme::kTextMuted});
     for (const auto& other : all) {
       if (other.instanceId == diag.instanceId) continue;
       std::wstring row = other.name.empty() ? std::wstring(L"Unnamed controller") : other.name;
@@ -155,17 +149,12 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     // One honest empty state beats three cards full of zeros.
     Rect emptyCard{area.x, y, w, kEmptyCardH};
     y += kEmptyCardH + kCardGap;
-    ui.Card(Hash("calib.empty"), emptyCard, false);
-    Rect ei = emptyCard.inset(kCardPad);
-    ui.Text(ei.CutTop(26.0f), L"No live values to show", {FontRole::Heading, theme::kWarning});
-    ui.Text(ei.CutTop(58.0f),
-            L"Stick positions, processed radial selection and button state appear here as soon "
-            L"as a controller is detected. Connect a pad over USB or Bluetooth and press any "
-            L"button to wake it.",
-            {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
+    ui.Panel(emptyCard);
+    ui.EmptyState(emptyCard, icon::kGame, L"Waiting for input",
+                  L"Connect a controller over USB or Bluetooth and press a button to see live values.");
   } else {
     // ------------------------------------------------------------- sticks ----
-    section(L"LIVE STICKS");
+    section(L"Live sticks");
     Rect stickCard{area.x, y, w, kStickCardH};
     y += kStickCardH + kCardGap;
     ui.Card(Hash("calib.sticks"), stickCard, false);
@@ -209,14 +198,14 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
     Rect leftCol = si.CutLeft((si.w - 20.0f) * 0.5f);
     si.CutLeft(20.0f);
-    drawStick(leftCol, L"LEFT STICK", diag.leftX, diag.leftY, useLeft);
-    drawStick(si, L"RIGHT STICK", diag.rightX, diag.rightY, !useLeft);
+    drawStick(leftCol, L"Left stick", diag.leftX, diag.leftY, useLeft);
+    drawStick(si, L"Right stick", diag.rightX, diag.rightY, !useLeft);
 
     // ---------------------------------------------------------- processed ----
-    section(L"PROCESSED SELECTION");
+    section(L"Processed selection");
     Rect processedCard{area.x, y, w, kProcessedCardH};
     y += kProcessedCardH + kCardGap;
-    ui.Card(Hash("calib.processed"), processedCard, false);
+    ui.HLine(area.x, area.x + w, processedCard.bottom());
     Rect pi = processedCard.inset(kCardPad);
 
     auto kv = [&](std::wstring_view key, std::wstring_view value,
@@ -259,7 +248,7 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
     Rect divider = pi.CutTop(10.0f);
     ui.Line(divider.x, divider.cy(), divider.right(), divider.cy(), theme::kBorder);
-    ui.Text(pi.CutTop(18.0f), L"RADIAL ACTION THAT WOULD OCCUR",
+    ui.Text(pi.CutTop(18.0f), L"Radial action that would occur",
             {FontRole::Caption, theme::kTextMuted});
 
     std::wstring actionText;
@@ -308,14 +297,14 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
             {FontRole::Body, actionColor, Align::Left, false, true, false});
 
     // ------------------------------------------------------------- input -----
-    section(L"BUTTONS & TRIGGERS");
+    section(L"Buttons & triggers");
     Rect inputCard{area.x, y, w, kInputCardH};
     y += kInputCardH + kCardGap;
     ui.Card(Hash("calib.input"), inputCard, false);
     Rect ii = inputCard.inset(kCardPad);
 
     const std::wstring pressed = GamepadButtonDisplay(diag.buttons, settings.controllerNamingStyle);
-    ui.Text(ii.CutTop(18.0f), L"PRESSED", {FontRole::Caption, theme::kTextMuted});
+    ui.Text(ii.CutTop(18.0f), L"Pressed", {FontRole::Caption, theme::kTextMuted});
     ui.Text(ii.CutTop(24.0f), pressed.empty() ? std::wstring(L"No buttons pressed") : pressed,
             {FontRole::BodyStrong, pressed.empty() ? theme::kTextDim : theme::kText});
     ii.CutTop(6.0f);
@@ -333,10 +322,10 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
 
   // ----------------------------------------------------------- calibration ----
-  section(L"DEADZONE CALIBRATION");
+  section(L"Deadzone calibration");
   Rect calibCard{area.x, y, w, calibCardH};
   y += calibCardH + kCardGap;
-  ui.Card(Hash("calib.workflow"), calibCard, false);
+  ui.HLine(area.x, area.x + w, calibCard.bottom());
   Rect ci = calibCard.inset(kCardPad);
 
   if (calibrator_.running()) {
@@ -434,22 +423,16 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
 
   // --------------------------------------------------------------- actions ----
-  section(L"ACTIONS");
+  section(L"Actions");
   Rect actionsCard{area.x, y, w, kActionsCardH};
   y += kActionsCardH + 24.0f;
-  ui.Card(Hash("calib.actions"), actionsCard, false);
-  Rect ai = actionsCard.inset(kCardPad);
+  Rect ai = actionsCard.inset(0, 4);
   ui.Text(ai.CutTop(20.0f),
           L"Check the overlay and haptics without launching the game.",
           {FontRole::Small, theme::kTextDim});
   ai.CutTop(8.0f);
 
   Rect actionRow = ai.CutTop(34.0f);
-  if (ui.Button(Hash("calib.preview"), actionRow.CutLeft(186.0f), L"Preview radial menu",
-                {.icon = icon::kPlay})) {
-    ctx.host.PreviewRadialMenu();
-  }
-  actionRow.CutLeft(10.0f);
   const bool canRumble = present && diag.rumbleSupported && settings.rumbleEnabled;
   if (ui.Button(Hash("calib.rumble"), actionRow.CutLeft(130.0f), L"Test rumble",
                 {.enabled = canRumble,

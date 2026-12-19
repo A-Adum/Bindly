@@ -25,6 +25,7 @@ class QuickChatsPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
   void OpenEditor(uint32_t slotId);
+  bool modalOpen() const { return confirmDelete_ != 0 || wheelModal_ != WheelModal::None; }
 
  private:
   void DrawEditor(Context& ui, const Rect& body, PageContext& ctx);
@@ -33,6 +34,7 @@ class QuickChatsPage {
 
   enum class WheelModal { None, Rename, Delete, CopyToProfile, SaveTemplate, ImportTemplate };
 
+  float        editorHeight_ = 0;
   uint32_t     editing_ = 0;         // slot id, 0 = list view
   uint32_t     confirmDelete_ = 0;
   std::wstring filter_;
@@ -55,6 +57,7 @@ class QuickChatsPage {
 
 class ProfilesPage {
  public:
+  bool modalOpen() const { return modal_ != Modal::None; }
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
@@ -87,9 +90,13 @@ class AccountPage {
 
 class SettingsPage {
  public:
+  void DrawSearch(Context& ui, Rect bar);
+  bool modalOpen() const { return confirmReset_; }
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
+  std::wstring query_;
+  float contentHeight_ = 0;
   bool confirmReset_ = false;
   bool showAdvancedTiming_ = false;
   bool showRadialAdvanced_ = false;
@@ -108,6 +115,15 @@ class CalibrationPage {
   bool               live_ = true;      // sample the controller every repaint
   bool               applied_ = false;  // recommendation accepted, show confirmation
   bool               useLeftStickView_ = false;
+};
+
+class MappingPage {
+ public:
+  void Draw(Context& ui, const Rect& body, PageContext& ctx);
+
+ private:
+  size_t selected_ = 0;
+  uint32_t previous_ = 0;
 };
 
 class TestPage {

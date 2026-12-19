@@ -5,6 +5,7 @@
 
 #include "app/App.h"
 #include "ui/RadialInput.h"
+#include "ui/WheelEditor.h"
 #include "core/Logger.h"
 #include "input/KeyNames.h"
 #include "core/StringUtil.h"
@@ -12,7 +13,6 @@
 namespace chatter::ui {
 
 namespace {
-constexpr float kPi = 3.14159265358979323846f;
 constexpr COLORREF kKeyColor = RGB(12, 14, 18);
 constexpr UINT_PTR kInputTimer = 101;
 constexpr UINT_PTR kPreviewTimer = 102;
@@ -94,31 +94,32 @@ void RadialWindow::EnsureResources() {
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     D2D1_HWND_RENDER_TARGET_PROPERTIES hrtp = D2D1::HwndRenderTargetProperties(hwnd_, size);
+    rtp.dpiX = rtp.dpiY = 96;
     d2dFactory_->CreateHwndRenderTarget(rtp, hrtp, rt_.put());
   }
 
   if (dwriteFactory_ && !formatTitle_) {
-    dwriteFactory_->CreateTextFormat(
-        theme::kFontUi, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 15.0f, L"en-us", formatTitle_.put());
-    dwriteFactory_->CreateTextFormat(
-        theme::kFontUi, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 13.0f, L"en-us", formatBody_.put());
-    dwriteFactory_->CreateTextFormat(
-        theme::kFontUi, nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 11.5f, L"en-us", formatSmall_.put());
-    dwriteFactory_->CreateTextFormat(
-        theme::kFontUi, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, 10.5f, L"en-us", formatHint_.put());
-
-    if (formatTitle_) formatTitle_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    if (formatBody_) formatBody_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    if (formatSmall_) formatSmall_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    if (formatHint_) formatHint_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    auto format = [&](ComPtr<IDWriteTextFormat>& target, float size, DWRITE_FONT_WEIGHT weight, bool wrap) {
+      if (FAILED(dwriteFactory_->CreateTextFormat(theme::kFontUiFallback, nullptr, weight,
+             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", target.put()))) return;
+      target->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      target->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+      target->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+      ComPtr<IDWriteInlineObject> ellipsis;
+      if (SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(target.get(), ellipsis.put()))) {
+        DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        target->SetTrimming(&trim, ellipsis.get());
+      }
+    };
+    format(formatTitle_, 19, DWRITE_FONT_WEIGHT_BOLD, false);
+    format(formatBody_, 14, DWRITE_FONT_WEIGHT_NORMAL, true);
+    format(formatSmall_, 14, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
+    format(formatHint_, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, false);
   }
 }
 
 void RadialWindow::DiscardResources() {
+  art_ = {};
   rt_.reset();
   formatTitle_.reset();
   formatBody_.reset();
@@ -219,6 +220,7 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   const auto& s = app_.config().settings();
   const auto* profile = app_.config().activeProfile();
 
+  theme::ApplyTheme(s.appTheme);
   previewMode_ = previewMode;
   selectedSegment_ = kRadialNoSector;
   totalPages_ = std::max<int>(1, profile ? static_cast<int>(profile->wheels.size()) : 1);
@@ -231,7 +233,6 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   showCooldowns_ = s.radialShowCooldowns;
   rumbleEnabled_ = s.rumbleEnabled;
   globalCooldown_ = app_.chat().GlobalCooldown();
-  lastMagnitude_ = 0.0f;
   ApplySelectionTuning();
   // A stale lock from a previous interaction would make the first preview show the wrong
   // line, so every open starts from a clean slate.
@@ -290,8 +291,8 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   MONITORINFO mi{};
   mi.cbSize = sizeof(mi);
   GetMonitorInfoW(mon, &mi);
-  posX = std::clamp(posX, static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right - winWidth_));
-  posY = std::clamp(posY, static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom - winHeight_));
+  posX = std::clamp(posX, static_cast<int>(mi.rcWork.left), static_cast<int>(std::max(mi.rcWork.left, mi.rcWork.right - winWidth_)));
+  posY = std::clamp(posY, static_cast<int>(mi.rcWork.top), static_cast<int>(std::max(mi.rcWork.top, mi.rcWork.bottom - winHeight_)));
 
   SetWindowPos(hwnd_, HWND_TOPMOST, posX, posY, winWidth_, winHeight_,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -390,7 +391,6 @@ void RadialWindow::UpdateInput() {
   // Hysteresis, snap assist, enter/exit deadzones and the 0/360 seam all live in the
   // selector. The overlay only supplies samples.
   const RadialSample sample = selector_.Update(sx, sy);
-  lastMagnitude_ = sample.magnitude;
   if (sample.armed) {
     selectedSegment_ = sample.sector;
   } else if (const int dpad = SectorFromDPad(buttons); dpad != kRadialNoSector) {
@@ -458,260 +458,104 @@ void RadialWindow::Paint() {
   // Clear with key color -> 100% transparent through Windows colorkey
   rt_->Clear(D2D1::ColorF(12.0f / 255.0f, 14.0f / 255.0f, 18.0f / 255.0f, 1.0f));
 
-  float cx = winWidth_ * 0.5f;
-  float cy = winHeight_ * 0.5f;
-  float scale = currentScale_;
-
-  ComPtr<ID2D1SolidColorBrush> brushSurface;
-  ComPtr<ID2D1SolidColorBrush> brushCard;
-  ComPtr<ID2D1SolidColorBrush> brushBorder;
-  ComPtr<ID2D1SolidColorBrush> brushAccent;
-  ComPtr<ID2D1SolidColorBrush> brushAccentSoft;
-  ComPtr<ID2D1SolidColorBrush> brushText;
-  ComPtr<ID2D1SolidColorBrush> brushTextDim;
-  ComPtr<ID2D1SolidColorBrush> brushWarning;
-
-  rt_->CreateSolidColorBrush(theme::kSurface, brushSurface.put());
-  rt_->CreateSolidColorBrush(theme::kCard, brushCard.put());
-  rt_->CreateSolidColorBrush(theme::kBorderStrong, brushBorder.put());
-  rt_->CreateSolidColorBrush(theme::kAccent, brushAccent.put());
-  rt_->CreateSolidColorBrush(theme::kAccentSoft, brushAccentSoft.put());
-  rt_->CreateSolidColorBrush(theme::kText, brushText.put());
-  rt_->CreateSolidColorBrush(theme::kTextDim, brushTextDim.put());
-  rt_->CreateSolidColorBrush(theme::kWarning, brushWarning.put());
-
-  // Every draw call below dereferences these. A lost or resized-away device fails brush
-  // creation while still handing back a live-looking render target, and D2D faults on a
-  // null brush - which is how rapid open/close churn turned into a crash.
-  if (!brushSurface || !brushCard || !brushBorder || !brushAccent || !brushAccentSoft ||
-      !brushText || !brushTextDim || !brushWarning || !formatTitle_ || !formatBody_ ||
-      !formatSmall_ || !formatHint_) {
-    LogWarn(L"radial", L"Overlay draw resources unavailable; rebuilding");
+  // Draw in a fixed coordinate space. Geometry, type and the mouse distances scale together.
+  rt_->SetTransform(D2D1::Matrix3x2F::Scale(currentScale_, currentScale_));
+  constexpr float center = 270, radius = 240;
+  WheelArt::Sectors segments{};
+  std::array<SectorStatus, kRadialSectorCount> status{};
+  for (size_t i = 0; i < segments.size(); ++i) {
+    status[i] = StatusFor(static_cast<int>(i));
+    const auto state = status[i].state;
+    segments[i] = {state != SectorState::Empty, state == SectorState::Available,
+                   status[i].selected, state == SectorState::Cooldown};
+  }
+  if (!formatTitle_ || !formatBody_ || !formatSmall_ || !formatHint_ ||
+      !art_.Draw(rt_.get(), center, center, radius, segments)) {
+    LogWarn(L"radial", L"Overlay resources unavailable; rebuilding");
     rt_->EndDraw();
     DiscardResources();
     return;
   }
-
-  const auto* profile = app_.config().activeProfile();
-  const bool isPS = (app_.config().settings().controllerNamingStyle == 1);
-
-  // 8 radial segment cards around center (scaled)
-  float rRadius = 180.0f * scale;
-  float cardW = 122.0f * scale;
-  float cardH = 50.0f * scale;
-
-  // The current wheel is the source of truth for this page's eight sectors.
-  const auto page = static_cast<size_t>(currentPage_);
-  const QuickChatWheel* wheel =
-      (profile && page < profile->wheels.size()) ? &profile->wheels[page] : nullptr;
-
-  for (int i = 0; i < 8; ++i) {
-    float angleDeg = static_cast<float>(i) * 45.0f - 90.0f;
-    float rad = angleDeg * kPi / 180.0f;
-    float px = cx + std::cos(rad) * rRadius;
-    float py = cy + std::sin(rad) * rRadius;
-
-    D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(
-        D2D1::RectF(px - cardW * 0.5f, py - cardH * 0.5f, px + cardW * 0.5f, py + cardH * 0.5f),
-        8.0f * scale, 8.0f * scale);
-
-    const auto sector = static_cast<size_t>(i);
-    const auto* slot = (wheel && sector < wheel->slots.size()) ? &wheel->slots[sector] : nullptr;
-    const SectorStatus status = StatusFor(i);
-    const bool isSelected = status.selected;
-    const bool onCooldown = status.state == SectorState::Cooldown;
-
-    // Five distinct looks, deliberately quiet: a selected sector gets the accent, a
-    // cooling one is dimmed with a warning edge, disabled and empty stay recessive.
-    if (isSelected) {
-      rt_->FillRoundedRectangle(rrect, brushAccentSoft.get());
-      rt_->DrawRoundedRectangle(rrect, onCooldown ? brushWarning.get() : brushAccent.get(),
-                                2.0f * scale);
-    } else {
-      rt_->FillRoundedRectangle(rrect, brushCard.get());
-      rt_->DrawRoundedRectangle(rrect, onCooldown ? brushWarning.get() : brushBorder.get(),
-                                1.0f * scale);
+  auto label = [&](float x, float y, float w, float h, std::wstring_view value,
+                   IDWriteTextFormat* format, D2D1_COLOR_F color) {
+    if (value.empty()) return;
+    const auto box = D2D1::RectF(x - w/2, y - h/2, x + w/2, y + h/2);
+    rt_->DrawTextW(value.data(), static_cast<UINT32>(value.size()), format, box,
+                   art_.Brush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  };
+  const auto geometry = ComputeWheelGeometry({center-radius, center-radius, 2*radius, 2*radius});
+  for (size_t i = 0; i < segments.size(); ++i) {
+    const int index = static_cast<int>(i);
+    float x, y;
+    SectorCardCenter(geometry, index, &x, &y);
+    const auto* slot = SlotAt(index);
+    if (!slot) {
+      label(x, y, 94, 22, RadialSectorName(i), formatSmall_.get(), theme::kTextMuted);
+      continue;
     }
-
-    if (slot) {
-      // A cooling or disabled sector reads dim even when selected: the user has to be
-      // able to tell at a glance why a release will not send.
-      auto* nameBrush = (status.state == SectorState::Available) ? brushText.get()
-                                                                : brushTextDim.get();
-      std::wstring name = slot->name;
-      if (name.size() > 13) name = name.substr(0, 12) + L"…";
-
-      D2D1_RECT_F textRect = D2D1::RectF(
-          rrect.rect.left + 4 * scale, rrect.rect.top + 5 * scale,
-          rrect.rect.right - 4 * scale, rrect.rect.top + 28 * scale);
-      rt_->DrawTextW(name.c_str(), static_cast<UINT32>(name.size()),
-                     formatSmall_.get(), textRect, nameBrush);
-
-      // Second line: the cooldown countdown replaces the channel/variant caption while
-      // one is running, because that is the only thing the user needs at that moment.
-      std::wstring sub;
-      if (onCooldown) {
-        sub = L"⏱ " + FormatCooldown(status.cooldownRemainingMs);
-      } else {
-        sub = ChannelShortName(slot->channel);
-        if (slot->variantCount() > 1)
-          sub += L" · " + std::to_wstring(slot->variantCount()) + L" lines";
-      }
-      D2D1_RECT_F subRect = D2D1::RectF(
-          rrect.rect.left + 4 * scale, rrect.rect.top + 28 * scale,
-          rrect.rect.right - 4 * scale, rrect.rect.bottom - 4 * scale);
-      rt_->DrawTextW(sub.c_str(), static_cast<UINT32>(sub.size()),
-                     formatHint_.get(), subRect,
-                     onCooldown ? brushWarning.get()
-                                : (isSelected ? brushAccent.get() : brushTextDim.get()));
-
-      // A thin progress bar along the card's bottom edge: cheap, readable, and it does
-      // not add another shape to the wheel's silhouette.
-      if (onCooldown && status.cooldownProgress > 0.0f) {
-        const float barW = (rrect.rect.right - rrect.rect.left - 8 * scale) * status.cooldownProgress;
-        D2D1_RECT_F bar = D2D1::RectF(rrect.rect.left + 4 * scale, rrect.rect.bottom - 4 * scale,
-                                      rrect.rect.left + 4 * scale + barW, rrect.rect.bottom - 2 * scale);
-        rt_->FillRectangle(bar, brushWarning.get());
-      }
+    const auto& sector = segments[i];
+    label(x, y - 10, 104, 38, slot->name, formatSmall_.get(),
+          sector.available ? theme::kText : theme::kTextDim);
+    if (sector.cooling) {
+      label(x, y + 17, 92, 18, FormatCooldown(status[i].cooldownRemainingMs), formatHint_.get(), theme::kWarning);
+      const float left = x - 30;
+      rt_->FillRectangle(D2D1::RectF(left, y+28, left+60*status[i].cooldownProgress, y+31), art_.Brush(theme::kWarning));
+    } else if (!sector.available) {
+      label(x, y + 17, 94, 18, slot->enabled ? L"No message" : L"Disabled", formatHint_.get(), theme::kTextDim);
     } else {
-      // Empty sector: name the position so the wheel still reads as eight slots.
-      const std::wstring empty = RadialSectorName(sector);
-      D2D1_RECT_F emptyRect = D2D1::RectF(
-          rrect.rect.left, rrect.rect.top + 14 * scale,
-          rrect.rect.right, rrect.rect.bottom);
-      rt_->DrawTextW(empty.c_str(), static_cast<UINT32>(empty.size()),
-                     formatHint_.get(), emptyRect, brushTextDim.get());
+      std::wstring detail = ChannelShortName(slot->channel);
+      if (slot->variantCount() > 1) detail += L"  ·  " + std::to_wstring(slot->variantCount());
+      label(x, y + 17, 96, 18, detail, formatHint_.get(),
+            sector.selected ? theme::kText : theme::ChannelColor(slot->channel));
     }
   }
 
-  // Draw Center Hub
-  float hubRadius = 88.0f * scale;
-  D2D1_ELLIPSE hub = D2D1::Ellipse(D2D1::Point2F(cx, cy), hubRadius, hubRadius);
-  rt_->FillEllipse(hub, brushSurface.get());
-  rt_->DrawEllipse(hub, brushBorder.get(), 2.0f * scale);
-
-  if (previewMode_) {
-    std::wstring pTitle = L"PREVIEW MODE";
-    D2D1_RECT_F titleRect = D2D1::RectF(cx - 75 * scale, cy - 44 * scale, cx + 75 * scale, cy - 20 * scale);
-    rt_->DrawTextW(pTitle.c_str(), static_cast<UINT32>(pTitle.size()),
-                   formatTitle_.get(), titleRect, brushAccent.get());
-
-    std::wstring hint = L"Size & Location Test";
-    D2D1_RECT_F bodyRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 12 * scale);
-    rt_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()),
-                   formatSmall_.get(), bodyRect, brushText.get());
-
-    std::wstring releaseHint = L"Click anywhere to close";
-    D2D1_RECT_F hintRect = D2D1::RectF(cx - 75 * scale, cy + 25 * scale, cx + 75 * scale, cy + 45 * scale);
-    rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
-                   formatHint_.get(), hintRect, brushTextDim.get());
-  } else if (selectedSegment_ != kRadialNoSector && SlotAt(selectedSegment_)) {
-    const auto& slot = *SlotAt(selectedSegment_);
-    const SectorStatus status = StatusFor(selectedSegment_);
-
-    std::wstring slotName = slot.name;
-    if (slotName.size() > 22) slotName = slotName.substr(0, 21) + L"…";
-    D2D1_RECT_F titleRect = D2D1::RectF(cx - 78 * scale, cy - 52 * scale, cx + 78 * scale, cy - 30 * scale);
-    rt_->DrawTextW(slotName.c_str(), static_cast<UINT32>(slotName.size()),
-                   formatSmall_.get(), titleRect,
-                   status.state == SectorState::Cooldown ? brushWarning.get() : brushAccent.get());
-
-    // The exact outgoing line, quoted, resolved once on sector entry and locked. This is
-    // the whole promise of the overlay: what is on screen is what gets typed.
-    std::wstring body = preview_.valid ? L"\u201C" + preview_.text + L"\u201D"
-                                       : (preview_.unavailableReason.empty() ? slot.primaryMessage()
-                                                                            : preview_.unavailableReason);
-    if (body.size() > 76) body = body.substr(0, 75) + L"…";
-    D2D1_RECT_F bodyRect = D2D1::RectF(cx - 80 * scale, cy - 28 * scale, cx + 80 * scale, cy + 22 * scale);
-    ComPtr<IDWriteTextLayout> layout;
-    if (dwriteFactory_ &&
-        SUCCEEDED(dwriteFactory_->CreateTextLayout(
-            body.c_str(), static_cast<UINT32>(body.size()), formatBody_.get(),
-            bodyRect.right - bodyRect.left, bodyRect.bottom - bodyRect.top, layout.put())) &&
-        layout) {
-      // Wrapped, so a full sentence stays readable instead of being cut to 18 characters.
-      layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-      rt_->DrawTextLayout(D2D1::Point2F(bodyRect.left, bodyRect.top), layout.get(),
-                          status.state == SectorState::Available ? brushText.get()
-                                                                 : brushTextDim.get());
-    } else {
-      rt_->DrawTextW(body.c_str(), static_cast<UINT32>(body.size()),
-                     formatBody_.get(), bodyRect, brushText.get());
+  const auto* wheel = CurrentWheel();
+  const auto* slot = SlotAt(selectedSegment_);
+  const std::wstring_view name = wheel && !wheel->name.empty() ? std::wstring_view(wheel->name) : L"Quick chat";
+  if (slot && !previewMode_) {
+    const auto& state = status[static_cast<size_t>(selectedSegment_)];
+    label(center, center-56, 146, 22, ChannelDisplayName(slot->channel), formatSmall_.get(), theme::kAccentText);
+    // Use the locked variant, never a second roll or a fallback from a different rule.
+    const auto& message = preview_.valid ? preview_.text : !preview_.unavailableReason.empty()
+                              ? preview_.unavailableReason : slot->primaryMessage();
+    label(center, center-5, 174, 68, message, formatBody_.get(), theme::kText);
+    std::wstring action;
+    auto color = theme::kWarning;
+    if (state.state == SectorState::Cooldown) action = L"Wait " + FormatCooldown(state.cooldownRemainingMs);
+    else if (state.state == SectorState::Disabled) action = slot->hasMessage() ? L"Disabled" : L"No message";
+    else if (!preview_.valid && !preview_.unavailableReason.empty()) action = L"Check opponent data";
+    else {
+      color = theme::kTextDim;
+      action = app_.chat().testMode() ? L"Release to simulate" : L"Release to send";
+      if (preview_.variantCount > 1) action += L"  ·  " + std::to_wstring(preview_.variantIndex + 1) +
+                                              L"/" + std::to_wstring(preview_.variantCount);
     }
-
-    // The footer says exactly what a release will do, including why it will not send.
-    std::wstring hint;
-    auto* hintBrush = brushTextDim.get();
-    switch (status.state) {
-      case SectorState::Cooldown:
-        hint = L"Cooling down · " + FormatCooldown(status.cooldownRemainingMs);
-        hintBrush = brushWarning.get();
-        break;
-      case SectorState::Disabled:
-        hint = slot.hasMessage() ? L"Disabled — will not send" : L"No message — will not send";
-        hintBrush = brushWarning.get();
-        break;
-      default:
-        if (!preview_.valid && !preview_.unavailableReason.empty()) {
-          hint = L"Cannot send · check Stats API / rank source";
-          hintBrush = brushWarning.get();
-        } else {
-          hint = preview_.variantCount > 1
-                     ? L"Release to send · variant " + std::to_wstring(preview_.variantIndex + 1) +
-                           L" of " + std::to_wstring(preview_.variantCount)
-                     : std::wstring(L"Release to send");
-        }
-        break;
-    }
-    D2D1_RECT_F hintRect = D2D1::RectF(cx - 80 * scale, cy + 26 * scale, cx + 80 * scale, cy + 48 * scale);
-    rt_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()),
-                   formatHint_.get(), hintRect, hintBrush);
+    label(center, center+47, 158, 22, action, formatHint_.get(), color);
   } else {
-    // The wheel's own name is the headline: that is the point of naming pages.
-    std::wstring pageTitle = wheel && !wheel->name.empty()
-                                 ? wheel->name
-                                 : (profile ? profile->name : L"Quick Chat");
-    D2D1_RECT_F titleRect = D2D1::RectF(cx - 78 * scale, cy - 46 * scale, cx + 78 * scale, cy - 22 * scale);
-    rt_->DrawTextW(pageTitle.c_str(), static_cast<UINT32>(pageTitle.size()),
-                   formatTitle_.get(), titleRect, brushText.get());
-
-    if (totalPages_ > 1) {
-      std::wstring pageStr = L"WHEEL " + std::to_wstring(currentPage_ + 1) + L" OF " + std::to_wstring(totalPages_);
-      // The hint names the buttons the user actually configured, not a hardcoded pair.
-      const uint32_t nextMask = NextWheelButtons();
-      const uint32_t prevMask = PrevWheelButtons();
-      std::wstring flipHint;
-      if (nextMask != 0 || prevMask != 0) {
-        const int style = isPS ? 1 : 0;
-        flipHint = L"[";
-        flipHint += prevMask != 0 ? GamepadButtonDisplay(prevMask, style) : L"—";
-        flipHint += L" / ";
-        flipHint += nextMask != 0 ? GamepadButtonDisplay(nextMask, style) : L"—";
-        flipHint += L"] to flip";
-      } else {
-        flipHint = L"No wheel navigation bound";
-      }
-      D2D1_RECT_F pRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 8 * scale);
-      rt_->DrawTextW(pageStr.c_str(), static_cast<UINT32>(pageStr.size()),
-                     formatSmall_.get(), pRect, brushAccent.get());
-
-      D2D1_RECT_F fRect = D2D1::RectF(cx - 78 * scale, cy + 12 * scale, cx + 78 * scale, cy + 32 * scale);
-      rt_->DrawTextW(flipHint.c_str(), static_cast<UINT32>(flipHint.size()),
-                     formatHint_.get(), fRect,
-                     (nextMask == 0 && prevMask == 0) ? brushWarning.get() : brushTextDim.get());
+    const bool empty = !previewMode_ && selectedSegment_ != kRadialNoSector;
+    const std::wstring page = previewMode_ ? L"Preview" : empty ? L"Empty sector" :
+        L"Wheel " + std::to_wstring(currentPage_+1) + L" / " + std::to_wstring(totalPages_);
+    label(center, center-43, 156, 22, page, formatSmall_.get(), empty ? theme::kWarning : theme::kAccentText);
+    label(center, center-10, 178, 28, name, formatTitle_.get(), theme::kText);
+    if (previewMode_) {
+      label(center, center+28, 164, 22, L"Click to close", formatBody_.get(), theme::kTextDim);
     } else {
-      std::wstring hint = L"Tilt stick to select";
-      D2D1_RECT_F bodyRect = D2D1::RectF(cx - 75 * scale, cy - 14 * scale, cx + 75 * scale, cy + 12 * scale);
-      rt_->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()),
-                     formatSmall_.get(), bodyRect, brushTextDim.get());
-
-      std::wstring releaseHint = L"Center to Cancel";
-      D2D1_RECT_F hintRect = D2D1::RectF(cx - 75 * scale, cy + 25 * scale, cx + 75 * scale, cy + 45 * scale);
-      rt_->DrawTextW(releaseHint.c_str(), static_cast<UINT32>(releaseHint.size()),
-                     formatHint_.get(), hintRect, brushTextDim.get());
+      label(center, center+18, 170, 22, empty ? L"Nothing to send" : L"Tilt stick to select", formatBody_.get(), theme::kTextDim);
+      std::wstring hint = L"Center to cancel";
+      if (totalPages_ > 1) {
+        const uint32_t prev = PrevWheelButtons(), next = NextWheelButtons();
+        const int style = app_.config().settings().controllerNamingStyle;
+        if (prev || next) {
+          hint = prev ? GamepadButtonDisplay(prev, style) : L"—";
+          hint += L"   /   ";
+          hint += next ? GamepadButtonDisplay(next, style) : L"—";
+        } else hint = L"No navigation bound";
+      }
+      label(center, center+46, 154, 20, hint, formatHint_.get(), theme::kTextDim);
     }
   }
-
+  rt_->SetTransform(D2D1::Matrix3x2F::Identity());
   HRESULT hr = rt_->EndDraw();
   if (hr == D2DERR_RECREATE_TARGET) {
     DiscardResources();

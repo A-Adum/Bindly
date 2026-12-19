@@ -12,7 +12,7 @@
 #include "input/RadialSelection.h"
 #include "ui/RadialPresentation.h"
 #include "ui/Renderer.h"
-#include "ui/Theme.h"
+#include "ui/WheelArt.h"
 
 namespace chatter {
 class App;
@@ -80,6 +80,7 @@ class RadialWindow {
   ComPtr<ID2D1Factory>         d2dFactory_;
   ComPtr<IDWriteFactory>       dwriteFactory_;
   ComPtr<ID2D1HwndRenderTarget> rt_;
+  WheelArt                     art_;
   ComPtr<IDWriteTextFormat>    formatTitle_;
   ComPtr<IDWriteTextFormat>    formatBody_;
   ComPtr<IDWriteTextFormat>    formatSmall_;
@@ -95,10 +96,6 @@ class RadialWindow {
   CooldownInfo                 globalCooldown_{};
   bool                         showCooldowns_ = true;
   bool                         rumbleEnabled_ = false;
-  float                        lastMagnitude_ = 0.0f;
-
-  static constexpr int kWidth = 540;
-  static constexpr int kHeight = 540;
 };
 
 }  // namespace chatter::ui

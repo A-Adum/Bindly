@@ -180,6 +180,24 @@ Value ToJson(const Settings& settings) {
   v.set(L"closeToTray", Value(s.closeToTray));
   v.set(L"controllerNamingStyle", Value(s.controllerNamingStyle));
   v.set(L"preferredController", Value(s.preferredController));
+  v.set(L"mappingsEnabled", Value(s.mappingsEnabled));
+  auto mappings = Value::Object();
+  for (size_t i = 0; i < s.buttonMap.size(); ++i) {
+    const auto& action = s.buttonMap[i];
+    if (!action.vk) continue;
+    // A plain hold keeps the compact "BUTTON": "KEY" form older configs use.
+    if (action.mode == MappingMode::Hold) {
+      mappings.set(GamepadButtonStorage(kMappingButtons[i]), Value(VkStorageName(action.vk)));
+      continue;
+    }
+    auto entry = Value::Object();
+    entry.set(L"key", Value(VkStorageName(action.vk)));
+    entry.set(L"mode", Value(kMappingModeNames[static_cast<size_t>(action.mode)]));
+    entry.set(L"pressMs", Value(static_cast<int>(action.pressMs)));
+    if (action.mode == MappingMode::Turbo) entry.set(L"intervalMs", Value(static_cast<int>(action.intervalMs)));
+    mappings.set(GamepadButtonStorage(kMappingButtons[i]), std::move(entry));
+  }
+  v.set(L"buttonMap", std::move(mappings));
   v.set(L"appTheme", Value(static_cast<int>(s.appTheme)));
   v.set(L"windowX", Value(s.windowX)); v.set(L"windowY", Value(s.windowY));
   v.set(L"windowWidth", Value(s.windowWidth)); v.set(L"windowHeight", Value(s.windowHeight));
@@ -226,7 +244,7 @@ bool FromJson(const Value& v, QuickChatSlot& out) {
   int opponentTarget = static_cast<int>(out.opponentTarget);
   Read(v,L"opponentTarget",opponentTarget);
   out.opponentTarget = (opponentTarget >= static_cast<int>(OpponentTarget::None) &&
-                        opponentTarget <= static_cast<int>(OpponentTarget::HighestRanked))
+                        opponentTarget <= static_cast<int>(OpponentTarget::Random))
                            ? static_cast<OpponentTarget>(opponentTarget)
                            : OpponentTarget::None;
   out.smartRules.clear();
@@ -376,8 +394,29 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"closeToTray",out.closeToTray); Read(v,L"controllerNamingStyle",out.controllerNamingStyle);
     Read(v,L"preferredController",out.preferredController);
     if (out.preferredController.empty()) out.preferredController = L"auto";
+    const auto& mappings = v[L"buttonMap"];
+    Read(v,L"mappingsEnabled",out.mappingsEnabled);
+    if (mappings.isObject()) {
+      for (size_t i = 0; i < out.buttonMap.size(); ++i) {
+        const auto& entry = mappings[GamepadButtonStorage(kMappingButtons[i])];
+        ButtonAction action;
+        const auto& key = entry.isObject() ? entry[L"key"] : entry;
+        action.vk = key.isString() ? static_cast<uint8_t>(VkFromStorageName(key.asString())) : 0;
+        if (entry.isObject()) {
+          const auto mode = entry[L"mode"].asString();
+          for (size_t m = 0; m < kMappingModeNames.size(); ++m)
+            if (mode == kMappingModeNames[m]) action.mode = static_cast<MappingMode>(m);
+          int pressMs = action.pressMs, intervalMs = action.intervalMs;
+          Read(entry, L"pressMs", pressMs);
+          Read(entry, L"intervalMs", intervalMs);
+          action.pressMs = static_cast<uint16_t>(std::clamp(pressMs, kMinMappingPressMs, kMaxMappingPressMs));
+          action.intervalMs = static_cast<uint16_t>(std::clamp(intervalMs, 0, kMaxMappingIntervalMs));
+        }
+        out.buttonMap[i] = action.vk ? action : ButtonAction{};
+      }
+    }
     int themeVal = static_cast<int>(out.appTheme); Read(v,L"appTheme",themeVal);
-    out.appTheme = (themeVal >= 0 && themeVal <= 4) ? static_cast<AppTheme>(themeVal) : AppTheme::ElectricBlue;
+    out.appTheme = (themeVal >= 0 && themeVal < kAppThemeCount) ? static_cast<AppTheme>(themeVal) : AppTheme::Crimson;
     Read(v,L"windowX",out.windowX); Read(v,L"windowY",out.windowY);
     Read(v,L"windowWidth",out.windowWidth); Read(v,L"windowHeight",out.windowHeight);
     Read(v,L"windowMaximized",out.windowMaximized);
@@ -425,9 +464,10 @@ void ClampRadialTuning(RadialTuning& t) {
   t.exitDeadzone = std::clamp(t.exitDeadzone, 500, t.enterDeadzone - 250);
   t.hysteresisDeg = std::clamp(t.hysteresisDeg, 0, 20);
   t.snapDeg = std::clamp(t.snapDeg, 0, 22);
-  if (t.stick != RadialStick::Left && t.stick != RadialStick::Right) t.stick = RadialStick::Right;
+  if (t.stick != RadialStick::Left && t.stick != RadialStick::Right) t.stick = RadialTuning{}.stick;
 }
 void ClampSettings(Settings& s) {
+  for (auto& action : s.buttonMap) ClampButtonAction(action);
   s.charDelayMs = std::clamp(s.charDelayMs, 0, 1000);
   s.charJitterPercent = std::clamp(s.charJitterPercent, 0, 100);
   s.chatOpenDelayMs = std::clamp(s.chatOpenDelayMs, 0, 5000);
@@ -449,7 +489,7 @@ void ClampSettings(Settings& s) {
   s.windowWidth = std::clamp(s.windowWidth, 800, 4000);
   s.windowHeight = std::clamp(s.windowHeight, 600, 3000);
   s.controllerNamingStyle = std::clamp(s.controllerNamingStyle, 0, 1);
-  if (static_cast<int>(s.appTheme) < 0 || static_cast<int>(s.appTheme) > 4) s.appTheme = AppTheme::ElectricBlue;
+  if (static_cast<int>(s.appTheme) < 0 || static_cast<int>(s.appTheme) >= kAppThemeCount) s.appTheme = AppTheme::Crimson;
   s.logLevel = std::clamp(s.logLevel, 0, 4);
   if (static_cast<int>(s.timingPreset) < 0 || static_cast<int>(s.timingPreset) > 3) s.timingPreset = TimingPreset::Balanced;
   if (s.typingMode != TypingMode::Auto && s.typingMode != TypingMode::Unicode) s.typingMode = TypingMode::Auto;
@@ -530,7 +570,7 @@ void SanitizeProfile(Profile& p) {
       if (slot.variantMode < kInheritVariantMode || slot.variantMode > 2)
         slot.variantMode = kInheritVariantMode;
       if (static_cast<int>(slot.opponentTarget) < static_cast<int>(OpponentTarget::None) ||
-          static_cast<int>(slot.opponentTarget) > static_cast<int>(OpponentTarget::HighestRanked))
+          static_cast<int>(slot.opponentTarget) > static_cast<int>(OpponentTarget::Random))
         slot.opponentTarget = OpponentTarget::None;
       if (slot.smartRules.size() > kMaxSmartChatRules) slot.smartRules.resize(kMaxSmartChatRules);
       std::erase_if(slot.smartRules, [](const SmartChatRule& rule) {

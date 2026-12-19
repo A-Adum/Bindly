@@ -14,16 +14,12 @@ namespace chatter::ui {
 
 namespace {
 
-// Profile row metrics. The rows keep their original 118 + 12 pitch; an expanded override
-// panel is inserted between two rows, so the scroll content height has to account for it.
-constexpr float kProfileCardH = 118.0f;
-constexpr float kProfileRowGap = 12.0f;
-constexpr float kProfileRowPitch = kProfileCardH + kProfileRowGap;
+constexpr float kProfileRowPitch = 58.0f;
 constexpr float kPanelGap = 8.0f;
 
 constexpr float kPanelPad = 14.0f;
-constexpr float kPanelRowH = 64.0f;
-constexpr float kPanelRowPitch = kPanelRowH + 8.0f;
+constexpr float kPanelRowH = theme::kRowHeight;
+constexpr float kPanelRowPitch = kPanelRowH;
 constexpr float kPanelNoteH = 38.0f;
 constexpr float kPanelWarnH = 52.0f;
 constexpr float kPanelFooterH = 36.0f;
@@ -74,9 +70,9 @@ void DrawRadialPanel(Context& ui, const Rect& panel, PageContext& ctx, Profile& 
   py += kPanelNoteH;
 
   auto row = [&](const wchar_t* title, const wchar_t* description, float controlWidth) {
-    Rect control = ui.SettingRow({rowX, py, rowW, kPanelRowH}, title, description, controlWidth);
+    Rect control = ui.FieldRow({rowX, py, rowW, kPanelRowH}, title, description, controlWidth);
     py += kPanelRowPitch;
-    return control.centeredV(32.0f);
+    return control;
   };
   auto groupToggle = [&](const char* id, const wchar_t* title, const wchar_t* description,
                          bool& value, bool rebind = false) {
@@ -262,22 +258,19 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   const bool modal = modal_ != Modal::None;
   if (modal) ui.BeginInert();
   Rect area = body.inset(theme::kPagePadding);
-  ui.Text(area.CutTop(32), L"Profiles", {FontRole::Title});
-  ui.Text(area.CutTop(30), L"Separate your messages and binds for every way you play.", {FontRole::Body, theme::kTextDim});
-  area.CutTop(12);
-  Rect toolbar = area.CutTop(36);
-  if (ui.Button(Hash("profiles.create"), toolbar.CutLeft(148), L"Create profile", {.variant = ButtonVariant::Primary})) {
+  Rect toolbar = area.CutTop(30);
+  if (ui.Button(Hash("profiles.create"), toolbar.CutLeft(120), L"Create profile", {.variant = ButtonVariant::Primary})) {
     nameBuffer_.clear(); error_.clear(); modal_ = Modal::Create; ui.ClearFocus();
   }
   toolbar.CutLeft(10);
-  if (ui.Button(Hash("profiles.import"), toolbar.CutLeft(148), L"Import JSON")) {
+  if (ui.Button(Hash("profiles.import"), toolbar.CutLeft(120), L"Import JSON")) {
     std::wstring path;
     if (ctx.host.PickFile(false, L"Import Chatter profile", ProfilesDir(), &path)) {
       path_ = std::move(path); error_.clear(); modal_ = Modal::Import; ui.ClearFocus();
     }
   }
   toolbar.CutLeft(10);
-  if (ui.Button(Hash("profiles.pack.import"), toolbar.CutLeft(148), L"Import Pack")) {
+  if (ui.Button(Hash("profiles.pack.import"), toolbar.CutLeft(120), L"Import pack")) {
     std::wstring path;
     if (ctx.host.PickFile(false, L"Import Chatter share pack", ProfilesDir(), &path)) {
       std::wstring error;
@@ -292,7 +285,7 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     }
   }
   toolbar.CutLeft(10);
-  if (ui.Button(Hash("profiles.pack.export"), toolbar.CutLeft(148), L"Share Pack")) {
+  if (ui.Button(Hash("profiles.pack.export"), toolbar.CutLeft(120), L"Share pack")) {
     const auto* active = ctx.config.activeProfile();
     if (active) {
       std::wstring path;
@@ -328,31 +321,34 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     const auto& profile = profiles[i];
     const bool active = profile.id == ctx.config.config().activeProfileId;
     const bool showRadial = expanded != nullptr && expanded->id == profile.id;
-    Rect card{area.x, y, area.w - 10, kProfileCardH};
-    y += kProfileCardH;
-    ui.Card(Id2("profiles.card", i), card, false, active);
-    Rect inner = card.inset(14);
-    Rect title = inner.CutTop(30);
-    if (active) {
-      Rect badge = title.CutRight(68);
-      ui.Badge(badge.centeredV(23), L"ACTIVE", theme::kSuccessSoft, theme::kSuccess);
+    Rect line{area.x, y, area.w - 10, kProfileRowPitch};
+    y += kProfileRowPitch;
+    ui.HLine(line.x, line.right(), line.bottom() - .5f);
+    Rect buttons = line.CutRight(340).centeredV(28);
+    Rect radialBtn = buttons.CutRight(90);
+    line.CutRight(12);
+    Rect title = line.centeredV(40);
+    ui.Text(title.CutTop(22), profile.name, {FontRole::BodyStrong});
+    ui.Text(title, std::to_wstring(profile.wheels.size()) + L" wheels  ·  " +
+            std::to_wstring(ProfileSlotCount(profile)) + L" slots", {FontRole::Small, theme::kTextDim});
+    Rect use = buttons.CutLeft(92);
+    if (active) ui.Badge(use.inset(8, 3), L"Active", theme::kAccentSoft, theme::kAccentText);
+    else if (ui.Button(Id2("profiles.activate", i), use, L"Use profile", {.variant = ButtonVariant::Outline})) {
+      selected = profile.id;
+      action = Action::Activate;
     }
-    ui.Text(title, profile.name + L"  ·  " + std::to_wstring(ProfileSlotCount(profile)) + L" slots  ·  " +
-                   std::to_wstring(profile.wheels.size()) + L" wheels", {FontRole::Heading});
-    inner.CutTop(17);
-    Rect buttons = inner.CutTop(32);
-    Rect radialBtn = buttons.CutRight(104);
-    buttons.CutRight(10);
-    const float width = std::min(105.0f, (buttons.w - 32) / 5);
-    auto button = [&](const char* id, const wchar_t* text, Action wanted, ButtonOpts opts = {}) {
-      if (ui.Button(Id2(id, i), buttons.CutLeft(width), text, opts)) { selected = profile.id; action = wanted; }
-      buttons.CutLeft(8);
+    buttons.CutLeft(12);
+    auto button = [&](const char* id, const wchar_t* glyph, const wchar_t* label, Action wanted, bool enabled = true) {
+      if (ui.IconButton(Id2(id, i), buttons.CutLeft(34), glyph,
+                        {.variant = ButtonVariant::Ghost, .enabled = enabled, .tooltip = label})) {
+        selected = profile.id;
+        action = wanted;
+      }
     };
-    button("profiles.activate", active ? L"Selected" : L"Use profile", Action::Activate, {.enabled = !active});
-    button("profiles.rename", L"Rename", Action::Rename);
-    button("profiles.copy", L"Duplicate", Action::Duplicate);
-    button("profiles.export", L"Export", Action::Export);
-    button("profiles.delete", L"Delete", Action::Delete, {.variant = ButtonVariant::Danger, .enabled = profiles.size() > 1});
+    button("profiles.rename", icon::kEdit, L"Rename", Action::Rename);
+    button("profiles.copy", icon::kCopy, L"Duplicate", Action::Duplicate);
+    button("profiles.export", icon::kExport, L"Export JSON", Action::Export);
+    button("profiles.delete", icon::kDelete, L"Delete", Action::Delete, profiles.size() > 1);
     if (ui.Button(Id2("profiles.radial.toggle", i), radialBtn, L"Radial",
                   {.variant = ButtonVariant::Ghost,
                    .active = showRadial,
@@ -365,7 +361,6 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       DrawRadialPanel(ui, {area.x + 18, y, area.w - 46, panelH}, ctx, *expanded, i, navIssue);
       y += panelH;
     }
-    y += kProfileRowGap;
   }
   ui.EndScroll();
   if (!toggleRadial.empty()) {
@@ -400,11 +395,7 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   }
   if (modal) ui.EndInert();
   if (!modal) return;
-  ui.DimBackground();
-  const float width = std::min(520.0f, body.w - 40);
-  Rect dialog{body.cx() - width / 2, body.cy() - 180, width, 360};
-  ui.Card(Hash("profiles.modal"), dialog, false);
-  Rect inner = dialog.inset(24);
+  Rect inner = ui.Modal(body, 500, 312);
   const bool naming = modal_ == Modal::Create || modal_ == Modal::Rename;
   const wchar_t* title = modal_ == Modal::Create ? L"Create profile" : modal_ == Modal::Rename ? L"Rename profile" :
                          modal_ == Modal::Delete ? L"Delete profile?" : modal_ == Modal::Import ? L"Import profile?" : L"Export profile?";

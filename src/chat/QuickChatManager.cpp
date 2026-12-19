@@ -35,7 +35,7 @@ std::wstring LiveDataError(const QuickChatSlot& slot, const game::OpponentSnapsh
                    [](const game::OpponentPlayer& p) { return p.mmr >= 0; }))
     return snapshot.rankLookupConfigured ? L"Opponent MMR not available yet"
                                          : L"Highest/lowest target needs a configured rank API";
-  if (slot.opponentTarget != OpponentTarget::None &&
+  if (slot.opponentTarget != OpponentTarget::None && slot.opponentTarget != OpponentTarget::Random &&
       !game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget))
     return L"Selected opponent is not in the live roster";
   if (!snapshot.rankLookupConfigured)
@@ -103,7 +103,18 @@ QuickChatManager::ResolvedPool QuickChatManager::BuildPool(
   ResolvedPool pool;
   // Only one read per activation: never mix data from two roster revisions.
   const auto snapshot = opponents_.Snapshot();
-  const auto target = game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget);
+  std::optional<game::OpponentPlayer> target;
+  if (slot.opponentTarget == OpponentTarget::Random) {
+    auto& draw = randomTarget_[slot.id];
+    const auto index = game::OpponentContext::PickRandomOpponent(
+        snapshot, draw.current, draw.previous, [](int count) { return RandomInt(0, count - 1); });
+    if (index) {
+      target = snapshot.opponents[*index];
+      draw.current = game::OpponentContext::OpponentKey(*target);
+    }
+  } else {
+    target = game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget);
+  }
   const SmartChatContext context{snapshot.playlistId, target.has_value(),
                                  target && target->hasRank(), target ? target->mmr : -1,
                                  target ? target->tier : -1};
@@ -198,8 +209,20 @@ MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
   out.valid = true;
   return out;
 }
-void QuickChatManager::ReleasePreview(uint32_t slotId) { previewLock_.erase(slotId); }
-void QuickChatManager::ReleaseAllPreviews() { previewLock_.clear(); }
+void QuickChatManager::EndRandomTarget(uint32_t slotId) {
+  const auto it = randomTarget_.find(slotId);
+  if (it == randomTarget_.end() || it->second.current.empty()) return;
+  it->second.previous = std::move(it->second.current);
+  it->second.current.clear();
+}
+void QuickChatManager::ReleasePreview(uint32_t slotId) {
+  previewLock_.erase(slotId);
+  EndRandomTarget(slotId);
+}
+void QuickChatManager::ReleaseAllPreviews() {
+  previewLock_.clear();
+  for (const auto& [slotId, draw] : randomTarget_) EndRandomTarget(slotId);
+}
 CooldownInfo QuickChatManager::SlotCooldown(uint32_t slotId) const {
   CooldownInfo out;
   const auto key = CooldownKey(slotId);
@@ -294,6 +317,7 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
     chosen = candidate->text;
   }
   previewLock_.erase(slotId);
+  EndRandomTarget(slotId);
   HWND window = test ? nullptr : game_.Window();
   if (!test && !window) return block(BlockReason::GameNotRunning);
   if (!test && (!foregroundHook_ || GetForegroundWindow() != window))

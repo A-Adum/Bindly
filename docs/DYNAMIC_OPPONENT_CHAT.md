@@ -24,58 +24,39 @@ For development, a different TCP port can be selected with `CHATTER_STATS_API_PO
 ## 2. Rank provider
 
 The official local Stats API supplies display names, `PrimaryId`, team and playlist, but
-not competitive rank/MMR. Rank placeholders therefore use an optional HTTPS provider.
+not competitive rank/MMR. Chatter looks each opponent up by `PrimaryId` through a PsyNet
+skill proxy implementing [mmr-api-v2](https://github.com/kalilamodow/mmr-api-v2)'s skill
+route. Stock builds use the public instance `https://mmr.kmdw.dev/get-skills`
+(`src/net/OpponentRankConfig.h`). It is a third-party service: opponents' platform ids are
+sent to it, and ranks stay empty if it is down.
 
-Set a production endpoint in `src/net/OpponentRankConfig.h`, or override it while testing:
+To use your own instance (it needs an **alt** Epic account signed in; Rocket League allows
+one connection per account), point Chatter at it and fully restart Chatter:
 
 ```powershell
-$env:CHATTER_RANK_API_URL="https://your-api.example.com/v1/rocket-league/ranks"
-$env:CHATTER_RANK_API_KEY="dev-key-if-your-endpoint-needs-one"
+$env:CHATTER_RANK_API_URL="https://your-host.example.com/get-skills"
+$env:CHATTER_RANK_API_KEY="optional-bearer-token"
 ```
 
-Do not ship a privileged secret in the Chatter executable. Prefer a public rate-limited
-endpoint or authenticate the endpoint with a per-user/account token in a future backend
-revision.
+Do not ship a privileged secret in the Chatter executable.
 
-### Request contract
+### Contract
 
-Chatter sends one batch per roster/playlist change:
+One request per opponent when the roster or playlist changes. Results are cached for 10
+minutes (failures are retried after 1 minute), so a rematch costs nothing:
+
+```text
+GET <endpoint>?playerId=Steam%7C76561198067659334%7C0
+```
 
 ```json
-{
-  "playlistId": 11,
-  "players": [
-    {"primaryId": "Steam|123|0", "name": "PlayerA"},
-    {"primaryId": "Epic|456|0", "name": "PlayerB"}
-  ]
-}
+{"playlists": [{"id": 11, "mmr": 1785, "tier": 21, "division": 1}]}
 ```
 
-If `CHATTER_RANK_API_KEY` is set, Chatter sends it in both `Authorization: Bearer ...`
-and `X-API-Key` so a simple proxy can use either convention.
-
-### Response contract
-
-The simplest response is:
-
-```json
-{
-  "players": [
-    {
-      "primaryId": "Steam|123|0",
-      "tier": 15,
-      "division": 1,
-      "mmr": 1038,
-      "rank": "Diamond III",
-      "rankShort": "DIII"
-    }
-  ]
-}
-```
-
-The parser also accepts `data.players`, a top-level array, common snake_case field names,
-and per-player `playlists`/`skills`/`ranks` arrays. If a tier is returned without a rank
-name, Chatter maps Rocket League tier IDs 0..22 to the current rank names.
+`tier` is Rocket League's tier id (0 Unranked .. 22 Supersonic Legend) and `division` is
+0..3. Chatter picks the entry for the current playlist; casual playlists use their ranked
+counterpart (Casual 2v2 shows Ranked 2v2), and modes without one (Private Match, Training)
+show no rank. A player with no entry has never played that playlist and has no rank.
 
 ## 3. Slot templates
 

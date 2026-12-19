@@ -168,6 +168,13 @@ void App::RebindHotkeys() {
   if (s.enableRadialMenu && s.radialHotkey.valid())
     requests.push_back({HotkeyKind::RadialMenu, s.radialHotkey});
   hotkeys_.SetBindings(std::move(requests));
+  if (s.mappingsEnabled && !chat_.testMode()) {
+    hotkeys_.SetButtonMappings(s.buttonMap, [this]() -> HWND {
+      if (quitting_ || chat_.testMode() || (radialWindow_ && radialWindow_->IsOpen()) ||
+          window_->bindingsSuspended() || chat_.Status().busy) return nullptr;
+      return game_.Window();
+    });
+  }
 
   for (const auto& status : hotkeys_.status()) {
     if (status.registered) continue;
@@ -184,8 +191,10 @@ void App::RebindHotkeys() {
 
 void App::OnHotkey(HotkeyKind kind) {
   if (quitting_) return;
+  if (window_->currentPage() == ui::PageId::Mapping && GetForegroundWindow() == window_->hwnd() &&
+      kind != HotkeyKind::Cancel) return;
   switch (kind) {
-    case HotkeyKind::Cancel:      chat_.CancelCurrent(true); break;
+    case HotkeyKind::Cancel:      hotkeys_.ReleaseMappings(); chat_.CancelCurrent(true); break;
     case HotkeyKind::NextProfile: SwitchProfile(true); break;
     case HotkeyKind::PrevProfile: SwitchProfile(false); break;
     case HotkeyKind::RadialMenu:  OpenRadialMenu(); break;
@@ -237,6 +246,7 @@ void App::OpenRadialMenu(bool preview) {
   if (quitting_) return;
   if (!preview && !config_.settings().enableRadialMenu) return;
   if (!radialWindow_) return;
+  hotkeys_.ReleaseMappings();
   radialWindow_->Show(game_.Window(), preview);
 }
 

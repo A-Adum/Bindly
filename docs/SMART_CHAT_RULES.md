@@ -24,9 +24,9 @@ Examples:
 - Rank unavailable -> `Rank pending`
 - Fallback variant -> `What a save!`
 
-Rank and MMR information requires the existing optional configured rank provider:
-`CHATTER_RANK_API_URL` (HTTPS) and, if needed, `CHATTER_RANK_API_KEY`.
-Without that integration, playlist-only rules and the fallback continue to work.
+Rank and MMR information comes from the rank provider described in
+[DYNAMIC_OPPONENT_CHAT.md](DYNAMIC_OPPONENT_CHAT.md#2-rank-provider).
+When a rank is unavailable, playlist-only rules and the fallback continue to work.
 The original Stats API is used for playlist and roster data. This patch does **not**
 add an API provider, inject into Rocket League, or auto-send messages.
 

@@ -25,17 +25,38 @@ bool InputSender::PhysicalModifiersDown() {
     if (GetAsyncKeyState(key) & 0x8000) return true;
   return false;
 }
-INPUT InputSender::Key(uint32_t vk, bool up) const {
+static INPUT Key(uint32_t vk, bool up, HKL layout) {
   INPUT i{}; i.type = INPUT_KEYBOARD;
   i.ki.wVk = static_cast<WORD>(vk);
-  UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout_);
+  UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout);
   i.ki.wScan = static_cast<WORD>(scan & 0xFF);
   i.ki.dwFlags = KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0);
-  if ((scan & 0xFF00) == 0xE000) i.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  // Some layouts return bare keypad scan codes for the navigation cluster even
+  // with MAPVK_VK_TO_VSC_EX. The dedicated keys always carry the E0 prefix.
+  const bool navigation = (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE;
+  if (navigation || (scan & 0xFF00) == 0xE000) i.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
   if (!i.ki.wScan) { i.ki.dwFlags &= ~KEYEVENTF_SCANCODE; }
   i.ki.dwExtraInfo = kInputTag;
   return i;
 }
+INPUT MappingInput(uint32_t vk, bool down, HKL layout) {
+  INPUT event{};
+  event.type = INPUT_MOUSE;
+  event.mi.dwExtraInfo = kInputTag;
+  switch (vk) {
+    case VK_LBUTTON: event.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP; break;
+    case VK_RBUTTON: event.mi.dwFlags = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP; break;
+    case VK_MBUTTON: event.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP; break;
+    case VK_XBUTTON1:
+    case VK_XBUTTON2:
+      event.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      event.mi.mouseData = vk == VK_XBUTTON1 ? XBUTTON1 : XBUTTON2;
+      break;
+    default: return Key(vk, !down, layout);
+  }
+  return event;
+}
+
 bool InputSender::Dispatch(INPUT* events, UINT count) {
   if (!Safe()) {
     lastError_ = Fmt(L"Input aborted: Safe() failed (target=%p, isWin=%d, fg=%p, cancel=%d)",
@@ -96,9 +117,9 @@ bool InputSender::TapKey(uint32_t vk, uint32_t mods) {
   INPUT events[10]{}; UINT n = 0;
   const uint32_t bits[] = {Mod::Ctrl, Mod::Alt, Mod::Shift, Mod::Win};
   const uint32_t keys[] = {VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN};
-  for (int j = 0; j < 4; ++j) if (mods & bits[j]) events[n++] = Key(keys[j], false);
-  events[n++] = Key(vk, false); events[n++] = Key(vk, true);
-  for (int j = 3; j >= 0; --j) if (mods & bits[j]) events[n++] = Key(keys[j], true);
+  for (int j = 0; j < 4; ++j) if (mods & bits[j]) events[n++] = Key(keys[j], false, layout_);
+  events[n++] = Key(vk, false, layout_); events[n++] = Key(vk, true, layout_);
+  for (int j = 3; j >= 0; --j) if (mods & bits[j]) events[n++] = Key(keys[j], true, layout_);
   return Dispatch(events, n);
 }
 bool InputSender::Unicode(const wchar_t* units, UINT count) {

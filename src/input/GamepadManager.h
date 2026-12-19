@@ -25,6 +25,7 @@
 
 #include "app/Messages.h"
 #include "config/Model.h"
+#include "input/ButtonMapping.h"
 #include "input/GamepadDefs.h"
 #include "input/GamepadMatcher.h"
 #include "input/GamepadState.h"
@@ -66,6 +67,7 @@ class GamepadManager {
 
   void SetBindings(std::vector<GamepadBind> binds);
   void ClearBindings();
+  void SetMappingMask(uint32_t mask);
 
   // Capture mode for "Set Bind" dialog
   void BeginCapture();
@@ -128,6 +130,9 @@ class GamepadManager {
 
   // Configured binding matcher
   GamepadMatcher                      matcher_;
+  MappingSource                       mappingSource_;
+  uint32_t                            mappingMask_ = 0;
+  HWND                                mappingFocus_ = nullptr;
 
   // Active controller settings
   std::wstring                        preferredController_ = L"auto";

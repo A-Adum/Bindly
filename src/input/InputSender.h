@@ -9,6 +9,10 @@
 #include <string_view>
 #include "config/Model.h"
 namespace chatter {
+// Build one mapping edge without sending it. Mouse buttons use mouse events,
+// never virtual-key keyboard packets.
+INPUT MappingInput(uint32_t vk, bool down, HKL layout);
+
 class InputSender {
  public:
   ~InputSender();
@@ -27,7 +31,7 @@ class InputSender {
   bool Safe() const;
   bool Dispatch(INPUT* events, UINT count);
   bool Unicode(const wchar_t* units, UINT count);
-  INPUT Key(uint32_t vk, bool up) const;
+
   HWND target_ = nullptr;
   HKL layout_ = nullptr;
   const std::atomic<bool>* cancel_ = nullptr;

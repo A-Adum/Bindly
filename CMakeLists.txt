@@ -49,6 +49,7 @@ add_executable(Chatter
     src/ui/SettingsPage.cpp
     src/ui/TestPage.cpp
     src/ui/CalibrationPage.cpp
+    src/ui/MappingPage.cpp
     src/ui/AboutPage.cpp
     res/Chatter.rc
 )

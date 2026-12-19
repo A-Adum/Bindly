@@ -12,6 +12,7 @@ constexpr UINT WM_CHATTER_TASKBAR_CREATED = WM_APP + 0x102;
 constexpr UINT WM_CHATTER_GAMEPAD_TRIGGER = WM_APP + 0x103;  // wParam = HotkeyKind
 constexpr UINT WM_CHATTER_GAMEPAD_CAPTURE = WM_APP + 0x104;  // wParam = ok, lParam = chord
 constexpr UINT WM_CHATTER_RADIAL_ACTION  = WM_APP + 0x105;
+constexpr UINT WM_CHATTER_MAPPING = WM_APP + 0x106;  // wParam = held buttons, lParam = foreground at press
 
 enum class ChatterEvent : WPARAM {
   StateChanged = 1,   // typing started/finished/cooldown changed -> repaint
