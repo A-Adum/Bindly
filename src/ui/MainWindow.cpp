@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <shobjidl.h>
 #include <algorithm>
 #include <cmath>
@@ -92,6 +93,22 @@ uint32_t Modifiers() {
 TextStyle Style(FontRole font, D2D1_COLOR_F color = theme::kText, Align align = Align::Left) {
   TextStyle s; s.font = font; s.color = color; s.align = align; return s;
 }
+constexpr float kLogoWidth = 96.0f;
+
+ComPtr<ID2D1SvgDocument> LoadLogo(HINSTANCE instance, ID2D1DeviceContext5* context) {
+  HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_BINDLY_LOGO), RT_RCDATA);
+  if (!resource) return {};
+  auto data = static_cast<const BYTE*>(LockResource(LoadResource(instance, resource)));
+  if (!data) return {};
+  ComPtr<IStream> stream;
+  *stream.put() = SHCreateMemStream(data, SizeofResource(instance, resource));
+  if (!stream) return {};
+  ComPtr<ID2D1SvgDocument> logo;
+  const auto size = D2D1::SizeF(kLogoWidth, theme::kCaptionHeight);
+  if (FAILED(context->CreateSvgDocument(stream.get(), size, logo.put()))) return {};
+  return logo;
+}
+
 std::wstring StartupCommand() { return L"\"" + ExecutablePath() + L"\" --startup"; }
 }
 
@@ -527,10 +544,27 @@ void MainWindow::DrawFrame(Context& ui) {
 void MainWindow::DrawHeader(Context& ui, const Rect& r) {
   ui.FillRect(r, theme::kCaption);
   ui.HLine(r.x, r.right(), r.bottom() - 0.5f);
+  // Direct2D SVG documents belong to the device, not the swap-chain surface.
+  if (logoGeneration_ != renderer_.deviceGeneration()) {
+    logoGeneration_ = renderer_.deviceGeneration();
+    logo_.reset();
+    if (SUCCEEDED(renderer_.d2dContext()->QueryInterface(__uuidof(ID2D1DeviceContext5), logoContext_.putVoid())))
+      logo_ = LoadLogo(instance_, logoContext_.get());
+    if (!logo_) LogWarn(L"ui", L"Unable to load the header logo.");
+  }
+  if (logo_) {
+    D2D1_MATRIX_3X2_F previous;
+    logoContext_->GetTransform(&previous);
+    logoContext_->SetTransform(D2D1::Matrix3x2F::Translation(r.x + (theme::kSidebarWidth - kLogoWidth) / 2, r.y));
+    logoContext_->DrawSvgDocument(logo_.get());
+    logoContext_->SetTransform(previous);
+    ui.VLine(r.x + theme::kSidebarWidth - 0.5f, r.y, r.bottom());
+  }
   const PageInfo& info = kPages[static_cast<size_t>(page_)];
-  const float textW = std::max(0.0f, r.w - 3 * kChromeButtonW - 32);
-  ui.Text({r.x + 16, r.y + 7, textW, 28}, info.title, Style(FontRole::Title));
-  ui.Text({r.x + 16, r.y + 34, textW, 17}, info.subtitle, Style(FontRole::Small, theme::kTextDim));
+  const float textX = r.x + (logo_ ? theme::kSidebarWidth : 0) + theme::kPagePadding;
+  const float textW = std::max(0.0f, r.right() - 3 * kChromeButtonW - theme::kPagePadding - textX);
+  ui.Text({textX, r.y + 7, textW, 28}, info.title, Style(FontRole::Title));
+  ui.Text({textX, r.y + 34, textW, 17}, info.subtitle, Style(FontRole::Small, theme::kTextDim));
 
   ButtonOpts chrome; chrome.variant = ButtonVariant::Ghost; chrome.radius = 0;
   const float x = r.right() - 3 * kChromeButtonW;
@@ -569,7 +603,7 @@ void MainWindow::DrawSidebar(Context& ui, const Rect& r) {
     }
     list.CutTop(10);
   }
-  ui.Text(list.CutBottom(20).insetLTRB(6, 0, 0, 0), L"Chatter " + std::wstring(App::kVersion),
+  ui.Text(list.CutBottom(20).insetLTRB(6, 0, 0, 0), L"Version " + std::wstring(App::kVersion),
           Style(FontRole::Small, theme::kTextDim));
   if (list.h >= 40 && ui.Button(Hash("sidebar.preview"), list.CutBottom(36).centeredV(28),
                                L"Preview wheel", {.variant = ButtonVariant::Outline}))

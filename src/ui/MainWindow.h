@@ -91,6 +91,9 @@ class MainWindow : public IAppHost {
   HWND        hwnd_ = nullptr;
   HINSTANCE   instance_ = nullptr;
   Renderer    renderer_;
+  ComPtr<ID2D1DeviceContext5> logoContext_;
+  ComPtr<ID2D1SvgDocument>    logo_;
+  uint64_t                    logoGeneration_ = 0;
   Context     ui_;
   InputState  input_;
   TrayIcon    tray_;
