@@ -17,7 +17,7 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. Get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases) on Windows 10 or 11 x64. For 1.2.0 and newer, check the [signature and checksum](RELEASE.md#install-or-update). No installer or BakkesMod required.
+1. On Windows 10 or 11 x64, use a signed **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). Check the [signature and checksum](RELEASE.md#install-or-update). The legacy 1.1.0 download is unsigned. If no signed build is available yet, try the [browser demo](https://bindly.org/#demo).
 2. Pick a wheel button in first-run setup. The default is the PlayStation touchpad click. On Xbox or Switch, pick another button or chord.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
@@ -54,7 +54,7 @@ GitHub Actions also launches the packaged executable on a fresh Windows runner. 
 <details>
 <summary><strong>Publishing a signed release</strong></summary>
 
-Configure a GitHub environment named `signing`, restrict it to release tags and require reviewer approval. Set up [Microsoft Artifact Signing with OIDC](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md) for `repo:A-Adum/Bindly:environment:signing`. Assign the signer role only on the public-trust certificate profile. Set environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in GitHub's environment settings. Never commit a certificate private key.
+[Configure a GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) named `signing` and restrict it to `v*` tags. Require reviewer approval where supported. GitHub Free only supports environments in public repositories. Set up [Microsoft Artifact Signing with OIDC](https://github.com/Azure/artifact-signing-action/blob/v2.0.0/docs/OIDC.md) for `repo:A-Adum/Bindly:environment:signing`. Assign the signer role only on the public-trust certificate profile. Set environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in GitHub's environment settings. Never commit a certificate private key.
 
 Update `Client/src/app/Version.h`, `Client/CMakeLists.txt`, `Client/res/Chatter.manifest` and `RELEASE.md` together. After the main build passes, push the matching `vMAJOR.MINOR.PATCH` tag on that commit. The tag workflow verifies the version, runs tests, signs, verifies trust and timestamp, then publishes the executable, its SHA-256 and license files. Missing signing credentials block publication.
 

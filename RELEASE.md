@@ -2,7 +2,7 @@
 
 - Set up the wheel, cancel and profile binds, chat keys and selection stick on first launch. Existing users can rerun setup from Settings.
 - Click buttons on an Xbox or PlayStation controller to build a chord. The binding editor distinguishes your selection from held inputs.
-- Show live inputs with **Controller → Show over Rocket League**. Drag the preview to position it, then click **Done**. Use Borderless or Windowed display mode. Customize the layout, size, colors and shell, including the transparent Ghost design.
+- Show live inputs with **Controller → Show over Rocket League**. Click **Position overlay**, drag the preview, then click **Save position**. Use Borderless or Windowed display mode. Customize the layout, size, colors and shell, including the transparent Ghost design.
 - Use Button mapping to configure controller inputs. Opponent chats support rank-based rules and a random target. Optional rank lookups send public player IDs to a third-party service when the game’s Stats API is enabled.
 - Profiles, quick chats and settings are local. No sign-in is needed. The update check reports an unavailable release instead of saying the app is up to date.
 
