@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 240" width="1040" height="240" role="img" aria-labelledby="title desc">
+  <title id="title">Bindly</title>
+  <desc id="desc">Custom quick chat for Rocket League. The team chat wheel is pointing up to I've got it!</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="0.35"><stop stop-color="#101014"/><stop offset="1" stop-color="#270e15"/></linearGradient>
+    <linearGradient id="red" x2="0.8" y2="1"><stop stop-color="#ff675e"/><stop offset="1" stop-color="#da251d"/></linearGradient>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M36 0H0V36" fill="none" stroke="#ffb1ab" stroke-opacity=".06"/></pattern>
+  </defs>
+  <rect width="1040" height="240" fill="url(#bg)" rx="18"/>
+  <path d="M480 0H1020Q1040 0 1040 20V220Q1040 240 1020 240H410Z" fill="url(#grid)"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#fafafa">
+    <path d="M57 52H98" stroke="#ff5149" stroke-width="5"/>
+    <text x="53" y="137" font-size="86" font-weight="800" letter-spacing="-4">Bindly</text>
+    <text x="57" y="186" font-size="26" fill="#ddd9dc">Custom quick chat for Rocket League</text>
+    <g transform="translate(802 120)" text-anchor="middle">
+      <circle r="148" fill="none" stroke="#ff6659" stroke-opacity=".24"/>
+      <circle r="185" fill="none" stroke="#ff6659" stroke-opacity=".12"/>
+      <circle r="110" fill="#100e12" stroke="#703132"/>
+      <circle r="81" fill="none" stroke="#32272e" stroke-width="47" stroke-dasharray="59.62 4" transform="rotate(-66.1)"/>
+      <path d="M-37-98A105 105 0 0 1 37-98L20-54A58 58 0 0 0-20-54Z" fill="url(#red)"/>
+      <path d="M-8-78L0-86 8-78" fill="none" stroke="white" stroke-width="4"/>
+      <text y="-8" fill="#8ec7ff" font-size="11" font-weight="700" letter-spacing="1">TEAM</text>
+      <text y="15" font-size="18" font-weight="700">I've got it!</text>
+    </g>
+  </g>
+</svg>
