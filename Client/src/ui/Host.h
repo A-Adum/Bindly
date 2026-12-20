@@ -62,6 +62,7 @@ class IAppHost {
   virtual bool PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
                         std::wstring* out) = 0;
 
+  virtual void SetUsageConsent(bool enabled) = 0;
   virtual void ApplyStartWithWindows(bool enabled) = 0;
   virtual bool startWithWindowsActive() const = 0;
 };

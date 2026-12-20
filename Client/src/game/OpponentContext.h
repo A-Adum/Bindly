@@ -62,6 +62,10 @@ class OpponentContext {
   void Stop();
 
   OpponentSnapshot Snapshot() const;
+  bool StatsConnected() const {
+    std::lock_guard lock(mutex_);
+    return state_.statsConnected;
+  }
   // Random has no fixed answer here (nullopt): callers draw it with PickRandomOpponent.
   std::optional<OpponentPlayer> Resolve(OpponentTarget target) const;
   static std::optional<OpponentPlayer> ResolveFromSnapshot(const OpponentSnapshot& snapshot,

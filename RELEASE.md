@@ -1,14 +1,15 @@
-# Bindly 1.2.0 for Windows x64
+# Bindly 1.2.1 for Windows x64
 
-- Set up the wheel, cancel and profile binds, chat keys and selection stick on first launch. Existing users can rerun setup from Settings.
-- Click buttons on an Xbox or PlayStation controller to build a chord. The binding editor distinguishes your selection from held inputs.
-- Show live inputs with **Controller → Show over Rocket League**. Click **Position overlay**, drag the preview, then click **Save position**. Use Borderless or Windowed display mode. Customize the layout, size, colors and shell, including the transparent Ghost design.
-- Use Button mapping to configure controller inputs. Opponent chats support rank-based rules and a random target. Optional rank lookups send public player IDs to a third-party service when the game’s Stats API is enabled.
-- Profiles, quick chats and settings are local. No sign-in is needed. The update check reports an unavailable release instead of saying the app is up to date.
+> [!WARNING]
+> **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
+
+**Usage analytics are on by default for new installs and upgrades.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. This preference stays on the PC across restarts.
+
+Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
 
 ## Install or update
 
-Download **Chatter.exe** and **Chatter.exe.sha256** from this release. Check that Windows reports a valid digital signature. In PowerShell, run `Get-FileHash .\Chatter.exe -Algorithm SHA256` and compare the hash with the checksum file. Do not run a file if the signature or hash check fails.
+Download **Chatter.exe** and **Chatter.exe.sha256** from this release. In PowerShell, run `Get-FileHash .\Chatter.exe -Algorithm SHA256` and compare the hash with the checksum file. Do not run the file if the hashes differ.
 
 Exit any running copy from the notification area before replacing the executable. No installer or administrator access is needed. Settings remain in `%APPDATA%\Chatter`; export a backup before upgrading. Rehearse in Test mode before playing.
 

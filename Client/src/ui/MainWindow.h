@@ -1,8 +1,8 @@
 // Chatter - the application shell: borderless dark window, navigation, tray, timers.
 //
 // Painting is strictly event driven. WM_PAINT is the only place a frame is produced, and
-// WM_PAINT produces frames only on demand. Caret/animation/status timers exist only
-// while visible; the debounced save timer is one-shot and also works while hidden.
+// WM_PAINT produces frames only on demand. Only a pending save or enabled usage
+// reporting needs a timer while hidden.
 #pragma once
 
 #include <windows.h>
@@ -45,6 +45,8 @@ class MainWindow : public IAppHost {
   // Called by App when a background thread posted WM_CHATTER_EVENT.
   void OnBackgroundEvent(WPARAM tag, LPARAM slotId);
   void RefreshTrayTooltip();
+  void RestoreUsageConsent();
+  void ObserveUsage();
 
   // ---- IAppHost ----
   void   NavigateTo(PageId page) override;
@@ -65,6 +67,7 @@ class MainWindow : public IAppHost {
   void   ToggleControllerPlacement() override;
   bool   PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
                   std::wstring* out) override;
+  void   SetUsageConsent(bool enabled) override;
   void   ApplyStartWithWindows(bool enabled) override;
   bool   startWithWindowsActive() const override;
 
@@ -85,6 +88,7 @@ class MainWindow : public IAppHost {
   void DrawOnboardingModal(Context& ui, const Rect& bounds);
   void SaveWindowPosition();
   void UpdateTimers();
+  void StartUsageReporting();
   void ShowTrayMenu();
   void ApplyDarkFrame();
   LRESULT HitTestFrame(POINT screenPt);
@@ -125,6 +129,7 @@ class MainWindow : public IAppHost {
   bool         animTimerOn_ = false;
   bool         trackingMouse_ = false;
   bool         statusTimerOn_ = false;
+  std::wstring observedProfileId_;
   bool         modalDialog_ = false;
   bool         controllerEditorOpen_ = false;
   std::function<void(bool, Hotkey)> controllerEditorDone_;

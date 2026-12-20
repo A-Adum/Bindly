@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "app/UsageConsent.h"
 #include "core/StringUtil.h"
 #include "core/PathUtil.h"
 #include "core/Json.h"
@@ -544,6 +545,34 @@ void TestFullBackupExportImport() {
   DeleteFileW(importPath.c_str());
   DeleteFileW((importPath + L".bak").c_str());
   std::cout << "  -> Full Backup Export/Import OK\n";
+}
+
+void TestUsageConsent() {
+  wchar_t temp[MAX_PATH]{};
+  assert(GetTempPathW(MAX_PATH, temp) != 0);
+  const std::wstring directory = std::wstring(temp) + L"Bindly-Consent-Test-" +
+      std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+  assert(EnsureDirectory(directory));
+  const auto path = directory + L"\\usage-consent.txt";
+  assert(ReadUsagePreference(L"") == UsagePreference::Disabled);
+  assert(ReadUsagePreference(path) == UsagePreference::DefaultOn);
+  assert(WriteTextFile(path, "enabled-v1\nextra", nullptr));
+  assert(ReadUsagePreference(path) == UsagePreference::Disabled);
+  assert(WriteTextFile(path, "enabled-", nullptr));
+  assert(ReadUsagePreference(path) == UsagePreference::Disabled);
+  assert(SaveUsageConsent(path, true));
+  assert(ReadUsagePreference(path) == UsagePreference::Enabled);
+  HANDLE locked = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  assert(locked != INVALID_HANDLE_VALUE);
+  assert(ReadUsagePreference(path) == UsagePreference::Disabled);
+  assert(!SaveUsageConsent(path, false));
+  CloseHandle(locked);
+  assert(SaveUsageConsent(path, false));
+  assert(ReadUsagePreference(path) == UsagePreference::Disabled);
+  assert(SaveUsageConsent(path, true));
+  assert(ReadUsagePreference(path) == UsagePreference::Enabled);
+  assert(DeleteFileW(path.c_str()));
+  assert(RemoveDirectoryW(directory.c_str()));
 }
 
 void TestConfigRecovery() {
@@ -2591,6 +2620,7 @@ int wmain() {
   TestKeyNames();
   TestConfigAndProfiles();
   TestFullBackupExportImport();
+  TestUsageConsent();
   TestConfigRecovery();
   TestPackExportImport();
   TestLegacyConfigMigration();

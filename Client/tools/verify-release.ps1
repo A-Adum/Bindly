@@ -42,6 +42,11 @@ public static class LaunchGate {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
+# Keep disposable launch checks out of usage totals.
+$choice = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Bindly\usage-consent.txt'
+if (Test-Path $choice) { throw 'The launch gate requires a fresh analytics preference.' }
+[void][IO.Directory]::CreateDirectory((Split-Path $choice -Parent))
+[IO.File]::WriteAllText($choice, 'disabled')
 $process = Start-Process -FilePath $exe.FullName -WorkingDirectory $exe.DirectoryName -PassThru
 try {
     if (!$process.WaitForInputIdle(20000)) { throw 'Desktop did not initialize.' }
@@ -58,4 +63,5 @@ try {
 } finally {
     if (!$process.HasExited) { $process.Kill() }
     $process.Dispose()
+    Remove-Item -LiteralPath $choice
 }

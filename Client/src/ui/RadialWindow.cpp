@@ -9,6 +9,7 @@
 #include "core/Logger.h"
 #include "input/KeyNames.h"
 #include "core/StringUtil.h"
+#include "net/UsageAnalytics.h"
 
 namespace chatter::ui {
 
@@ -312,6 +313,7 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
     SetTimer(hwnd_, kPreviewTimer, 4500, nullptr);
   } else {
     KillTimer(hwnd_, kPreviewTimer);
+    UsageAnalytics::Get().Open();
   }
 
   InvalidateRect(hwnd_, nullptr, FALSE);

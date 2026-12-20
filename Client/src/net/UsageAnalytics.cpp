@@ -1,0 +1,220 @@
+#include "net/UsageAnalytics.h"
+
+#include <bcrypt.h>
+#include <winhttp.h>
+
+#include <locale>
+#include <memory>
+#include <sstream>
+#include <system_error>
+#include <utility>
+
+#include "app/Version.h"
+#include "config/Model.h"
+
+namespace chatter {
+
+#ifdef BINDLY_USAGE_TEST
+// The offline test target supplies the sink and does not link WinHTTP.
+void PostUsage(std::string body, HANDLE cancel, DWORD timeout);
+#else
+namespace {
+
+using HttpHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+using Event = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+// Closing an async request cancels I/O but isn't a callback barrier. Keep both the
+// upload buffer and notification events alive until WinHTTP releases the handle.
+struct Request {
+  std::string body;
+  Event sent{CreateEventW(nullptr, FALSE, FALSE, nullptr), CloseHandle};
+  Event done{CreateEventW(nullptr, FALSE, FALSE, nullptr), CloseHandle};
+};
+
+void CALLBACK Notify(HINTERNET, DWORD_PTR context, DWORD status, void*, DWORD) {
+  auto* request = reinterpret_cast<Request*>(context);
+  switch (status) {
+    case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+      SetEvent(request->sent.get());
+      break;
+    case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+    case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+      SetEvent(request->done.get());
+      break;
+    case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
+      delete request;
+      break;
+  }
+}
+
+void PostUsage(std::string body, HANDLE cancel, DWORD timeout) {
+  HttpHandle client(WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC), WinHttpCloseHandle);
+  const int ms = static_cast<int>(timeout);
+  if (!client || !WinHttpSetTimeouts(client.get(), ms, ms, ms, ms)) return;
+  HttpHandle connection(WinHttpConnect(client.get(), L"bindly.org", INTERNET_DEFAULT_HTTPS_PORT, 0),
+                        WinHttpCloseHandle);
+  if (!connection) return;
+  HttpHandle request(WinHttpOpenRequest(connection.get(), L"POST", L"/api/v1/usage", nullptr,
+      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE), WinHttpCloseHandle);
+  if (!request) return;
+  DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+  if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) return;
+
+  auto state = std::make_unique<Request>();
+  state->body = std::move(body);
+  DWORD_PTR context = reinterpret_cast<DWORD_PTR>(state.get());
+  if (!state->sent || !state->done ||
+      !WinHttpSetOption(request.get(), WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context))) return;
+  constexpr DWORD notifications = WINHTTP_CALLBACK_FLAG_HANDLES | WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE |
+                                  WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR;
+  if (WinHttpSetStatusCallback(request.get(), Notify, notifications, 0) == WINHTTP_INVALID_STATUS_CALLBACK) return;
+  auto* pending = state.release();  // HANDLE_CLOSING owns it from here on.
+  if (WaitForSingleObject(cancel, 0) != WAIT_TIMEOUT) return;
+  const ULONGLONG deadline = GetTickCount64() + timeout;
+  const DWORD size = static_cast<DWORD>(pending->body.size());
+  if (!WinHttpSendRequest(request.get(), L"Content-Type: application/json\r\n", static_cast<DWORD>(-1),
+                          pending->body.data(), size, size, context)) return;
+  HANDLE events[] = {cancel, pending->done.get(), pending->sent.get()};
+  if (WaitForMultipleObjects(3, events, FALSE, timeout) != WAIT_OBJECT_0 + 2) return;
+  if (!WinHttpReceiveResponse(request.get(), nullptr)) return;
+  // No response content, redirects, or retry queue: the next report is cumulative.
+  const auto now = GetTickCount64();
+  if (now < deadline) WaitForMultipleObjects(2, events, FALSE, static_cast<DWORD>(deadline - now));
+}
+
+}  // namespace
+#endif
+
+UsageAnalytics& UsageAnalytics::Get() {
+  static UsageAnalytics analytics;
+  return analytics;
+}
+
+UsageAnalytics::~UsageAnalytics() { Shutdown(); }
+
+bool UsageAnalytics::Enabled() const {
+  std::lock_guard lock(mutex_);
+  return enabled_;
+}
+
+void UsageAnalytics::SetEnabled(bool enabled) {
+  std::lock_guard lock(mutex_);
+  if (enabled == enabled_ || stopping_) return;
+  if (!enabled) {
+    enabled_ = false;
+    session_ = {};
+    SetEvent(cancel_);
+    wake_.notify_one();
+    return;
+  }
+
+  unsigned char random[16];
+  if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return;
+  if (!worker_.joinable()) {
+    cancel_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!cancel_) return;
+    try {
+      worker_ = std::thread(&UsageAnalytics::Worker, this);
+    } catch (const std::system_error&) {
+      CloseHandle(cancel_);
+      cancel_ = nullptr;
+      return;
+    }
+  }
+  constexpr char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < sizeof(random); ++i) {
+    session_.id[2 * i] = hex[random[i] >> 4];
+    session_.id[2 * i + 1] = hex[random[i] & 15];
+  }
+  session_.start = Clock::now();
+  enabled_ = true;
+}
+
+void UsageAnalytics::Count(unsigned Session::*field) {
+  std::lock_guard lock(mutex_);
+  if (enabled_) ++(session_.*field);
+}
+
+void UsageAnalytics::Open() { Count(&Session::opens); }
+void UsageAnalytics::Switch() { Count(&Session::switches); }
+void UsageAnalytics::Blocked() { Count(&Session::blocked); }
+void UsageAnalytics::Aborted() { Count(&Session::aborted); }
+void UsageAnalytics::Simulated() { Count(&Session::simulated); }
+
+void UsageAnalytics::Sent(ChatChannel channel) {
+  switch (channel) {
+    case ChatChannel::All: Count(&Session::all); break;
+    case ChatChannel::Team: Count(&Session::team); break;
+    case ChatChannel::Party: Count(&Session::party); break;
+  }
+}
+
+void UsageAnalytics::Observe(bool controller, bool overlay, bool mappings, bool stats,
+                             unsigned profiles, unsigned wheels, unsigned slots) {
+  std::lock_guard lock(mutex_);
+  if (!enabled_) return;
+  session_.controller |= controller;
+  session_.overlay |= overlay;
+  session_.mappings |= mappings;
+  session_.stats |= stats;
+  session_.profiles = profiles;
+  session_.wheels = wheels;
+  session_.slots = slots;
+  if (!session_.ready) {
+    session_.ready = true;
+    wake_.notify_one();
+  }
+}
+
+std::string UsageAnalytics::Session::Encode(Clock::time_point now) const {
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::boolalpha << "{\"session\":\"" << id << "\",\"version\":\"" BINDLY_VERSION_STRING "\""
+      << ",\"seq\":" << seq << ",\"seconds\":" << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
+      << ",\"opens\":" << opens << ",\"sent\":" << team + all + party
+      << ",\"team\":" << team << ",\"all\":" << all << ",\"party\":" << party
+      << ",\"blocked\":" << blocked << ",\"aborted\":" << aborted << ",\"simulated\":" << simulated
+      << ",\"switches\":" << switches << ",\"controller\":" << controller << ",\"overlay\":" << overlay
+      << ",\"mappings\":" << mappings << ",\"stats\":" << stats << ",\"profiles\":" << profiles
+      << ",\"wheels\":" << wheels << ",\"slots\":" << slots << '}';
+  return std::move(out).str();
+}
+
+void UsageAnalytics::Worker() {
+  std::unique_lock lock(mutex_);
+  for (;;) {
+    wake_.wait(lock, [this] { return stopping_ || session_.ready; });
+    if (!session_.ready) return;
+    const bool final = stopping_;
+    const auto now = Clock::now();
+    ++session_.seq;
+    const Session snapshot = session_;
+    ResetEvent(cancel_);
+    lock.unlock();
+    PostUsage(snapshot.Encode(now), cancel_, final ? 1500 : 5000);
+    if (final) return;
+    lock.lock();
+    wake_.wait_until(lock, now + std::chrono::minutes(2), [this] {
+      return stopping_ || !session_.ready || session_.seq == 0;
+    });
+  }
+}
+
+void UsageAnalytics::Shutdown() {
+  std::call_once(shutdown_, [this] {
+    {
+      std::lock_guard lock(mutex_);
+      stopping_ = true;
+      enabled_ = false;
+      if (!worker_.joinable()) return;
+      SetEvent(cancel_);
+      wake_.notify_one();
+    }
+    worker_.join();
+    CloseHandle(cancel_);
+    session_ = {};
+  });
+}
+
+}  // namespace chatter

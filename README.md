@@ -17,7 +17,7 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, use a signed **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). Check the [signature and checksum](RELEASE.md#install-or-update). The legacy 1.1.0 download is unsigned. If no signed build is available yet, try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.2.1 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Pick a wheel button in first-run setup. The default is the PlayStation touchpad click. On Xbox or Switch, pick another button or chord.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
@@ -27,6 +27,8 @@ In **Controller**, customize the Xbox or PlayStation layout and turn on the live
 Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 
 Settings and profiles are local. Updates query GitHub. Enabling the game's Stats API can send opponents' public player IDs to `mmr.kmdw.dev` for rank lookups. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
+
+**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs.
 
 <details>
 <summary><strong>Build from source</strong></summary>

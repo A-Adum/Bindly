@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -13,10 +14,12 @@
 
 #include "app/App.h"
 #include "app/Messages.h"
+#include "app/UsageConsent.h"
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "input/KeyNames.h"
 #include "input/RadialControls.h"
+#include "net/UsageAnalytics.h"
 #include "resource.h"
 namespace chatter::ui {
 namespace {
@@ -112,6 +115,17 @@ ComPtr<ID2D1SvgDocument> LoadLogo(HINSTANCE instance, ID2D1DeviceContext5* conte
 }
 
 std::wstring StartupCommand() { return L"\"" + ExecutablePath() + L"\" --startup"; }
+
+// Configuration can roam or be restored from someone else's backup. Consent cannot.
+std::wstring UsageConsentPath(bool createDirectory) {
+  PWSTR local = nullptr;
+  const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+  std::wstring directory;
+  if (SUCCEEDED(result) && local) directory = std::wstring(local) + L"\\Bindly";
+  CoTaskMemFree(local);
+  if (directory.empty() || (createDirectory && !EnsureDirectory(directory))) return {};
+  return directory + L"\\usage-consent.txt";
+}
 }
 
 MainWindow::MainWindow(App& app) : app_(app), overlay_(app) {}
@@ -255,6 +269,64 @@ void MainWindow::ToggleControllerPlacement() {
   RequestRepaint();
 }
 
+void MainWindow::RestoreUsageConsent() {
+  const auto path = UsageConsentPath(true);
+  const auto preference = ReadUsagePreference(path);
+  if (preference == UsagePreference::Disabled) return;
+  if (preference == UsagePreference::DefaultOn) {
+    if (!SaveUsageConsent(path, true)) return;
+    const auto notice = L"Usage analytics are on. Turn off in Settings → Diagnostics & backup.";
+    if (visible()) Toast(notice);
+    else tray_.ShowBalloon(App::kAppName, notice);
+  }
+  StartUsageReporting();
+}
+
+void MainWindow::StartUsageReporting() {
+  auto& usage = UsageAnalytics::Get();
+  usage.SetEnabled(true);
+  if (usage.Enabled()) {
+    ObserveUsage();
+    UpdateTimers();
+  } else {
+    Toast(L"Could not start usage analytics. Reporting is off.", ToastKind::Error);
+    SetUsageConsent(false);
+  }
+}
+
+void MainWindow::SetUsageConsent(bool enabled) {
+  if (enabled) {
+    if (SaveUsageConsent(UsageConsentPath(true), true)) StartUsageReporting();
+    else Toast(L"Could not save consent. Usage analytics remain off.", ToastKind::Error);
+  } else {
+    UsageAnalytics::Get().SetEnabled(false);
+    observedProfileId_.clear();
+    if (!SaveUsageConsent(UsageConsentPath(false), false))
+      Toast(L"Analytics off for this run only. Could not save your choice. Check local file permissions and retry.", ToastKind::Error);
+    UpdateTimers();
+  }
+  RequestRepaint();
+}
+
+void MainWindow::ObserveUsage() {
+  auto& usage = UsageAnalytics::Get();
+  if (!usage.Enabled()) return;
+  const auto& config = app_.config().config();
+  if (observedProfileId_ != config.activeProfileId) {
+    if (!observedProfileId_.empty()) usage.Switch();
+    observedProfileId_ = config.activeProfileId;
+  }
+  unsigned wheels = 0, slots = 0;
+  for (const auto& profile : config.profiles) {
+    wheels += static_cast<unsigned>(profile.wheels.size());
+    slots += static_cast<unsigned>(ProfileSlotCount(profile));
+  }
+  usage.Observe(app_.hotkeys().ConnectedGamepadCount() > 0,
+                config.settings.controllerOverlayEnabled, config.settings.mappingsEnabled,
+                app_.opponents().StatsConnected(), static_cast<unsigned>(config.profiles.size()),
+                wheels, slots);
+}
+
 void MainWindow::ConfigChanged(bool) {
   app_.chat().CancelCurrent(false);
   auto& settings = app_.config().settings();
@@ -265,6 +337,7 @@ void MainWindow::ConfigChanged(bool) {
   Logger::Get().SetFileEnabled(settings.logToFile);
   Logger::Get().SetMinLevel(static_cast<LogLevel>(std::clamp(settings.logLevel, 0, 4)));
   app_.RebindHotkeys();
+  ObserveUsage();
   UpdateTimers();
   AppearanceChanged();
 }
@@ -465,7 +538,7 @@ void MainWindow::UpdateTimers() {
   const bool liveController = (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
   update(kAnimTimer, shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ || capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending()), animTimerOn_, 33);
-  update(kStatusTimer, shown, statusTimerOn_, 1000);
+  update(kStatusTimer, shown || UsageAnalytics::Get().Enabled(), statusTimerOn_, 1000);
 }
 
 void MainWindow::Paint() {
@@ -1007,6 +1080,7 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
       if (ui.Card(Hash(id), c, true, active)) {
         app_.config().SetActiveProfile(profileId);
         app_.config().MarkDirty();
+        ObserveUsage();
       }
       Rect ci = c.inset(13.0f);
       ui.Text(ci.CutTop(24.0f), title, Style(FontRole::Heading, active ? theme::kAccent : theme::kText));
@@ -1267,7 +1341,9 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (wParam == kSaveTimer) {
         KillTimer(hwnd, kSaveTimer);
         if (app_.config().dirty() && !app_.config().SaveNow()) Toast(app_.config().lastError(), ToastKind::Error);
-      } else if (wParam == kStatusTimer && visible()) {
+      } else if (wParam == kStatusTimer) {
+        ObserveUsage();
+        if (!visible()) return 0;
         const auto state = app_.game().Snapshot();
         const auto revision = Logger::Get().revision();
         if (state.running != lastGameStatus_.running || state.foreground != lastGameStatus_.foreground ||

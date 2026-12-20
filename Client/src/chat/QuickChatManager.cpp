@@ -4,6 +4,7 @@
 #include "core/Logger.h"
 #include "core/StringUtil.h"
 #include "input/KeyNames.h"
+#include "net/UsageAnalytics.h"
 #include <algorithm>
 #include <chrono>
 #include <exception>
@@ -272,6 +273,7 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
       activityHistory_.push_front(std::move(act));
       if (activityHistory_.size() > 20) activityHistory_.pop_back();
     }
+    UsageAnalytics::Get().Blocked();
     return TriggerResult{false, reason, ms};
   };
   const auto* slot = profiles_.FindSlot(slotId);
@@ -599,6 +601,10 @@ void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reaso
     activityHistory_.push_front(std::move(act));
     if (activityHistory_.size() > 20) activityHistory_.pop_back();
   }
+  auto& usage = UsageAnalytics::Get();
+  if (!success) usage.Aborted();
+  else if (job.test) usage.Simulated();
+  else usage.Sent(job.channel);
   Notify(success ? (job.test ? ChatterEvent::TestOutput : ChatterEvent::MessageSent)
                  : ChatterEvent::MessageAborted, job.slotId);
 }

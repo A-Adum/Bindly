@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.2.0 LANGUAGES CXX RC)
+project(Chatter VERSION 1.2.1 LANGUAGES CXX RC)
 
 enable_testing()
 
@@ -37,6 +37,7 @@ add_executable(Chatter
     src/chat/VariantSelector.cpp
     src/net/AuthManager.cpp
     src/net/UpdateChecker.cpp
+    src/net/UsageAnalytics.cpp
     src/ui/RadialWindow.cpp
     src/ui/ControllerArt.cpp
     src/ui/ControllerOverlay.cpp
@@ -58,6 +59,11 @@ add_executable(Chatter
     res/Chatter.rc
 )
 
+# windres does not always track nested includes on incremental builds.
+set_property(SOURCE res/Chatter.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Version.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/Chatter.manifest"
+)
 target_compile_features(Chatter PRIVATE cxx_std_20)
 set_target_properties(Chatter PROPERTIES
     CXX_EXTENSIONS OFF
@@ -124,6 +130,7 @@ add_executable(smoke_test
     src/chat/OpponentTemplate.cpp
     src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp
+    src/net/UsageAnalytics.cpp
     src/ui/RadialPresentation.cpp
     src/ui/WheelEditor.cpp
 )
@@ -154,7 +161,14 @@ endif()
 # These programs use assert for checks and setup; Release builds must run both.
 add_executable(test_smart_rules tools/test_smart_rules.cpp src/chat/SmartChatRules.cpp src/config/Model.cpp)
 add_executable(test_stats_api_payload tools/test_stats_api_payload.cpp src/core/Json.cpp src/core/StringUtil.cpp)
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload)
+add_executable(test_usage_analytics tools/test_usage_analytics.cpp src/net/UsageAnalytics.cpp
+    src/core/Json.cpp src/core/StringUtil.cpp)
+target_compile_definitions(test_usage_analytics PRIVATE BINDLY_USAGE_TEST _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(test_usage_analytics PRIVATE bcrypt)
+foreach(target IN ITEMS Chatter smoke_test)
+    target_link_libraries(${target} PRIVATE winhttp bcrypt)
+endforeach()
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

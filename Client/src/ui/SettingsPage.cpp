@@ -13,6 +13,7 @@
 #include "input/KeyNames.h"
 #include "input/RadialControls.h"
 #include "net/UpdateChecker.h"
+#include "net/UsageAnalytics.h"
 
 namespace chatter::ui {
 
@@ -618,6 +619,20 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     }
   }
   section(L"Diagnostics & backup");
+  Rect usageRow = row(L"Share usage analytics", L"On by default. Turn off here to stop future reports from this PC.", 44);
+  if (!usageRow.empty()) {
+    bool enabled = UsageAnalytics::Get().Enabled();
+    if (ui.Toggle(Hash("settings.usage"), usageRow, &enabled)) ctx.host.SetUsageConsent(enabled);
+    static constexpr wchar_t disclosure[] =
+        L"Bindly periodically sends bindly.org the app version, time open, a random ID for this session and a report number. "
+        L"Counts include radial opens, sends by channel, blocked and aborted attempts, simulations, profile switches, profiles, wheels and slots. "
+        L"It also reports whether a controller or Stats API connected and whether the overlay or mappings were enabled. "
+        L"No chat text, names, account data, logs or persistent IDs. This choice is not included in backups.";
+    const float width = area.w - 10;
+    const float height = ui.Measure(disclosure, FontRole::Small, width, true).height + 4;
+    ui.Text({area.x, y, width, height}, disclosure, {FontRole::Small, theme::kTextDim, Align::Left, false, true, false});
+    y += height + 8;
+  }
   Rect diagRow = row(L"Diagnostics report", L"Copy a sanitized system and configuration summary to clipboard.", 160);
   if (ui.Button(Hash("settings.diag.copy"), diagRow, L"Copy diagnostics")) {
     ctx.host.CopyToClipboard(BuildDiagnosticsReport(ctx));

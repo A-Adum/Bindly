@@ -8,6 +8,7 @@
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "input/KeyNames.h"
+#include "net/UsageAnalytics.h"
 #include "ui/MainWindow.h"
 #include "ui/RadialWindow.h"
 namespace chatter {
@@ -115,6 +116,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   chat_.Start(window_->hwnd());
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
+  window_->RestoreUsageConsent();
   if (restoredBackup || !config_.lastError().empty())
     window_->Toast(restoredBackup ? L"Settings recovered from validated backup; original preserved." :
                    config_.lastError(), ui::ToastKind::Warning);
@@ -134,8 +136,10 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
     DispatchMessageW(&msg);
   }
   hotkeysReady_ = false;
+  window_->ObserveUsage();
   hotkeys_.Shutdown();
   chat_.Stop();
+  UsageAnalytics::Get().Shutdown();
   opponents_.Stop();
   if (config_.dirty() && !config_.SaveNow())
     MessageBoxW(window_->hwnd(), config_.lastError().c_str(), L"Bindly — save failed", MB_ICONERROR);
@@ -235,6 +239,7 @@ void App::SwitchProfile(bool next) {
   config_.MarkDirty();
   RebindHotkeys();
   if (window_) {
+    window_->ObserveUsage();
     window_->Toast(L"Profile: " + profiles[target].name, ui::ToastKind::Info);
     window_->RefreshTrayTooltip();
     window_->RequestRepaint();
