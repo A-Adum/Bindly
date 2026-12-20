@@ -1,0 +1,77 @@
+// Chatter - top level wiring and the message loop.
+#pragma once
+
+#include <windows.h>
+
+#include <memory>
+#include <string>
+
+#include "chat/QuickChatManager.h"
+#include "config/ConfigManager.h"
+#include "config/ProfileManager.h"
+#include "game/RocketLeagueWindow.h"
+#include "game/OpponentContext.h"
+#include "input/HotkeyManager.h"
+#include "net/AuthManager.h"
+#include "net/UpdateChecker.h"
+#include "ui/Host.h"
+
+namespace chatter::ui {
+class MainWindow;
+class RadialWindow;
+}
+
+namespace chatter {
+
+class App {
+ public:
+  App();
+  ~App();
+
+  // Returns the process exit code. Handles single-instance activation.
+  int Run(HINSTANCE instance, const std::wstring& commandLine);
+
+  ConfigManager&      config() { return config_; }
+  ProfileManager&     profiles() { return profiles_; }
+  QuickChatManager&   chat() { return chat_; }
+  HotkeyManager&      hotkeys() { return hotkeys_; }
+  RocketLeagueWindow& game() { return game_; }
+  game::OpponentContext& opponents() { return opponents_; }
+  ui::MainWindow&     window() { return *window_; }
+  ui::RadialWindow*   radialWindow() { return radialWindow_.get(); }
+  net::UpdateChecker& updateChecker() { return updateChecker_; }
+  net::AuthManager& auth() { return auth_; }
+  ui::PageContext     pageContext();
+  // Re-registers every global hotkey from the active profile + the cancel hotkey.
+  // Conflicting binds are skipped and reported so the UI can demand a fix.
+  void RebindHotkeys();
+  void SetMasterEnabled(bool enabled);
+  void RequestQuit();
+  void SwitchProfile(bool next);
+  void OpenRadialMenu(bool preview = false);
+  void CloseRadialMenu();
+  const std::wstring& bindingIssue() const { return bindingIssue_; }
+
+  inline static constexpr wchar_t kAppName[] = L"Bindly";
+  inline static constexpr wchar_t kWindowClass[] = L"Chatter.MainWindow";
+
+ private:
+  void OnHotkey(HotkeyKind kind);
+
+  ConfigManager                       config_;
+  ProfileManager                      profiles_{config_};
+  RocketLeagueWindow                  game_;
+  game::OpponentContext                opponents_;
+  QuickChatManager                    chat_{config_, profiles_, game_, opponents_};
+  HotkeyManager                       hotkeys_;
+  std::unique_ptr<ui::MainWindow>     window_;
+  std::unique_ptr<ui::RadialWindow>   radialWindow_;
+  net::UpdateChecker                  updateChecker_;
+  net::AuthManager                    auth_;
+  HANDLE                              singleInstanceMutex_ = nullptr;
+  bool                                quitting_ = false;
+  std::wstring                        bindingIssue_;
+  bool                                hotkeysReady_ = false;
+};
+
+}  // namespace chatter

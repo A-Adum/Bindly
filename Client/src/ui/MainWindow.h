@@ -1,0 +1,147 @@
+// Chatter - the application shell: borderless dark window, navigation, tray, timers.
+//
+// Painting is strictly event driven. WM_PAINT is the only place a frame is produced, and
+// WM_PAINT produces frames only on demand. Caret/animation/status timers exist only
+// while visible; the debounced save timer is one-shot and also works while hidden.
+#pragma once
+
+#include <windows.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "ui/ControllerOverlay.h"
+#include "ui/Host.h"
+#include "ui/Pages.h"
+#include "ui/Renderer.h"
+#include "ui/Tray.h"
+#include "ui/Ui.h"
+#include "input/ControllerCalibration.h"
+
+namespace chatter {
+class App;
+}
+
+namespace chatter::ui {
+
+class MainWindow : public IAppHost {
+ public:
+  explicit MainWindow(App& app);
+  ~MainWindow() override;
+
+  bool Create(HINSTANCE instance, bool startMinimized);
+  void Destroy();
+  HWND hwnd() const { return hwnd_; }
+
+  void ShowAndFocus();
+  void HideToTray();
+  void ToggleVisible();
+  bool visible() const;
+  bool bindingsSuspended() const;
+  bool onboardingOpen() const { return onboardingOpen_; }
+
+  // Called by App when a background thread posted WM_CHATTER_EVENT.
+  void OnBackgroundEvent(WPARAM tag, LPARAM slotId);
+  void RefreshTrayTooltip();
+
+  // ---- IAppHost ----
+  void   NavigateTo(PageId page) override;
+  PageId currentPage() const override { return page_; }
+  void   EditSlot(uint32_t slotId) override;
+  void   Toast(std::wstring text, ToastKind kind = ToastKind::Info) override;
+  void   RequestRepaint() override;
+  void   ConfigChanged(bool rebindHotkeys) override;
+  void   AppearanceChanged() override;
+  void   BeginBindCapture(std::function<void(bool, Hotkey)> done) override;
+  bool   capturingBind() const override { return capturing_; }
+  void   BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial = {}) override;
+  bool   controllerEditorOpen() const override { return controllerEditorOpen_; }
+  void   ShowOnboarding() override;
+  void   CopyToClipboard(const std::wstring& text) override;
+  void   PreviewRadialMenu() override;
+  bool   placingControllerOverlay() const override { return overlay_.placing(); }
+  void   ToggleControllerPlacement() override;
+  bool   PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
+                  std::wstring* out) override;
+  void   ApplyStartWithWindows(bool enabled) override;
+  bool   startWithWindowsActive() const override;
+
+  static constexpr int kMinWidth = 1000;
+  static constexpr int kMinHeight = 680;
+
+ private:
+  static LRESULT CALLBACK WndProcThunk(HWND, UINT, WPARAM, LPARAM);
+  LRESULT WndProc(HWND, UINT, WPARAM, LPARAM);
+
+  void Paint();
+  void DrawFrame(Context& ui);
+  void DrawHeader(Context& ui, const Rect& r);
+  void DrawSidebar(Context& ui, const Rect& r);
+  void DrawFooter(Context& ui, const Rect& r);
+  void DrawToast(Context& ui, const Rect& body);
+  void DrawControllerEditorModal(Context& ui, const Rect& bounds);
+  void DrawOnboardingModal(Context& ui, const Rect& bounds);
+  void SaveWindowPosition();
+  void UpdateTimers();
+  void ShowTrayMenu();
+  void ApplyDarkFrame();
+  LRESULT HitTestFrame(POINT screenPt);
+  void OnMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+  void OnKeyDown(WPARAM vk);
+  void OnChar(wchar_t ch);
+
+  App&        app_;
+  HWND        hwnd_ = nullptr;
+  HINSTANCE   instance_ = nullptr;
+  Renderer    renderer_;
+  ComPtr<ID2D1DeviceContext5> logoContext_;
+  ComPtr<ID2D1SvgDocument>    logo_;
+  uint64_t                    logoGeneration_ = 0;
+  Context     ui_;
+  InputState  input_;
+  TrayIcon    tray_;
+  ControllerOverlay overlay_;
+  HICON       iconLarge_ = nullptr;
+  HICON       iconSmall_ = nullptr;
+
+  PageId         page_ = PageId::Dashboard;
+  DashboardPage  dashboard_;
+  QuickChatsPage quickChats_;
+  ProfilesPage   profiles_;
+  AccountPage    account_;
+  SettingsPage   settings_;
+  CalibrationPage calibration_;
+  MappingPage     mapping_;
+  TestPage       test_;
+  AboutPage      about_;
+
+  bool         capturing_ = false;
+  std::wstring toastText_;
+  ToastKind    toastKind_ = ToastKind::Info;
+  uint64_t     toastUntilMs_ = 0;
+  bool         caretTimerOn_ = false;
+  bool         animTimerOn_ = false;
+  bool         trackingMouse_ = false;
+  bool         statusTimerOn_ = false;
+  bool         modalDialog_ = false;
+  bool         controllerEditorOpen_ = false;
+  std::function<void(bool, Hotkey)> controllerEditorDone_;
+  uint32_t     controllerEditorChord_ = 0;
+  uint32_t     originalChord_ = 0;
+  int          controllerEditorStyle_ = 0;
+  bool         onboardingOpen_ = false;
+  int          onboardingStep_ = 0;
+  DeadzoneCalibrator onboardingCalibrator_;
+  bool         onboardingTestRan_ = false;
+  bool         paintedTestMode_ = false;
+  bool         painting_ = false;
+  UINT         taskbarCreatedMessage_ = 0;
+  uint64_t     lastLogRevision_ = 0;
+  GameStatus   lastGameStatus_;
+  uint32_t     dpi_ = 96;
+  bool         closing_ = false;
+};
+
+}  // namespace chatter::ui

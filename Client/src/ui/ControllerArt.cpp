@@ -1,0 +1,578 @@
+#include "ui/ControllerArt.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <initializer_list>
+#include <span>
+#include <string_view>
+
+#include "ui/Renderer.h"
+
+namespace chatter::ui {
+namespace {
+
+struct Placement {
+  float x, y, scale;
+};
+
+Placement Fit(D2D1_RECT_F bounds) {
+  const float w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+  const float s = std::min(w / 460, h / 300);
+  return {bounds.left + (w - 460 * s) / 2, bounds.top + (h - 300 * s) / 2, s};
+}
+
+// All positions are button centers. A stick's entire socket is clickable even
+// while the cap moves. Only the PlayStation layout has a touchpad switch.
+enum Label { LT, RT, LB, RB, LS, RS, L2, R2, L1, R1, L3, R3, PS, A, B, X, Y, NoLabel };
+constexpr std::wstring_view kLabels[] = {
+    L"LT", L"RT", L"LB", L"RB", L"LS", L"RS", L"L2", L"R2", L"L1", L"R1", L"L3", L"R3", L"PS",
+    L"A", L"B", L"X", L"Y"};
+
+struct Control {
+  uint32_t bit;
+  float x, y, w, h, radius;
+  Label label = NoLabel;
+
+  D2D1_ROUNDED_RECT Shape(float expand = 0, float drop = 0) const {
+    const float u = w / 2 + expand, v = h / 2 + expand;
+    return D2D1::RoundedRect({x - u, y + drop - v, x + u, y + drop + v}, radius + expand, radius + expand);
+  }
+
+  bool Contains(float px, float py) const {
+    const float dx = std::max(0.0f, std::abs(px - x) - (w / 2 - radius));
+    const float dy = std::max(0.0f, std::abs(py - y) - (h / 2 - radius));
+    return dx * dx + dy * dy <= radius * radius;
+  }
+};
+
+constexpr auto Layout(bool ps) {
+  const float dx = ps ? 96.0f : 161.0f, dy = ps ? 124.0f : 183.0f;
+  const float fx = ps ? 364.0f : 356.0f;
+  const float arm = ps ? 23.0f : 21.5f, corner = ps ? 7.5f : 4.0f;
+  return std::array{
+      Control{Pad::LT, 105, 19, 58, 28, 10, ps ? L2 : LT},
+      Control{Pad::RT, 355, 19, 58, 28, 10, ps ? R2 : RT},
+      Control{Pad::LB, 105, 49, 82, 24, 10, ps ? L1 : LB},
+      Control{Pad::RB, 355, 49, 82, 24, 10, ps ? R1 : RB},
+      Control{Pad::LeftThumb, ps ? 160.0f : 104.0f, ps ? 181.0f : 124.0f, 72, 72, 36, ps ? L3 : LS},
+      Control{Pad::RightThumb, ps ? 300.0f : 299.0f, ps ? 181.0f : 183.0f, 72, 72, 36, ps ? R3 : RS},
+      Control{Pad::DPadUp, dx, dy - arm, 20, 23, corner},
+      Control{Pad::DPadDown, dx, dy + arm, 20, 23, corner},
+      Control{Pad::DPadLeft, dx - arm, dy, 23, 20, corner},
+      Control{Pad::DPadRight, dx + arm, dy, 23, 20, corner},
+      Control{Pad::Y, fx, 92, 32, 32, 16, ps ? NoLabel : Y},
+      Control{Pad::B, fx + 32, 124, 32, 32, 16, ps ? NoLabel : B},
+      Control{Pad::A, fx, 156, 32, 32, 16, ps ? NoLabel : A},
+      Control{Pad::X, fx - 32, 124, 32, 32, 16, ps ? NoLabel : X},
+      ps ? Control{Pad::Back, 143, 83, 19, 30, 9.5f} : Control{Pad::Back, 192, 125, 28, 28, 14},
+      ps ? Control{Pad::Start, 317, 83, 19, 30, 9.5f} : Control{Pad::Start, 268, 125, 28, 28, 14},
+      ps ? Control{Pad::Guide, 230, 168, 31, 31, 15.5f, PS} : Control{Pad::Guide, 230, 90, 38, 38, 19},
+      ps ? Control{Pad::Misc1, 230, 201, 36, 16, 8} : Control{Pad::Misc1, 230, 155, 38, 23, 11.5f},
+      Control{Pad::Touchpad, 230, 89, 134, 61, 11}};
+}
+
+std::span<const Control> Buttons(bool ps) {
+  static constexpr auto xbox = Layout(false), dual = Layout(true);
+  return ps ? std::span<const Control>(dual) : std::span<const Control>(xbox).first(xbox.size() - 1);
+}
+
+// The symmetric outlines are specified only from the top center to the
+// bottom center. Reverse the control points to trace the other half.
+bool Path(ID2D1Factory* factory, ComPtr<ID2D1PathGeometry>& path, D2D1_POINT_2F start,
+          std::initializer_list<D2D1_BEZIER_SEGMENT> curves, bool symmetric = true) {
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) return false;
+  sink->BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddBeziers(curves.begin(), static_cast<UINT32>(curves.size()));
+  if (symmetric) {
+    const auto mirror = [start](D2D1_POINT_2F p) { return D2D1::Point2F(2 * start.x - p.x, p.y); };
+    for (auto it = curves.end(); it != curves.begin();) {
+      --it;
+      const auto end = it == curves.begin() ? start : (it - 1)->point3;
+      sink->AddBezier({mirror(it->point2), mirror(it->point1), mirror(end)});
+    }
+  }
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  return SUCCEEDED(sink->Close());
+}
+
+// Controller-space artwork. Each print has a base layer and a highlight. Keep the
+// strongest shapes on the handles, clear of the moving caps and face buttons.
+struct ShellPrint {
+  ShellDesign design = ShellDesign::Clean;
+  ComPtr<ID2D1PathGeometry> base, accent;
+
+  static void Pattern(ID2D1GeometrySink* sink, ShellDesign design, bool highlight) {
+    if (design == ShellDesign::Circuit) sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+    for (int side = 0; side < 2; ++side) {
+      auto at = [side](float x, float y) { return D2D1::Point2F(side ? 460 - x : x, y); };
+      auto polygon = [&](std::initializer_list<D2D1_POINT_2F> points) {
+        sink->BeginFigure(*points.begin(), D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLines(points.begin() + 1, static_cast<UINT32>(points.size() - 1));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+      };
+      switch (design) {
+        case ShellDesign::Racing: {
+          const float offset = highlight ? 29 : 0, width = highlight ? 5 : 22;
+          const float x = 196 - offset;
+          polygon({at(x, 40), at(x-width, 40), at(x-150-width, 300), at(x-150, 300)});
+          break;
+        }
+        case ShellDesign::Bolt: {
+          const float x = highlight ? 0 : 6;
+          polygon({at(142+x, 133), at(81+x, 200), at(105+x, 194), at(24+x, 286),
+                   at(61+x, 222), at(39+x, 227)});
+          polygon({at(41+x, 151), at(82+x, 62), at(109+x, 45), at(66+x, 108),
+                   at(79+x, 104)});
+          break;
+        }
+        case ShellDesign::Circuit: {
+          // Chamfered traces with round solder pads, drawn as filled paths.
+          for (int i = 0; i < 4; ++i) {
+            const float x = 29 + 14.0f*i, y = 194 + 10.0f*i, end = 265 - 9.0f*i;
+            const float bend = 42 - 6.0f*i, tip = 108 + 6.0f*i;
+            const float w = highlight ? 1.6f : 3.6f;
+            polygon({at(x-w, end), at(x-w, y-w/2), at(x+bend-w/2, y-bend-w),
+                     at(tip, y-bend-w), at(tip, y-bend+w), at(x+bend+w/2, y-bend+w),
+                     at(x+w, y+w/2), at(x+w, end)});
+            const float r = highlight ? 5 : 7;
+            sink->BeginFigure(at(x-r, end), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddBezier({at(x-r, end-1.33f*r), at(x+r, end-1.33f*r), at(x+r, end)});
+            sink->AddBezier({at(x+r, end+1.33f*r), at(x-r, end+1.33f*r), at(x-r, end)});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          }
+          break;
+        }
+        case ShellDesign::Hex: {
+          for (int row = 0; row < 11; ++row) {
+            for (int col = 0; col < 5; ++col) {
+              if (highlight && (row * 3 + col * 2 + side) % 7 != 0) continue;
+              const float x = 14 + col * 27.7f + (row % 2) * 13.85f, y = 58 + row * 24.0f;
+              auto cell = [&](float r) {
+                const float d = r * 0.866f;
+                polygon({at(x,y-r), at(x+d,y-r/2), at(x+d,y+r/2),
+                         at(x,y+r), at(x-d,y+r/2), at(x-d,y-r/2)});
+              };
+              cell(15.7f);
+              if (!highlight) cell(13.5f);  // Alternate fill leaves the center open.
+            }
+          }
+          break;
+        }
+        case ShellDesign::Topo: {
+          for (int i = -2; i < 12; ++i) {
+            if ((i % 4 == 0) != highlight) continue;
+            const float x = 13.0f*i, w = highlight ? 4.2f : 2;
+            sink->BeginFigure(at(x-56, 302), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddBezier({at(x-60, 231), at(x+39, 265), at(x+18, 177)});
+            sink->AddBezier({at(x-4, 87), at(x+112, 144), at(x+84, 34)});
+            sink->AddLine(at(x+84+w, 34));
+            sink->AddBezier({at(x+112+w, 144), at(x-4+w, 87), at(x+18+w, 177)});
+            sink->AddBezier({at(x+39+w, 265), at(x-60+w, 231), at(x-56+w, 302)});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          }
+          break;
+        }
+        case ShellDesign::Camo: {
+          // Staggered digital camo patches; coalesce adjacent pixels into strips.
+          constexpr const char* rows[] = {"001112220010", "110012001111", "120000011222", "222011110020",
+                                          "010011222200", "011100022001", "002211000111", "102222110000"};
+          for (int row = 0; row < 19; ++row) {
+            const char* cells = rows[(row + side * 3) % std::size(rows)];
+            const float y = 48 + row * 13.0f;
+            const float shift = ((row / 8 + side) % 2) * 26.0f;
+            for (int start = 0, end; start < 12; start = end) {
+              end = start + 1;
+              while (end < 12 && cells[end] == cells[start]) ++end;
+              if (cells[start] != (highlight ? '2' : '1')) continue;
+              const float x = start * 13 - shift, right = end * 13 - shift;
+              polygon({at(x,y), at(right,y), at(right,y+13), at(x,y+13)});
+            }
+          }
+          break;
+        }
+        case ShellDesign::Nova: {
+          constexpr D2D1_POINT_2F stars[] = {{39,235},{80,194},{63,152},{121,73},{64,258},
+              {29,205},{88,231},{109,173},{52,183},{146,94},{92,65},{25,251},{45,137},{155,65}};
+          for (size_t i = 0; i < std::size(stars); ++i) {
+            if ((i < 4) != highlight) continue;
+            const float x = stars[i].x, y = stars[i].y + (side && i % 2 ? 8 : 0);
+            const float r = highlight ? (i == 0 ? 21.0f : 14.0f) : (i % 2 ? 7.0f : 4.0f);
+            const float d = r * 0.22f;
+            polygon({at(x,y-r), at(x+d,y-d), at(x+r*.8f,y), at(x+d,y+d),
+                     at(x,y+r), at(x-d,y+d), at(x-r*.8f,y), at(x-d,y-d)});
+          }
+          break;
+        }
+        default: break;
+      }
+    }
+  }
+
+  bool Prepare(ID2D1PathGeometry* shell, ShellDesign next) {
+    if (next == design || next == ShellDesign::Clean || next == ShellDesign::Pulse ||
+        next == ShellDesign::Ghost) return true;
+    ComPtr<ID2D1Factory> factory;
+    shell->GetFactory(factory.put());
+    // Intersect once when switching prints, not on each analog input or tint change.
+    for (bool highlight : {false, true}) {
+      auto& clipped = highlight ? accent : base;
+      ComPtr<ID2D1PathGeometry> ink;
+      ComPtr<ID2D1GeometrySink> sink;
+      if (FAILED(factory->CreatePathGeometry(ink.put())) || FAILED(ink->Open(sink.put()))) return false;
+      Pattern(sink.get(), next, highlight);
+      if (FAILED(sink->Close()) || FAILED(factory->CreatePathGeometry(clipped.put())) ||
+          FAILED(clipped->Open(sink.put())) ||
+          FAILED(shell->CombineWithGeometry(ink.get(), D2D1_COMBINE_MODE_INTERSECT, nullptr, sink.get())) ||
+          FAILED(sink->Close())) return false;
+    }
+    design = next;
+    return true;
+  }
+};
+
+enum Finish { Shell, Trim, Key, Shoulder, CenterKey, Rubber, Dish, Selected, Live, FinishCount };
+struct Tones {
+  uint32_t top, middle, bottom;
+  bool operator==(const Tones&) const = default;
+};
+
+uint32_t Mix(uint32_t a, uint32_t b, int percent) {
+  uint32_t result = 0;
+  for (int shift : {0, 8, 16}) {
+    const auto x = (a >> shift) & 255, y = (b >> shift) & 255;
+    result |= ((x * (100 - percent) + y * percent + 50) / 100) << shift;
+  }
+  return result;
+}
+
+bool Light(uint32_t rgb) {
+  return (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114 >= 145000;
+}
+
+uint32_t Contrast(uint32_t rgb) { return Light(rgb) ? 0x101523 : 0xF8FAFF; }
+
+Tones Bevel(uint32_t color) {
+  return {Mix(color, 0xFFFFFF, 16), color, Mix(color, 0x030710, 28)};
+}
+
+constexpr uint32_t kHover = 0x51BAFF;
+constexpr uint32_t kDpad = Pad::DPadLeft | Pad::DPadUp | Pad::DPadRight | Pad::DPadDown;
+constexpr uint32_t kFace = Pad::A | Pad::B | Pad::X | Pad::Y;
+
+struct State {
+  bool selected, held, hovered;
+  Finish Surface(Finish idle) const { return selected ? Selected : held ? Live : idle; }
+};
+
+}  // namespace
+
+struct ControllerArt::Resources {
+  ComPtr<ID2D1RenderTarget> rt;
+  ComPtr<ID2D1SolidColorBrush> solid;
+  ComPtr<ID2D1LinearGradientBrush> shades[FinishCount];
+  ComPtr<IDWriteTextLayout> labels[NoLabel];
+  ComPtr<ID2D1PathGeometry> xbox, grip, dual, inset, guide;
+  ShellPrint prints[2];
+  ControllerColors palette{};
+  Tones tones[FinishCount]{};
+
+  bool ApplyColors(const ControllerColors& next) {
+    if (shades[Shell] && palette == next) return true;
+    const Tones materials[FinishCount] = {
+        {next.shell, Mix(next.shell, next.fade, Light(next.shell) ? 30 : 50), next.fade},
+        Bevel(next.trim), Bevel(next.buttons), Bevel(next.shoulders), Bevel(next.center),
+        Bevel(Mix(next.sticks, 0xCED9ED, 16)),
+        {Mix(next.sticks, 0, 36), next.sticks, Mix(next.sticks, 0xFFFFFF, 10)},
+        Bevel(next.selected), Bevel(next.live)};
+    for (int i = 0; i < FinishCount; ++i) {
+      const auto& t = materials[i];
+      if (shades[i] && tones[i] == t) continue;
+      const D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(t.top)}, {0.5f, D2D1::ColorF(t.middle)},
+                                          {1, D2D1::ColorF(t.bottom)}};
+      ComPtr<ID2D1GradientStopCollection> colors;
+      if (FAILED(rt->CreateGradientStopCollection(stops, 3, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, colors.put())) ||
+          FAILED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0,0}, {0,1}),
+                                               colors.get(), shades[i].put()))) return false;
+      tones[i] = t;
+    }
+    palette = next;
+    return true;
+  }
+
+  bool Create(ID2D1RenderTarget* target, IDWriteFactory* dw) {
+    // Hold the target identity so a replacement cannot reuse its address.
+    target->AddRef();
+    *rt.put() = target;
+    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0u), solid.put()))) return false;
+    ComPtr<IDWriteTextFormat> font;
+    if (FAILED(dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                    DWRITE_FONT_STRETCH_NORMAL, 13, L"en-us", font.put())) ||
+        FAILED(font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
+        FAILED(font->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER))) return false;
+    for (int i = 0; i < NoLabel; ++i) {
+      const auto text = kLabels[i];
+      const auto n = static_cast<UINT32>(text.size());
+      if (FAILED(dw->CreateTextLayout(text.data(), n, font.get(), 48, 32, labels[i].put()))) return false;
+      if (i >= A && FAILED(labels[i]->SetFontSize(20, {0, n}))) return false;
+    }
+
+    ComPtr<ID2D1Factory> factory;
+    rt->GetFactory(factory.put());
+    return Path(factory.get(), xbox, {230,65}, {
+        {{186,65}, {143,53}, {105,56}}, {{68,58}, {50,78}, {36,118}},
+        {{18,169}, {5,223}, {10,257}}, {{13,277}, {24,291}, {43,291}},
+        {{79,291}, {100,250}, {127,235}}, {{145,225}, {175,225}, {230,225}}}) &&
+      Path(factory.get(), grip, {41,115}, {
+        {{23,167}, {10,221}, {14,256}}, {{17,277}, {28,287}, {43,287}},
+        {{49,287}, {55,286}, {61,282}}, {{52,251}, {74,221}, {71,194}},
+        {{68,165}, {42,163}, {41,115}}}, false) &&
+      Path(factory.get(), dual, {230,54}, {
+        {{185,54}, {158,57}, {104,54}}, {{64,54}, {46,74}, {31,125}},
+        {{14,180}, {4,230}, {13,264}}, {{18,284}, {29,292}, {42,292}},
+        {{72,292}, {92,246}, {115,222}}, {{126,210}, {131,224}, {160,225}},
+        {{189,226}, {196,222}, {230,222}}}) &&
+      Path(factory.get(), inset, {230,55}, {
+        {{209,55}, {176,56}, {154,57}}, {{157,82}, {165,105}, {154,117}},
+        {{142,141}, {119,141}, {107,164}}, {{94,191}, {101,239}, {50,288}},
+        {{79,279}, {95,237}, {115,219}}, {{126,208}, {140,222}, {161,223}},
+        {{182,224}, {206,220}, {230,220}}}) &&
+      Path(factory.get(), guide, {230,82}, {
+        {{226,80}, {222,79}, {219,80}}, {{222,81}, {225,84}, {227,86}},
+        {{222,92}, {218,98}, {219,101}}, {{221,97}, {226,93}, {230,90}}});
+  }
+
+  ID2D1Brush* Ink(uint32_t rgb, float alpha = 1) {
+    solid->SetColor(D2D1::ColorF(rgb, alpha));
+    return solid.get();
+  }
+
+  ID2D1Brush* Shade(Finish finish, float top, float bottom) {
+    auto* brush = shades[finish].get();
+    brush->SetStartPoint({0, top});
+    brush->SetEndPoint({0, bottom});
+    return brush;
+  }
+
+  void Text(Label label, float x, float y, uint32_t rgb) {
+    rt->DrawTextLayout({x - 24, y - 16.5f}, labels[label].get(), Ink(rgb), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+  }
+
+  void DrawPrint(bool ps) {
+    const auto& print = prints[ps];
+    if (palette.design != print.design || !print.base) return;
+    const auto design = palette.design;
+    const bool shadow = design == ShellDesign::Bolt || design == ShellDesign::Camo || design == ShellDesign::Circuit;
+    const float opacity = design == ShellDesign::Racing ? 0.72f : design == ShellDesign::Nova ? 0.8f : 0.44f;
+    rt->FillGeometry(print.base.get(), Ink(shadow ? 0x040714 : palette.lights, opacity));
+    rt->FillGeometry(print.accent.get(), Ink(palette.lights, design == ShellDesign::Camo ? 0.52f : 0.94f));
+  }
+
+  void Body(bool ps, const D2D1_MATRIX_3X2_F& placement) {
+    auto* shell = ps ? dual.get() : xbox.get();
+    const bool ghost = palette.design == ShellDesign::Ghost;
+    if (!ghost) {
+      // Shoulder housings extend behind the shell, joining both rows of switches.
+      for (float x : {105.0f, 355.0f}) {
+        rt->FillRoundedRectangle(D2D1::RoundedRect({x-32, 17, x+32, 87}, 17, 17), Ink(0x080B12));
+      }
+    }
+    rt->DrawGeometry(shell, Ink(0x03050A, 0.85f), 6);
+    if (ghost) {
+      rt->DrawGeometry(shell, Ink(palette.lights, 0.22f), 9);
+      rt->DrawGeometry(shell, Ink(palette.lights), 3);
+      return;
+    }
+    rt->FillGeometry(shell, Shade(Shell, 53, 292));
+    if (palette.design == ShellDesign::Racing) DrawPrint(ps);
+    rt->DrawGeometry(shell, Ink(Mix(palette.shell, 0xFFFFFF, 30)), 1.4f);
+    if (ps) {
+      rt->DrawGeometry(inset.get(), Ink(palette.lights, 0.7f), 2.5f);
+      rt->FillGeometry(inset.get(), Shade(Trim, 55, 267));
+      if (palette.design != ShellDesign::Racing) DrawPrint(ps);
+      // Edge lighting, speaker grille and player indicator.
+      for (float x : {160.5f, 299.5f}) {
+        const auto bar = D2D1::RoundedRect({x-1.5f, 67, x+1.5f, 112}, 1.5f, 1.5f);
+        rt->DrawRoundedRectangle(bar, Ink(palette.lights, 0.38f), 5);
+        rt->FillRoundedRectangle(bar, Ink(palette.lights));
+      }
+      for (int row = 0; row < 3; ++row) {
+        const int count = 9 - row;
+        for (int i = 0; i < count; ++i) {
+          rt->FillEllipse({{230 + 5.0f*i - 2.5f*(count-1), 132 + 5.0f*row}, 1.55f, 1.55f}, Ink(0x02040A));
+        }
+      }
+      rt->FillRoundedRectangle(D2D1::RoundedRect({222, 124, 238, 126}, 1, 1), Ink(palette.lights));
+    } else {
+      for (int side = 0; side < 2; ++side) {
+        if (side) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, {230,0}) * placement);
+        rt->FillGeometry(grip.get(), Shade(Trim, 118, 288));
+        rt->DrawGeometry(grip.get(), Ink(palette.lights, 0.5f), 1.2f);
+      }
+      rt->SetTransform(placement);
+      if (palette.design != ShellDesign::Racing) DrawPrint(ps);
+      const D2D1_ELLIPSE dish{{161,183}, 37, 37};
+      rt->DrawEllipse(dish, Ink(0x676D7B), 2);
+      rt->FillEllipse(dish, Shade(Key, 220, 147));
+      rt->FillRectangle({150,172,172,194}, Ink(palette.buttons));
+    }
+    if (palette.design == ShellDesign::Pulse) {
+      for (float side : {-1.0f, 1.0f}) {
+        for (int i = 0; i < 3; ++i) {
+          const float x = 230 + side * (166 + 6 * i), y = 199 + 18.0f * i;
+          auto* brush = Ink(palette.lights, 0.94f - 0.22f * i);
+          rt->DrawLine({x - side * 22, y + 7}, {x, y}, brush, 5);
+          rt->DrawLine({x - side, y}, {x + side * 15, y + 16}, brush, 5);
+        }
+      }
+    }
+  }
+
+  void Stick(const Control& c, State state, float ax, float ay) {
+    const float length2 = ax*ax + ay*ay;
+    const float travel = length2 > 1 ? 10 / std::sqrt(length2) : 10;
+    const float x = c.x + travel*ax, y = c.y + travel*ay;
+    const D2D1_ELLIPSE well{{c.x,c.y}, 36, 36}, cap{{x,y}, 25, 25}, dish{{x,y}, 19, 19};
+    rt->DrawEllipse(well, Ink(0x080A10), 4);
+    rt->FillEllipse(well, Ink(0x101421));
+    rt->DrawEllipse(well, Ink(state.held ? palette.live : state.selected ? palette.selected : palette.lights),
+                    state.held ? 3 : 1.5f);
+    rt->FillEllipse({{x,y+2}, 26, 26}, Ink(0x000000, 0.6f));
+    rt->FillEllipse(cap, Shade(Rubber, y-25, y+25));
+    rt->DrawEllipse(cap, Ink(0xA9B4C7, 0.6f));
+    rt->FillEllipse(dish, Shade(state.Surface(Dish), y-19, y+19));
+    rt->DrawEllipse(dish, Ink(0x090B11, 0.8f), 1.3f);
+    Text(c.label, x, y, Contrast(tones[state.Surface(Dish)].middle));
+  }
+
+  void Symbol(const Control& c, bool ps, uint32_t color) {
+    const float x = c.x, y = c.y;
+    const auto line = [&](float x1, float y1, float x2, float y2, float width = 1.7f) {
+      rt->DrawLine({x+x1,y+y1}, {x+x2,y+y2}, Ink(color), width);
+    };
+    if (c.bit & kDpad) {
+      const float u = c.bit == Pad::DPadLeft ? -1.0f : c.bit == Pad::DPadRight ? 1.0f : 0;
+      const float v = c.bit == Pad::DPadUp ? -1.0f : c.bit == Pad::DPadDown ? 1.0f : 0;
+      line(-2*u + 4*v, -2*v - 4*u, 2.5f*u, 2.5f*v, 2);
+      line(-2*u - 4*v, -2*v + 4*u, 2.5f*u, 2.5f*v, 2);
+    } else if (c.bit & kFace) {
+      switch (c.bit) {
+        case Pad::A: line(-5,-5,5,5,2.5f); line(-5,5,5,-5,2.5f); break;
+        case Pad::B: rt->DrawEllipse({{x,y}, 6.5f, 6.5f}, Ink(color), 2.3f); break;
+        case Pad::X: rt->DrawRectangle({x-5.5f,y-5.5f,x+5.5f,y+5.5f}, Ink(color), 2.2f); break;
+        case Pad::Y: line(-7,5,7,5,2); line(-6.3f,5,0,-6.5f,2); line(6.3f,5,0,-6.5f,2); break;
+      }
+    } else if (c.bit == Pad::Guide) {
+      rt->FillGeometry(guide.get(), Ink(color));
+    } else if (c.bit == Pad::Start) {
+      const float w = ps ? 4.5f : 6;
+      for (float t : {-4.0f, 0.0f, 4.0f}) line(-w,t,w,t);
+    } else if (c.bit == Pad::Back) {
+      if (ps) {
+        line(-5,-3,-3,3); line(0,-5,0,2); line(5,-3,3,3);
+      } else {
+        rt->DrawRectangle({x-6,y-5,x+2,y+2}, Ink(color), 1.5f);
+        rt->DrawRectangle({x-2,y-2,x+6,y+5}, Ink(color), 1.5f);
+      }
+    } else if (c.bit == Pad::Misc1) {
+      if (ps) {
+        rt->DrawRoundedRectangle(D2D1::RoundedRect({x-2,y-5,x+2,y+1}, 2, 2), Ink(color), 1.25f);
+        line(-4,0,-2,3,1.25f); line(-2,3,2,3,1.25f); line(2,3,4,0,1.25f);
+        line(0,3,0,5,1.25f); line(-5,-5,5,5,1.6f);
+      } else {
+        line(-6,0,-6,5); line(-6,5,6,5); line(6,5,6,0);
+        line(0,2,0,-6); line(-4,-2,0,-6); line(0,-6,4,-2);
+      }
+    } else if (c.bit == Pad::Touchpad) {
+      // A restrained tactile index along the lower edge of the pad.
+      for (int i = -4; i <= 4; ++i) {
+        rt->FillEllipse({{x+i*4.0f,y+20}, 0.9f, 0.9f}, Ink(color, 0.65f));
+      }
+    }
+  }
+
+  void Button(const Control& c, bool ps, State state, const ControllerDiagnostics& input) {
+    if (state.hovered) rt->DrawRoundedRectangle(c.Shape(3), Ink(kHover), 2.5f);
+    if (c.bit == Pad::LeftThumb || c.bit == Pad::RightThumb) {
+      const bool left = c.bit == Pad::LeftThumb;
+      Stick(c, state, left ? input.leftX : input.rightX, left ? input.leftY : input.rightY);
+      return;
+    }
+    const bool trigger = c.bit == Pad::LT || c.bit == Pad::RT;
+    const bool center = c.bit == (ps ? Pad::Touchpad : Pad::Guide);
+    const Finish finish = state.Surface(center ? CenterKey : (c.bit & (kDpad | kFace)) ? Key : Shoulder);
+    const uint32_t surface = tones[finish].middle;
+    const bool light = Light(surface);
+    const auto key = c.Shape();
+    rt->FillRoundedRectangle(c.Shape(1.6f, 1), Ink(light && ps ? 0x58647B : 0x070911, 0.92f));
+    rt->FillRoundedRectangle(key, Shade(finish, key.rect.top, key.rect.bottom));
+    const uint32_t edge = state.held ? palette.live : Mix(surface, 0xFFFFFF, 32);
+    rt->DrawRoundedRectangle(key, Ink(edge), state.held ? 2.5f : 1);
+    if (state.hovered) rt->FillRoundedRectangle(key, Ink(kHover, 0.13f));
+
+    uint32_t color = Contrast(surface);
+    if (finish == Key && palette.classicIcons) {
+      switch (c.bit) {
+        case Pad::A: color = light ? (ps ? 0x245FB9 : 0x16752D) : (ps ? 0x63AAFF : 0x79ED61); break;
+        case Pad::B: color = light ? 0xB72039 : 0xFF6672; break;
+        case Pad::X: color = light ? (ps ? 0x953B96 : 0x245FB9) : (ps ? 0xED92FF : 0x52B0FF); break;
+        case Pad::Y: color = light ? (ps ? 0x007565 : 0x905600) : (ps ? 0x52E9C0 : 0xFFCF42); break;
+      }
+    }
+    if (c.label != NoLabel) Text(c.label, c.x, c.y - (trigger ? 2 : 0), color);
+    else Symbol(c, ps, color);
+    if (trigger) {
+      const int raw = c.bit == Pad::LT ? input.rawLt : input.rawRt;
+      const float width = 38 * std::max(raw, 0) / 32767.0f;
+      const float x = c.x-19, y = c.y+8;
+      rt->FillRoundedRectangle(D2D1::RoundedRect({x,y-1.5f,x+38,y+1.5f}, 1.5f, 1.5f), Ink(0x090E18, 0.75f));
+      if (width > 0) rt->FillRectangle({x,y-1.5f,x+width,y+1.5f}, Ink(palette.live));
+    }
+  }
+};
+
+ControllerArt::ControllerArt() = default;
+ControllerArt::~ControllerArt() = default;
+ControllerArt::ControllerArt(ControllerArt&&) noexcept = default;
+ControllerArt& ControllerArt::operator=(ControllerArt&&) noexcept = default;
+
+uint32_t ControllerArt::HitTest(D2D1_RECT_F bounds, int style, float x, float y) {
+  const auto fit = Fit(bounds);
+  if (fit.scale <= 0) return Pad::None;
+  const float px = (x-fit.x) / fit.scale, py = (y-fit.y) / fit.scale;
+  for (const auto& c : Buttons(style == 1)) if (c.Contains(px, py)) return c.bit;
+  return Pad::None;
+}
+
+bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F bounds, int style,
+                         const ControllerColors& colors, const ControllerDiagnostics& input,
+                         uint32_t selected, uint32_t hovered) {
+  const auto fit = Fit(bounds);
+  if (!rt || !dw || fit.scale <= 0) return false;
+  if (!resources_ || resources_->rt.get() != rt) {
+    auto resources = std::make_unique<Resources>();
+    if (!resources->Create(rt, dw)) return false;
+    resources_ = std::move(resources);
+  }
+  const bool ps = style == 1;
+  auto* shell = ps ? resources_->dual.get() : resources_->xbox.get();
+  if (!resources_->ApplyColors(colors) || !resources_->prints[ps].Prepare(shell, colors.design)) {
+    resources_.reset();
+    return false;
+  }
+  D2D1_MATRIX_3X2_F saved;
+  rt->GetTransform(&saved);
+  const auto placement = D2D1::Matrix3x2F::Scale(fit.scale, fit.scale) *
+                         D2D1::Matrix3x2F::Translation(fit.x, fit.y) * saved;
+  rt->SetTransform(placement);
+  resources_->Body(ps, placement);
+  for (const auto& c : Buttons(ps)) {
+    const State state{(selected & c.bit) != 0, (input.buttons & c.bit) != 0, (hovered & c.bit) != 0};
+    resources_->Button(c, ps, state, input);
+  }
+  rt->SetTransform(saved);
+  return true;
+}
+
+}  // namespace chatter::ui

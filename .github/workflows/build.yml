@@ -1,5 +1,3 @@
-# Builds the single static Chatter.exe on every push. Pushing a `v*` tag also
-# publishes it as a GitHub Release, which is what the in-app update checker reads.
 name: Build
 
 on:
@@ -10,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   SDL_VERSION: 2.30.12
@@ -19,68 +17,103 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Check tag matches app version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          grep -q "currentVersion = L\"${version}\"" src/net/UpdateChecker.h || {
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match currentVersion in src/net/UpdateChecker.h"
-            exit 1
-          }
-
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         id: msys2
         with:
           msystem: UCRT64
           update: false
-          path-type: inherit
           install: mingw-w64-ucrt-x86_64-gcc
-
       - name: Put MinGW first on PATH
-        shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
-
-      - name: Fetch SDL2 static library
+      - name: Fetch pinned SDL2 static library
         shell: bash
+        working-directory: Client
         run: |
-          curl -sSLf -o sdl.tgz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL2-devel-${SDL_VERSION}-mingw.tar.gz"
+          curl -fsSL -o sdl.tgz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL2-devel-${SDL_VERSION}-mingw.tar.gz"
           echo "${SDL_SHA256}  sdl.tgz" | sha256sum -c -
           tar -xzf sdl.tgz "SDL2-${SDL_VERSION}/x86_64-w64-mingw32/lib/libSDL2.a"
           mkdir -p third_party/sdl2/lib
           mv "SDL2-${SDL_VERSION}/x86_64-w64-mingw32/lib/libSDL2.a" third_party/sdl2/lib/
-
-      - name: Build Chatter.exe
-        shell: cmd
-        run: call build-mingw.bat
-
-      - name: Run smoke tests
-        shell: bash
+      - name: Configure Release
+        run: cmake -S Client -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ -DCMAKE_RC_COMPILER=windres
+      - name: Compile executable and test programs
+        run: cmake --build build --parallel 4
+      - name: Stage only the portable executable
+        run: cmake --install build --prefix package
+      - name: Check version and launch on a clean profile
         run: |
-          g++ -std=c++20 -O2 -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
-            -D_WIN32_WINNT=0x0A00 -I src -I res -I third_party/sdl2/include \
-            tools/smoke_test.cpp src/core/*.cpp src/config/*.cpp src/input/*.cpp \
-            src/game/RocketLeagueWindow.cpp src/game/OpponentContext.cpp \
-            src/chat/QuickChatManager.cpp src/chat/OpponentTemplate.cpp src/chat/SmartChatRules.cpp src/chat/VariantSelector.cpp \
-            src/ui/RadialPresentation.cpp src/ui/WheelEditor.cpp \
-            third_party/sdl2/lib/libSDL2.a -o build/smoke_test.exe \
-            -municode -static -static-libgcc -static-libstdc++ \
-            -ld2d1 -ldwrite -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi \
-            -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid -lwinmm -limm32 \
-            -loleaut32 -lversion -lsetupapi -ldinput8 -lwininet -lcrypt32 -ldbghelp -lws2_32
-          build/smoke_test.exe
-
-      - uses: actions/upload-artifact@v4
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
+          ./Client/tools/verify-release.ps1 -Executable package/Chatter.exe -Tag $tag -Launch
+      - name: Run release tests with assertions enabled
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Chatter
-          path: build/Chatter.exe
+          name: unsigned-windows-x64
+          path: package/Chatter.exe
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
+  sign:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    environment: signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-windows-x64
+          path: package
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign and timestamp using Microsoft Artifact Signing
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\package\Chatter.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-windows-x64
+          path: package/Chatter.exe
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-windows-x64
+          path: package
+      - name: Require trusted Authenticode and checksum the signed binary
+        run: |
+          ./Client/tools/verify-release.ps1 -Executable package/Chatter.exe -Tag $env:GITHUB_REF_NAME -RequireSignature
+          $sha = (Get-FileHash package/Chatter.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path package/Chatter.exe.sha256 -Value "$sha  Chatter.exe" -Encoding ascii
+      - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" build/Chatter.exe --title "Chatter ${GITHUB_REF_NAME#v}" --generate-notes
+        run: |
+          gh release create $env:GITHUB_REF_NAME --verify-tag --repo $env:GITHUB_REPOSITORY --title "Bindly $env:GITHUB_REF_NAME" --notes-file RELEASE.md package/Chatter.exe package/Chatter.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt

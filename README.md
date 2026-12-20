@@ -1,10 +1,10 @@
 ![Bindly — Custom quick chat for Rocket League](.github/bindly.svg)
 
 <p align="center">
-  <a href="https://github.com/A-Adum/ChatPad/releases/latest"><strong>Download for Windows</strong></a> &nbsp; · &nbsp;
-  <a href="https://a-adum.github.io/#demo">Try the wheel</a> &nbsp; · &nbsp;
-  <a href="https://a-adum.github.io/#packs">Get chat packs</a> &nbsp; · &nbsp;
-  <a href="https://github.com/A-Adum/ChatPad/issues">Report an issue</a>
+  <a href="https://github.com/A-Adum/Bindly/releases"><strong>Windows releases</strong></a> &nbsp; · &nbsp;
+  <a href="https://bindly.org/#demo">Try the wheel</a> &nbsp; · &nbsp;
+  <a href="https://bindly.org/community.html">Get chat packs</a> &nbsp; · &nbsp;
+  <a href="https://github.com/A-Adum/Bindly/issues">Report an issue</a>
 </p>
 
 ## Hold, aim, release
@@ -17,27 +17,49 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. Run **`Chatter.exe`** from the [latest release](https://github.com/A-Adum/ChatPad/releases/latest) on Windows 10 or 11. No installer or BakkesMod required.
-2. In **Settings**, choose a wheel button. The default is the PlayStation touchpad click. On Xbox or Switch, pick another button or chord.
+1. Get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases) on Windows 10 or 11 x64. For 1.2.0 and newer, check the [signature and checksum](RELEASE.md#install-or-update). No installer or BakkesMod required.
+2. Pick a wheel button in first-run setup. The default is the PlayStation touchpad click. On Xbox or Switch, pick another button or chord.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
 
-Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files.
+In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+
+Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
+
+Settings and profiles are local. Updates query GitHub. Enabling the game's Stats API can send opponents' public player IDs to `mmr.kmdw.dev` for rank lookups. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
 <details>
 <summary><strong>Build from source</strong></summary>
 
-Use C++20 on Windows. Run the build script from the folder containing `CMakeLists.txt`. Place the matching [SDL 2.30.12](https://github.com/libsdl-org/SDL/releases/tag/release-2.30.12) library in `third_party\sdl2\lib\` first.
+Run the commands below inside `Client` on Windows x64. Place the matching [SDL 2.30.12](https://github.com/libsdl-org/SDL/releases/tag/release-2.30.12) library in `Client\third_party\sdl2\lib\` first. The repository includes the headers, not the compiled library.
 
 | Toolchain | SDL library | Command |
 | --- | --- | --- |
 | MinGW-w64 GCC 13+ | `libSDL2.a` from the x86_64 MinGW package | `build-mingw.bat` |
 | Visual Studio 2022 + CMake | `SDL2.lib` for x64 | `build-msvc.bat` |
 
-The MinGW build produces `build\Chatter.exe`. GitHub Actions builds and runs the smoke tests on pushes to `main` and on pull requests.
+The MinGW script produces `Client\build\Chatter.exe`. To run the release checks with CMake 3.20+ and Ninja on the MinGW toolchain:
+
+```powershell
+cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ -DCMAKE_RC_COMPILER=windres
+cmake --build build/ci --parallel
+ctest --test-dir build/ci --output-on-failure --no-tests=error
+./tools/verify-release.ps1 -Executable build/ci/Chatter.exe
+```
+
+GitHub Actions also launches the packaged executable on a fresh Windows runner. CI artifacts are unsigned test builds, not releases.
+
+</details>
+
+<details>
+<summary><strong>Publishing a signed release</strong></summary>
+
+Configure a GitHub environment named `signing`, restrict it to release tags and require reviewer approval. Set up [Microsoft Artifact Signing with OIDC](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md) for `repo:A-Adum/Bindly:environment:signing`. Assign the signer role only on the public-trust certificate profile. Set environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `SIGNING_ENDPOINT`, `SIGNING_ACCOUNT` and `SIGNING_PROFILE` in GitHub's environment settings. Never commit a certificate private key.
+
+Update `Client/src/app/Version.h`, `Client/CMakeLists.txt`, `Client/res/Chatter.manifest` and `RELEASE.md` together. After the main build passes, push the matching `vMAJOR.MINOR.PATCH` tag on that commit. The tag workflow verifies the version, runs tests, signs, verifies trust and timestamp, then publishes the executable, its SHA-256 and license files. Missing signing credentials block publication.
 
 </details>
 
 ---
 
-MIT License · Independent project, not affiliated with Psyonix or Epic Games.
+[MIT License](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt) · Independent project, not affiliated with Psyonix or Epic Games.

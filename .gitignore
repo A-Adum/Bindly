@@ -1,23 +1,21 @@
+# Separate projects and deployment bundles, not part of the desktop distribution.
+/Web/
+/Bot/
+/*.zip
 /build/
 /build-*/
 
-/.vs/
-/.cache/
-/CMakeUserPresets.json
-CMakeCache.txt
-CMakeFiles/
-cmake_install.cmake
-*.user
-*.suo
-*.obj
-*.o
-*.res
-*.pdb
-*.ilk
-*.idb
-*.tlog
-*.exe
-*.dll
-*.a
-*.lib
+# Local credentials, session data and diagnostic dumps.
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.dmp
+auth.dat*
+config.json
+config.json.bak
+config.corrupt-*.json
 *.log
