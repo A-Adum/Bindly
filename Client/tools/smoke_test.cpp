@@ -1520,12 +1520,13 @@ void TestVariantPreviewLock() {
 
 void TestRadialControlConflicts() {
   std::cout << "[Test] Radial control conflicts...\n";
+  const Settings defaults;
   RadialControlSet shipped;
-  shipped.activationIsGamepad = true;
-  shipped.activation = Pad::Touchpad;
-  shipped.nextWheel = Pad::RB | Pad::RT;
-  shipped.prevWheel = Pad::LB | Pad::LT;
-  shipped.confirm = 0;
+  shipped.activationIsGamepad = defaults.radialHotkey.isGamepad();
+  shipped.activation = defaults.radialHotkey.gamepadButtons;
+  shipped.nextWheel = defaults.radialNextWheelButtons;
+  shipped.prevWheel = defaults.radialPrevWheelButtons;
+  shipped.confirm = defaults.radialConfirmButtons;
   shipped.multiplePages = true;
   assert(ValidateRadialControls(shipped) == RadialControlIssue::None);
 
@@ -2371,14 +2372,14 @@ void TestGamepadSystem() {
 
   // -------------------------------------------------------------
   // M. Chord release while unrelated button held (e.g. RT throttle)
-  // Configured: Touchpad (RadialMenu)
-  // Input: RT held, Touchpad down -> resolves Touchpad
-  //        Touchpad released while RT still held -> transitions to Held (not stuck in Resolved)
-  //        Touchpad pressed again while RT still held -> resolves Touchpad again!
+  // Releasing and pressing the wheel button again must work without lifting RT.
   // -------------------------------------------------------------
   {
+    const Settings defaults;
     GamepadMatcher matcher({
-      {Pad::Touchpad, HotkeyKind::RadialMenu}
+      {defaults.radialHotkey.gamepadButtons, HotkeyKind::RadialMenu},
+      {defaults.nextProfileHotkey.gamepadButtons, HotkeyKind::NextProfile},
+      {defaults.prevProfileHotkey.gamepadButtons, HotkeyKind::PrevProfile}
     });
     GamepadStateMachine sm(50);
     auto t0 = std::chrono::steady_clock::now();
@@ -2388,22 +2389,20 @@ void TestGamepadSystem() {
     assert(!ev1.fired);
     assert(sm.state() == GamepadInputState::Held);
 
-    // 2. While RT held, Touchpad pressed -> resolves Touchpad binding
-    auto ev2 = sm.Update(Pad::RT | Pad::Touchpad, t0 + std::chrono::milliseconds(20), matcher);
+    auto ev2 = sm.Update(Pad::RT | Pad::LeftThumb, t0 + std::chrono::milliseconds(20), matcher);
     assert(ev2.fired);
-    assert(ev2.binding.buttons == Pad::Touchpad);
+    assert(ev2.binding.buttons == Pad::LeftThumb);
     assert(sm.state() == GamepadInputState::Resolved);
 
-    // 3. Touchpad released, but RT remains held!
+    // Release only the stick click.
     auto ev3 = sm.Update(Pad::RT, t0 + std::chrono::milliseconds(200), matcher);
     assert(!ev3.fired);
     // State MUST NOT remain stuck in Resolved: it transitions to Held!
     assert(sm.state() == GamepadInputState::Held);
 
-    // 4. While RT still held, Touchpad pressed again -> fires Touchpad again!
-    auto ev4 = sm.Update(Pad::RT | Pad::Touchpad, t0 + std::chrono::milliseconds(400), matcher);
+    auto ev4 = sm.Update(Pad::RT | Pad::LeftThumb, t0 + std::chrono::milliseconds(400), matcher);
     assert(ev4.fired);
-    assert(ev4.binding.buttons == Pad::Touchpad);
+    assert(ev4.binding.buttons == Pad::LeftThumb);
     assert(sm.state() == GamepadInputState::Resolved);
 
     // 5. Release all -> Idle

@@ -316,7 +316,7 @@ struct Settings {
   Hotkey cancelHotkey{0x58 /*X*/, Mod::Ctrl | Mod::Shift};
   Hotkey nextProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::RB};
   Hotkey prevProfileHotkey{InputDevice::Gamepad, 0, 0, Pad::Back | Pad::LB};
-  Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::Touchpad};
+  Hotkey radialHotkey{InputDevice::Gamepad, 0, 0, Pad::LeftThumb};
   bool   enableRadialMenu = true;
   RadialTuning radial{};           // selection tuning (deadzones, hysteresis, stick)
   // Wheel navigation is a *set* of buttons, not a chord: any listed button acts. 0
