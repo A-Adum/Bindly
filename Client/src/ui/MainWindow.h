@@ -13,6 +13,7 @@
 #include <string>
 
 #include "ui/ControllerOverlay.h"
+#include "ui/ControllerTextures.h"
 #include "ui/Host.h"
 #include "ui/Pages.h"
 #include "ui/Renderer.h"
@@ -66,7 +67,9 @@ class MainWindow : public IAppHost {
   bool   placingControllerOverlay() const override { return overlay_.placing(); }
   void   ToggleControllerPlacement() override;
   bool   PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
-                  std::wstring* out) override;
+                  std::wstring* out, FileKind kind) override;
+  ControllerTextures& controllerTextures() override { return textures_; }
+  void   BrowseCommunity() override;
   void   SetUsageConsent(bool enabled) override;
   void   ApplyStartWithWindows(bool enabled) override;
   bool   startWithWindowsActive() const override;
@@ -106,6 +109,7 @@ class MainWindow : public IAppHost {
   Context     ui_;
   InputState  input_;
   TrayIcon    tray_;
+  ControllerTextures textures_;
   ControllerOverlay overlay_;
   HICON       iconLarge_ = nullptr;
   HICON       iconSmall_ = nullptr;

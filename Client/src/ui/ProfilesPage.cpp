@@ -299,6 +299,10 @@ void ProfilesPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       }
     }
   }
+  if (ui.Button(Hash("profiles.community"), toolbar.CutRight(174), L"Browse community",
+                {.variant = ButtonVariant::Outline, .icon = icon::kOpen,
+                 .tooltip = L"Find approved chat packs and controller skins on bindly.org."}))
+    ctx.host.BrowseCommunity();
   area.CutTop(18);
   enum class Action { None, Activate, Duplicate, Rename, Delete, Export };
   Action action = Action::None;

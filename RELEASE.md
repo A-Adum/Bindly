@@ -1,9 +1,15 @@
-# Bindly 1.2.2 for Windows x64
+# Bindly 1.3.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
-**Join Discord** is now in the sidebar, below **Preview wheel**. It opens the [Bindly Discord](https://discord.gg/P55K2KwMmy) in your browser. Complete verification in **#verify** to access guides, shared chat packs and private support tickets. Joining is optional.
+## What's new
+
+- **Controller skins:** Choose Xbox or PlayStation, then **Controller → Import skin**. A still PNG up to 2048 × 2048 and 4 MiB appears in the controller preview, binding editor and live overlay. Each layout remembers its own image locally. **Remove skin** restores the built-in design without deleting the original download.
+- **Community library:** Click **Browse community** in Controller or Profiles to [preview and download approved packs and skins](https://bindly.org/community#market). Submit your own work with `/market submit` on [Discord](https://discord.gg/P55K2KwMmy). Every version needs staff approval. Use `/market report` with the item ID to flag a download.
+- **Wheel controls:** New setups use the left-stick click (LS / L3). Hold to open, tilt to select, release to send. Updates keep your existing binding. See [Xbox and Switch wheel setup](https://bindly.org/docs/troubleshooting#controller-wheel).
+
+## Privacy
 
 **Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 

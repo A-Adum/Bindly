@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "config/Serialize.h"
 #include "core/StringUtil.h"
 #include "input/KeyNames.h"
 #include "input/RadialSelection.h"
+#include "ui/ControllerTextures.h"
 #include "ui/RadialPresentation.h"
 
 namespace chatter::ui {
@@ -23,7 +25,7 @@ constexpr float kCardPad = 14.0f;
 constexpr float kSectionH = 34.0f;
 constexpr float kCardGap = 14.0f;
 constexpr float kOverlayCardH = 204.0f;
-constexpr float kSkinCardH = 264.0f;
+constexpr float kSkinCardH = 310.0f;
 constexpr float kDeviceCardH = 82.0f;
 constexpr float kDeviceRowH = 22.0f;
 constexpr float kStickCardH = 216.0f;
@@ -68,6 +70,32 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   ui.Panel(area);
   area = area.inset(14, 12);
 
+  auto& textures = ctx.host.controllerTextures();
+  const auto& image = textures.Get(style);
+  Rect files = area.CutTop(34);
+  if (ui.Button(Hash("skin.community"), files.CutRight(174), L"Browse community",
+                {.variant = ButtonVariant::Outline, .icon = icon::kOpen,
+                 .tooltip = L"Find approved chat packs and controller skins on bindly.org."}))
+    ctx.host.BrowseCommunity();
+  if (ui.Button(Hash("skin.import"), files.CutLeft(128), L"Import skin",
+                {.variant = ButtonVariant::Primary, .enabled = !textures.busy(), .icon = icon::kImport,
+                 .tooltip = L"Choose a PNG up to 2048 × 2048 pixels and 4 MiB. Wide images work best."})) {
+    std::wstring path;
+    if (ctx.host.PickFile(false, L"Import controller skin", L"", &path, FileKind::SkinPng))
+      textures.Import(style, std::move(path));
+  }
+  files.CutLeft(8);
+  if (ui.Button(Hash("skin.remove"), files.CutLeft(108), L"Remove skin",
+                {.enabled = !textures.busy() && (image.pixels || image.unreadable),
+                 .tooltip = L"Remove this style’s local image. The original download stays untouched."}))
+    textures.Remove(style);
+  files.CutLeft(12);
+  const wchar_t* status = textures.busy() ? L"Loading skin…" : image.unreadable ? L"Unreadable PNG. Import another." :
+      image.pixels ? (style ? L"PlayStation skin · Saved locally" : L"Xbox skin · Saved locally") :
+                     (style ? L"PlayStation · PNG up to 4 MiB" : L"Xbox · PNG up to 4 MiB");
+  ui.Text(files, status, {FontRole::Small, image.unreadable ? theme::kWarning : theme::kTextDim});
+  area.CutTop(12);
+
   Rect tiles = area.CutTop(54);
   constexpr int count = static_cast<int>(std::size(kControllerFinishes)) + 2;
   const float tileW = (tiles.w + 8) / count;
@@ -108,8 +136,12 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   Rect designRow = area.CutTop(30);
   ui.Text(designRow.CutLeft(86), L"Shell design", {FontRole::SmallStrong, theme::kTextDim});
   int design = static_cast<int>(skin.Colors(style).design);
-  if (ui.Segmented(Hash("skin.design"), designRow, &design, patterns))
+  if (image.pixels) {
+    ui.Text(designRow, L"Imported PNG · Remove skin to use a built-in design. Colors still apply to controls and trim.",
+            {FontRole::Small, theme::kTextDim});
+  } else if (ui.Segmented(Hash("skin.design"), designRow, &design, patterns)) {
     edit().design = static_cast<ShellDesign>(design);
+  }
   Rect caption = area.CutTop(32);
   bool icons = skin.Colors(style).classicIcons;
   if (ui.Checkbox(Hash("skin.icons"), caption.CutRight(146).centeredV(26), &icons, L"Classic face colors"))
@@ -243,7 +275,7 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect options = overlay.inset(16, 14);
   Rect preview = options.CutRight(std::min(290.0f, options.w * 0.39f));
   const int style = settings.controllerNamingStyle;
-  ui.Controller(preview, style, settings.controllerSkins[style].Colors(style), diag);
+  ui.Controller(preview, style, settings.controllerSkins[style].Colors(style), ctx.host.controllerTextures().Get(style), diag);
   options.CutRight(20);
   Rect enabled = ui.FieldRow(options.CutTop(44), L"Show over Rocket League",
       L"Live inputs, only while the game is focused.", 42);

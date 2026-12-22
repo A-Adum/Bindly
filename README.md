@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/A-Adum/Bindly/releases"><strong>Windows releases</strong></a> &nbsp; · &nbsp;
   <a href="https://bindly.org/#demo">Try the wheel</a> &nbsp; · &nbsp;
-  <a href="https://bindly.org/community.html">Get chat packs</a> &nbsp; · &nbsp;
+  <a href="https://bindly.org/community#market">Community packs and skins</a> &nbsp; · &nbsp;
   <a href="https://discord.gg/P55K2KwMmy">Join Discord</a> &nbsp; · &nbsp;
   <a href="https://github.com/A-Adum/Bindly/issues">Report an issue</a>
 </p>
@@ -18,12 +18,14 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.2.2 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.3.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
 
 In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+
+Choose **Browse community** in **Controller** or **Profiles**. Import a downloaded PNG with **Controller → Import skin**, or a `.chatterpack.json` with **Profiles → Import pack**. Xbox and PlayStation keep separate skin images on this PC. On Discord, `/market submit` sends original work to moderators and `/market report` flags an existing upload.
 
 Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 

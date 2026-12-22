@@ -150,7 +150,13 @@ bool FileExists(const std::wstring& path) {
   return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* error) {
+  if (!ReadBinaryFile(path, utf8Out, kMaxFileBytes, error)) return false;
+  if (ValidateText(utf8Out, error)) return true;
   utf8Out.clear();
+  return false;
+}
+bool ReadBinaryFile(const std::wstring& path, std::string& bytes, size_t maxBytes, std::wstring* error) {
+  bytes.clear();
   if (error) error->clear();
   if (path.empty() || path.find(L'\0') != path.npos)
     return Fail(error, L"Invalid file path", ERROR_INVALID_NAME);
@@ -158,11 +164,11 @@ bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* 
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
   if (!file.valid()) return Fail(error, L"Cannot open file for reading");
   if (GetFileType(file.handle) != FILE_TYPE_DISK)
-    return Fail(error, L"Configuration is not a disk file", ERROR_INVALID_HANDLE);
+    return Fail(error, L"Not a disk file", ERROR_INVALID_HANDLE);
   LARGE_INTEGER size{};
   if (!GetFileSizeEx(file.handle, &size)) return Fail(error, L"Cannot determine file size");
-  if (size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) > kMaxFileBytes)
-    return Fail(error, L"Configuration exceeds the 16 MiB limit", ERROR_FILE_TOO_LARGE);
+  if (size.QuadPart < 0 || static_cast<uint64_t>(size.QuadPart) > maxBytes)
+    return Fail(error, L"File exceeds the size limit", ERROR_FILE_TOO_LARGE);
   std::string text(static_cast<size_t>(size.QuadPart), '\0');
   size_t offset = 0;
   while (offset < text.size()) {
@@ -173,8 +179,7 @@ bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* 
     if (!received) return Fail(error, L"File ended before all bytes could be read", ERROR_HANDLE_EOF);
     offset += received;
   }
-  if (!ValidateText(text, error)) return false;
-  utf8Out = std::move(text);
+  bytes = std::move(text);
   return true;
 }
 bool WriteTextFile(const std::wstring& path, std::string_view utf8, std::wstring* error) {
@@ -186,8 +191,7 @@ bool WriteTextFile(const std::wstring& path, std::string_view utf8, std::wstring
   if (!WriteAndFlush(file.handle, utf8, error)) return false;
   return file.close() ? true : Fail(error, L"Cannot close written file");
 }
-bool WriteTextFileAtomic(const std::wstring& path, std::string_view utf8, std::wstring* error) {
-  if (!ValidateText(utf8, error)) return false;
+static bool WriteAtomic(const std::wstring& path, std::string_view bytes, bool keepBackup, std::wstring* error) {
   if (path.empty() || path.find(L'\0') != path.npos) return Fail(error, L"Invalid file path", ERROR_INVALID_NAME);
   std::lock_guard lock(writeMutex);
   std::wstring temporary;
@@ -203,7 +207,7 @@ bool WriteTextFileAtomic(const std::wstring& path, std::string_view utf8, std::w
   }
   if (handle == INVALID_HANDLE_VALUE) return Fail(error, L"Cannot create unique temporary file", ERROR_FILE_EXISTS);
   FileHandle file(handle);
-  if (!WriteAndFlush(file.handle, utf8, error)) {
+  if (!WriteAndFlush(file.handle, bytes, error)) {
     file.close();
     DeleteFileW(temporary.c_str());
     return false;
@@ -212,6 +216,11 @@ bool WriteTextFileAtomic(const std::wstring& path, std::string_view utf8, std::w
     const DWORD code = GetLastError();
     DeleteFileW(temporary.c_str());
     return Fail(error, L"Cannot close temporary file", code);
+  }
+  if (!keepBackup) {
+    if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(temporary.c_str());
+    return false;
   }
   const std::wstring backup = path + L".bak";
   if (ReplaceFileW(path.c_str(), temporary.c_str(), backup.c_str(), 0, nullptr, nullptr)) return true;
@@ -223,5 +232,11 @@ bool WriteTextFileAtomic(const std::wstring& path, std::string_view utf8, std::w
   }
   DeleteFileW(temporary.c_str());
   return Fail(error, L"Cannot atomically replace file; previous file or backup retained", code);
+}
+bool WriteTextFileAtomic(const std::wstring& path, std::string_view utf8, std::wstring* error) {
+  return ValidateText(utf8, error) && WriteAtomic(path, utf8, true, error);
+}
+bool WriteBinaryFileAtomic(const std::wstring& path, std::string_view bytes) {
+  return WriteAtomic(path, bytes, false, nullptr);
 }
 }  // namespace chatter

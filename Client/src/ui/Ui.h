@@ -180,7 +180,7 @@ class Context {
     if (rt_) wheel_.Draw(rt_, x, y, radius, sectors);
   }
   // A non-null selection turns the live preview into an editable chord.
-  void Controller(const Rect& area, int style, const ControllerColors& colors,
+  void Controller(const Rect& area, int style, const ControllerColors& colors, const ControllerTexture& texture,
                   const ControllerDiagnostics& input, uint32_t* selection = nullptr);
   // Ring progress indicator, t in [0,1]; used for the cooldown badge.
   void Ring(float cx, float cy, float radius, float thickness, float t,

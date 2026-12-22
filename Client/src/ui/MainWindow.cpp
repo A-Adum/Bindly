@@ -116,19 +116,24 @@ ComPtr<ID2D1SvgDocument> LoadLogo(HINSTANCE instance, ID2D1DeviceContext5* conte
 
 std::wstring StartupCommand() { return L"\"" + ExecutablePath() + L"\" --startup"; }
 
-// Configuration can roam or be restored from someone else's backup. Consent cannot.
-std::wstring UsageConsentPath(bool createDirectory) {
+// Neither usage consent nor imported artwork should roam with settings or backups.
+std::wstring LocalDirectory() {
   PWSTR local = nullptr;
   const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
   std::wstring directory;
   if (SUCCEEDED(result) && local) directory = std::wstring(local) + L"\\Bindly";
   CoTaskMemFree(local);
+  return directory;
+}
+
+std::wstring UsageConsentPath(bool createDirectory) {
+  const auto directory = LocalDirectory();
   if (directory.empty() || (createDirectory && !EnsureDirectory(directory))) return {};
   return directory + L"\\usage-consent.txt";
 }
 }
 
-MainWindow::MainWindow(App& app) : app_(app), overlay_(app) {}
+MainWindow::MainWindow(App& app) : app_(app), textures_(LocalDirectory()), overlay_(app) {}
 MainWindow::~MainWindow() { Destroy(); }
 
 bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
@@ -188,6 +193,7 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
   overlay_.Sync();
   if (s.firstRun) ShowOnboarding();
   if (s.firstRun || !startMinimized || !trayCreated) ShowAndFocus();
+  UpdateTimers();
   return true;
 }
 
@@ -370,8 +376,14 @@ void MainWindow::BeginBindCapture(std::function<void(bool, Hotkey)> done) {
   RequestRepaint();
 }
 
+void MainWindow::BrowseCommunity() {
+  constexpr wchar_t market[] = L"https://bindly.org/community#market";
+  if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", market, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+    Toast(std::wstring(L"Could not open your browser. Visit ") + market, ToastKind::Error);
+}
+
 bool MainWindow::PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
-                          std::wstring* out) {
+                          std::wstring* out, FileKind kind) {
   if (!out || modalDialog_) return false;
   app_.hotkeys().CancelCapture();
   app_.chat().CancelCurrent(false);
@@ -387,9 +399,11 @@ bool MainWindow::PickFile(bool save, const wchar_t* title, const std::wstring& s
     dialog->GetOptions(&flags);
     dialog->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                        (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
-    const COMDLG_FILTERSPEC filters[] = {{L"Bindly profile (*.json)", L"*.json"}};
-    dialog->SetFileTypes(1, filters);
-    dialog->SetDefaultExtension(L"json");
+    const bool png = kind == FileKind::SkinPng;
+    const COMDLG_FILTERSPEC filter = png ? COMDLG_FILTERSPEC{L"Controller skin (*.png)", L"*.png"}
+                                       : COMDLG_FILTERSPEC{L"Bindly profile (*.json)", L"*.json"};
+    dialog->SetFileTypes(1, &filter);
+    dialog->SetDefaultExtension(png ? L"png" : L"json");
     dialog->SetTitle(title ? title : (save ? L"Export profile" : L"Import profile"));
     if (!suggestedName.empty()) dialog->SetFileName(suggestedName.c_str());
     hr = dialog->Show(hwnd_);
@@ -537,7 +551,8 @@ void MainWindow::UpdateTimers() {
   // as an in-flight message; it reuses this timer rather than owning one.
   const bool liveController = (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
-  update(kAnimTimer, shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ || capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending()), animTimerOn_, 33);
+  update(kAnimTimer, textures_.busy() || (shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
+      capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending())), animTimerOn_, 33);
   update(kStatusTimer, shown || UsageAnalytics::Get().Enabled(), statusTimerOn_, 1000);
 }
 
@@ -834,7 +849,7 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   ui.FillCircle(hint.x + 5, hint.cy(), 4, Rgb(colors.live));
   ui.Text(hint.CutLeft(80).insetLTRB(17, 0, 0, 0), L"Live", Style(FontRole::SmallStrong));
   ui.Text(hint, L"Click buttons to add or remove them.", Style(FontRole::Small, theme::kTextDim, Align::Right));
-  ui.Controller(canvas, controllerEditorStyle_, colors, input, &controllerEditorChord_);
+  ui.Controller(canvas, controllerEditorStyle_, colors, textures_.Get(controllerEditorStyle_), input, &controllerEditorChord_);
 
   // Right Column: Current Chord & Presets
   ui.SectionLabel(rightCol.CutTop(24.0f), L"Current chord");
@@ -1344,6 +1359,13 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       break;
     case WM_TIMER:
+      if (wParam == kAnimTimer && textures_.busy()) {
+        std::wstring error;
+        if (textures_.Poll(error)) {
+          if (error.empty()) overlay_.Sync();
+          else Toast(std::move(error), ToastKind::Error);
+        }
+      }
       if (wParam == kSaveTimer) {
         KillTimer(hwnd, kSaveTimer);
         if (app_.config().dirty() && !app_.config().SaveNow()) Toast(app_.config().lastError(), ToastKind::Error);

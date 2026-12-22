@@ -7,6 +7,7 @@
 #include <span>
 #include <string_view>
 
+#include "ui/ControllerTextures.h"
 #include "ui/Renderer.h"
 
 namespace chatter::ui {
@@ -275,8 +276,29 @@ struct ControllerArt::Resources {
   ComPtr<IDWriteTextLayout> labels[NoLabel];
   ComPtr<ID2D1PathGeometry> xbox, grip, dual, inset, guide;
   ShellPrint prints[2];
+  ComPtr<ID2D1BitmapBrush> images[2];
+  uint64_t imageRevisions[2]{};
   ControllerColors palette{};
   Tones tones[FinishCount]{};
+
+  void ApplyTexture(bool ps, const ControllerTexture& texture) {
+    if (texture.revision == imageRevisions[ps]) return;
+    auto& image = images[ps];
+    image.reset();
+    imageRevisions[ps] = texture.revision;
+    if (!texture.pixels) return;
+
+    // Bitmap brushes are target-bound. Upload once, then let the same shell
+    // geometry that paints the factory finish clip a centered cover crop.
+    const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    ComPtr<ID2D1Bitmap> bitmap;
+    if (FAILED(rt->CreateBitmap({texture.width, texture.height}, texture.pixels.get(), 4 * texture.width,
+                                D2D1::BitmapProperties(format, 96, 96), bitmap.put())) ||
+        FAILED(rt->CreateBitmapBrush(bitmap.get(), image.put()))) return;
+    const float scale = std::max(444.0f / texture.width, 240.0f / texture.height);
+    image->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+        D2D1::Matrix3x2F::Translation(230 - texture.width * scale / 2, 173 - texture.height * scale / 2));
+  }
 
   bool ApplyColors(const ControllerColors& next) {
     if (shades[Shell] && palette == next) return true;
@@ -371,7 +393,8 @@ struct ControllerArt::Resources {
 
   void Body(bool ps, const D2D1_MATRIX_3X2_F& placement) {
     auto* shell = ps ? dual.get() : xbox.get();
-    const bool ghost = palette.design == ShellDesign::Ghost;
+    const auto design = images[ps] ? ShellDesign::Clean : palette.design;
+    const bool ghost = design == ShellDesign::Ghost;
     if (!ghost) {
       // Shoulder housings extend behind the shell, joining both rows of switches.
       for (float x : {105.0f, 355.0f}) {
@@ -385,12 +408,14 @@ struct ControllerArt::Resources {
       return;
     }
     rt->FillGeometry(shell, Shade(Shell, 53, 292));
-    if (palette.design == ShellDesign::Racing) DrawPrint(ps);
+    if (images[ps]) rt->FillGeometry(shell, images[ps].get());
+    else if (design == ShellDesign::Racing) DrawPrint(ps);
     rt->DrawGeometry(shell, Ink(Mix(palette.shell, 0xFFFFFF, 30)), 1.4f);
+    shades[Trim]->SetOpacity(images[ps] ? 0.65f : 1.0f);
     if (ps) {
       rt->DrawGeometry(inset.get(), Ink(palette.lights, 0.7f), 2.5f);
       rt->FillGeometry(inset.get(), Shade(Trim, 55, 267));
-      if (palette.design != ShellDesign::Racing) DrawPrint(ps);
+      if (!images[ps] && design != ShellDesign::Racing) DrawPrint(ps);
       // Edge lighting, speaker grille and player indicator.
       for (float x : {160.5f, 299.5f}) {
         const auto bar = D2D1::RoundedRect({x-1.5f, 67, x+1.5f, 112}, 1.5f, 1.5f);
@@ -411,13 +436,13 @@ struct ControllerArt::Resources {
         rt->DrawGeometry(grip.get(), Ink(palette.lights, 0.5f), 1.2f);
       }
       rt->SetTransform(placement);
-      if (palette.design != ShellDesign::Racing) DrawPrint(ps);
+      if (!images[ps] && design != ShellDesign::Racing) DrawPrint(ps);
       const D2D1_ELLIPSE dish{{161,183}, 37, 37};
       rt->DrawEllipse(dish, Ink(0x676D7B), 2);
       rt->FillEllipse(dish, Shade(Key, 220, 147));
       rt->FillRectangle({150,172,172,194}, Ink(palette.buttons));
     }
-    if (palette.design == ShellDesign::Pulse) {
+    if (design == ShellDesign::Pulse) {
       for (float side : {-1.0f, 1.0f}) {
         for (int i = 0; i < 3; ++i) {
           const float x = 230 + side * (166 + 6 * i), y = 199 + 18.0f * i;
@@ -546,7 +571,8 @@ uint32_t ControllerArt::HitTest(D2D1_RECT_F bounds, int style, float x, float y)
 }
 
 bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F bounds, int style,
-                         const ControllerColors& colors, const ControllerDiagnostics& input,
+                         const ControllerColors& colors, const ControllerTexture& texture,
+                         const ControllerDiagnostics& input,
                          uint32_t selected, uint32_t hovered) {
   const auto fit = Fit(bounds);
   if (!rt || !dw || fit.scale <= 0) return false;
@@ -557,7 +583,9 @@ bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F 
   }
   const bool ps = style == 1;
   auto* shell = ps ? resources_->dual.get() : resources_->xbox.get();
-  if (!resources_->ApplyColors(colors) || !resources_->prints[ps].Prepare(shell, colors.design)) {
+  resources_->ApplyTexture(ps, texture);
+  if (!resources_->ApplyColors(colors) ||
+      (!resources_->images[ps] && !resources_->prints[ps].Prepare(shell, colors.design))) {
     resources_.reset();
     return false;
   }

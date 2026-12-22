@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.2.2 LANGUAGES CXX RC)
+project(Chatter VERSION 1.3.0 LANGUAGES CXX RC)
 
 enable_testing()
 
@@ -40,6 +40,7 @@ add_executable(Chatter
     src/net/UsageAnalytics.cpp
     src/ui/RadialWindow.cpp
     src/ui/ControllerArt.cpp
+    src/ui/ControllerTextures.cpp
     src/ui/ControllerOverlay.cpp
     src/ui/RadialPresentation.cpp
     src/ui/WheelEditor.cpp
@@ -70,6 +71,7 @@ set_target_properties(Chatter PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
 target_include_directories(Chatter PRIVATE src res third_party/sdl2/include)
+target_link_libraries(Chatter PRIVATE windowscodecs)
 target_compile_definitions(Chatter PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
@@ -159,6 +161,13 @@ elseif(MSVC)
 endif()
 
 # These programs use assert for checks and setup; Release builds must run both.
+add_executable(test_controller_textures tools/test_controller_textures.cpp
+    src/ui/ControllerTextures.cpp src/ui/ControllerArt.cpp src/core/PathUtil.cpp)
+target_compile_definitions(test_controller_textures PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(test_controller_textures PRIVATE windowscodecs ole32 shell32 uuid d2d1 dwrite)
+if(MINGW)
+    target_link_options(test_controller_textures PRIVATE -static -pthread)
+endif()
 add_executable(test_smart_rules tools/test_smart_rules.cpp src/chat/SmartChatRules.cpp src/config/Model.cpp)
 add_executable(test_stats_api_payload tools/test_stats_api_payload.cpp src/core/Json.cpp src/core/StringUtil.cpp)
 add_executable(test_usage_analytics tools/test_usage_analytics.cpp src/net/UsageAnalytics.cpp
@@ -168,7 +177,7 @@ target_link_libraries(test_usage_analytics PRIVATE bcrypt)
 foreach(target IN ITEMS Chatter smoke_test)
     target_link_libraries(${target} PRIVATE winhttp bcrypt)
 endforeach()
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics)
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics test_controller_textures)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

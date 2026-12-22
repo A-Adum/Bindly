@@ -8,6 +8,8 @@
 
 namespace chatter::ui {
 
+struct ControllerTexture;
+
 // Each window keeps its own target-bound artwork. HitTest takes coordinates in
 // the same space as bounds, before the render target's current transform.
 class ControllerArt {
@@ -18,7 +20,7 @@ class ControllerArt {
   ControllerArt& operator=(ControllerArt&&) noexcept;
 
   bool Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F bounds, int style,
-            const ControllerColors& colors, const ControllerDiagnostics& input,
+            const ControllerColors& colors, const ControllerTexture& texture, const ControllerDiagnostics& input,
             uint32_t selected = 0, uint32_t hovered = 0);
   static uint32_t HitTest(D2D1_RECT_F bounds, int style, float x, float y);
 

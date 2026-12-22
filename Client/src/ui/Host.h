@@ -20,6 +20,8 @@ namespace chatter::ui {
 enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Mapping, Count };
 
 enum class ToastKind { Info, Success, Warning, Error };
+enum class FileKind { Json, SkinPng };
+class ControllerTextures;
 
 class IAppHost {
  public:
@@ -60,7 +62,9 @@ class IAppHost {
   virtual void ToggleControllerPlacement() = 0;
   // Common file dialog. Returns false when the user cancelled.
   virtual bool PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
-                        std::wstring* out) = 0;
+                        std::wstring* out, FileKind kind = FileKind::Json) = 0;
+  virtual ControllerTextures& controllerTextures() = 0;
+  virtual void BrowseCommunity() = 0;
 
   virtual void SetUsageConsent(bool enabled) = 0;
   virtual void ApplyStartWithWindows(bool enabled) = 0;

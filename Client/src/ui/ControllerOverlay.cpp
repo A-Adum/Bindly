@@ -53,6 +53,7 @@ struct ControllerOverlay::Surface {
     int width, height, padTop, padHeight, barTop, style;
     AppTheme theme;
     ControllerColors colors;
+    uint64_t textureRevision;
     Hit hover = Hit::None;
     Hit pressed = Hit::None;
 
@@ -159,7 +160,8 @@ struct ControllerOverlay::Surface {
     }
   }
 
-  bool Present(HWND hwnd, POINT position, const Frame& next, ControllerDiagnostics&& pad) {
+  bool Present(HWND hwnd, POINT position, const Frame& next, const ControllerTexture& texture,
+               ControllerDiagnostics&& pad) {
     if (frame == next && SameInput(input, pad, next.width)) {
       if (position.x == origin.x && position.y == origin.y) return true;
       if (!SetWindowPos(hwnd, nullptr, position.x, position.y, 0, 0,
@@ -173,7 +175,7 @@ struct ControllerOverlay::Surface {
         brush->SetColor(WithAlpha(theme::kBackground, .55f));
         target->FillRoundedRectangle(D2D1::RoundedRect(Box(bounds), 12, 12), brush.get());
       }
-      const bool drawn = art.Draw(target.get(), write.get(), Box(bounds), next.style, next.colors, pad);
+      const bool drawn = art.Draw(target.get(), write.get(), Box(bounds), next.style, next.colors, texture, pad);
       if (next.barTop >= 0) Toolbar(next);
       if (FAILED(target->EndDraw()) || !drawn) return false;
 
@@ -336,8 +338,9 @@ bool ControllerOverlay::Refresh() {
   const int bar = placing_ ? (above ? 0 : height + extra - kBarHeight) : -1;
   POINT position{area.left + dx, area.top + dy - top};
   const int style = settings.controllerNamingStyle;
+  const auto& texture = app_.window().controllerTextures().Get(style);
   Surface::Frame frame{width, height + extra, top, height, bar, style, settings.appTheme,
-                       settings.controllerSkins[style].Colors(style)};
+                       settings.controllerSkins[style].Colors(style), texture.revision};
   if (hasCursor) {
     const Hit hover = frame.HitTest({cursor.x - position.x, cursor.y - position.y});
     if (hover == Hit::Done || hover == Hit::Cancel) {
@@ -349,7 +352,7 @@ bool ControllerOverlay::Refresh() {
     surface_ = std::make_unique<Surface>();
     if (!surface_->Initialize(frame)) return false;
   }
-  if (!surface_->Present(hwnd_, position, frame, app_.hotkeys().GamepadDiagnostics())) return false;
+  if (!surface_->Present(hwnd_, position, frame, texture, app_.hotkeys().GamepadDiagnostics())) return false;
   if (!IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   return true;
 }

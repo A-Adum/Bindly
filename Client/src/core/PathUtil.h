@@ -27,6 +27,11 @@ std::wstring ExecutableDir();
 bool FileExists(const std::wstring& path);
 bool EnsureDirectory(const std::wstring& path);
 
+// Binary assets are size-limited before allocation. Replacements keep no .bak.
+bool ReadBinaryFile(const std::wstring& path, std::string& bytes, size_t maxBytes,
+                    std::wstring* error = nullptr);
+bool WriteBinaryFileAtomic(const std::wstring& path, std::string_view bytes);
+
 // Strict UTF-8, at most 16 MiB. Failure clears utf8Out and optionally explains why.
 bool ReadTextFile(const std::wstring& path, std::string& utf8Out, std::wstring* error = nullptr);
 
