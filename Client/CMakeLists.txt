@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.2.1 LANGUAGES CXX RC)
+project(Chatter VERSION 1.2.2 LANGUAGES CXX RC)
 
 enable_testing()
 

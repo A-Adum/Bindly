@@ -1,9 +1,11 @@
-# Bindly 1.2.1 for Windows x64
+# Bindly 1.2.2 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
-**Usage analytics are on by default for new installs and upgrades.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. This preference stays on the PC across restarts.
+**Join Discord** is now in the sidebar, below **Preview wheel**. It opens the [Bindly Discord](https://discord.gg/P55K2KwMmy) in your browser. Complete verification in **#verify** to access guides, shared chat packs and private support tickets. Joining is optional.
+
+**Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 
 Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
 

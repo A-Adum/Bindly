@@ -699,6 +699,12 @@ void MainWindow::DrawSidebar(Context& ui, const Rect& r) {
   }
   ui.Text(list.CutBottom(20).insetLTRB(6, 0, 0, 0), L"Version " BINDLY_VERSION_STRING,
           Style(FontRole::Small, theme::kTextDim));
+  if (list.h >= 76 && ui.Button(Hash("sidebar.discord"), list.CutBottom(36).centeredV(28),
+                               L"Join Discord", {.variant = ButtonVariant::Outline})) {
+    constexpr wchar_t invite[] = L"https://discord.gg/P55K2KwMmy";
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", invite, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+      Toast(std::wstring(L"Could not open your browser. Visit ") + invite, ToastKind::Error);
+  }
   if (list.h >= 40 && ui.Button(Hash("sidebar.preview"), list.CutBottom(36).centeredV(28),
                                L"Preview wheel", {.variant = ButtonVariant::Outline}))
     PreviewRadialMenu();
