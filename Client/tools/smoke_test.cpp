@@ -37,6 +37,8 @@
 #include "chat/VariantSelector.h"
 #include "ui/RadialPresentation.h"
 #include "ui/WheelEditor.h"
+#include "ui/WindowLayout.h"
+#include "ui/Theme.h"
 #include "core/CredentialStore.h"
 #include "net/ReleaseInfo.h"
 using namespace chatter;
@@ -496,11 +498,99 @@ void TestConfigAndProfiles() {
   std::cout << "  -> Config and Profiles OK\n";
 }
 
+void TestDesktopLayout() {
+  using namespace chatter::ui::window_layout;
+  const RECT work{-1920, 40, 0, 1080};
+  for (UINT dpi : {96u, 120u, 144u, 192u}) {
+    const RECT restored = Restore(work, -944, 920, 1120, 720, dpi, true);
+    assert(restored.right == work.right && restored.bottom == work.bottom);
+    assert(restored.left >= work.left && restored.top >= work.top);
+    const RECT small{0, 0, 1280, 680};
+    const RECT centered = Restore(small, -1, -1, 1040, 700, dpi, false);
+    assert(centered.top == 0 && centered.bottom == small.bottom);
+    assert(centered.left == small.right - centered.right);
+    const float scale = CanvasDpi(dpi, 1280, 680) / 96;
+    assert(1280 / scale - RailWidth(1280 / scale) >= 800);
+    assert(680 / scale - ui::theme::kCaptionHeight - ui::theme::kFooterHeight >= 550);
+  }
+  const RECT saved = Restore(work, -1900, 100, 1024, 700, 120, true);
+  assert(saved.left == -1900 && saved.top == 100 && saved.right == -620 && saved.bottom == 975);
+  for (int width : {872, 977, 978, 1040, 1110, 1920}) assert(width - RailWidth(float(width)) >= 800);
+  const RECT overscan{-8, -8, 1928, 1088};
+  const RECT desktop{0, 0, 1920, 1080};
+  const RECT visible = MaximizedClient(overscan, desktop);
+  assert(EqualRect(&visible, &desktop));
+  const RECT secondary = MaximizedClient({-1928, 32, 8, 1088}, work);
+  assert(EqualRect(&secondary, &work));
+}
+
+void TestSetupResume() {
+  const auto dir = std::filesystem::temp_directory_path() /
+      (L"Bindly-Setup-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+  assert(std::filesystem::create_directory(dir));
+  const auto path = (dir / L"config.json").wstring();
+  ConfigManager first(path);
+  assert(!first.Load() && first.settings().firstRun && !first.needsRecovery());
+  auto draft = first.BeginSetup();
+  const auto original = draft.open;
+  draft.step = 3;
+  draft.open = {InputDevice::Gamepad, 0, 0, Pad::RightThumb};
+  draft.style = 1;
+  assert(first.SaveSetupProgress(draft));
+  ConfigManager resumed(path);
+  assert(resumed.Load() && resumed.settings().firstRun);
+  auto continued = resumed.BeginSetup();
+  assert(continued.step == 3 && continued.open == draft.open && continued.style == 1);
+  assert(resumed.settings().radialHotkey == original);
+  assert(resumed.FinishSetup(&continued));
+  ConfigManager done(path);
+  assert(done.Load() && !done.settings().firstRun && done.settings().radialHotkey == draft.open);
+  const auto id = done.config().activeProfileId;
+  auto replay = done.BeginSetup();
+  replay.open = original;
+  assert(done.SaveSetupProgress(replay) && done.FinishSetup(nullptr));
+  ConfigManager reload(path);
+  assert(reload.Load() && !reload.settings().firstRun && reload.config().activeProfileId == id);
+  assert(reload.settings().radialHotkey == draft.open);
+  const auto other = (dir / L"other.json").wstring();
+  ConfigManager skip(other);
+  assert(!skip.Load() && skip.SaveSetupProgress(draft) && skip.FinishSetup(nullptr));
+  ConfigManager skipped(other);
+  assert(skipped.Load() && !skipped.settings().firstRun && skipped.settings().radialHotkey == original);
+  std::filesystem::remove_all(dir);
+}
+
+void TestAppearanceContrast() {
+  Settings s;
+  for (int surface = 0; surface < 4; ++surface) {
+    s.surfaceTheme = surface;
+    for (int accent : {0, 0xFFFFFF, 0x17191D, 0xFF00FF, 0xE5192F, 0x0088FF}) {
+      s.customAccent = accent;
+      ui::theme::ApplyTheme(s);
+      auto contrast = [](D2D1_COLOR_F a, D2D1_COLOR_F b) {
+        const float x = ui::theme::Luminance(a), y = ui::theme::Luminance(b);
+        return (std::max(x,y) + .05f) / (std::min(x,y) + .05f);
+      };
+      assert(contrast(ui::theme::kTextOnAccent, ui::theme::kAccent) >= 4.5f);
+      assert(contrast(ui::theme::kAccentText, ui::theme::kBackground) >= 4.5f);
+      assert(contrast(ui::theme::kTextMuted, ui::theme::kInput) >= 4.5f);
+    }
+  }
+  ui::theme::ApplyTheme(Settings{});
+}
+
 void TestFullBackupExportImport() {
   std::cout << "[Test] Full Backup Export/Import...\n";
   ConfigManager cm;
   cm.config() = MakeDefaultConfig();
   cm.settings().radialScalePercent = 125;
+  cm.settings().surfaceTheme = 3;
+  cm.settings().customAccent = 0;
+  cm.settings().reduceMotion = true;
+  cm.settings().radialAppearance.highlight = 0x15BFA0;
+  cm.settings().radialPresets[1] = cm.settings().radialAppearance;
+  cm.config().favoriteProfileIds.insert(cm.config().activeProfileId);
+  cm.settings().firstRun = true;
   cm.settings().compareOwnMmr = true;
   cm.settings().radialPositionMode = 2;
   cm.settings().radialOffsetX = -50;
@@ -518,6 +608,8 @@ void TestFullBackupExportImport() {
   skins[1].custom.design = ShellDesign::Circuit;
   skins[0].effect = SkinEffect::Ripple;
   skins[0].effectSpeed = 2;
+  cm.settings().savedControllerSkins[0].push_back({L"Away", skins[0]});
+  cm.settings().favoriteSkinColors = {0x112233, 0xFFFFFF, 0};
   skins[1].effect = SkinEffect::Count;  // from a newer version, or damaged
   skins[1].effectSpeed = -1;
   std::wstring exportPath = ExecutableDir() + L"\\chatter_test_backup.json";
@@ -532,6 +624,14 @@ void TestFullBackupExportImport() {
   assert(cm2.config().profiles.size() == cm.config().profiles.size());
   assert(cm2.config().activeProfileId == cm.config().activeProfileId);
   assert(cm2.settings().radialScalePercent == 125);
+  assert(cm2.settings().surfaceTheme == 3 && cm2.settings().customAccent == 0 && cm2.settings().reduceMotion);
+  assert(cm2.settings().radialPresets[1] == cm.settings().radialPresets[1]);
+  assert(cm2.settings().radialAppearance == cm.settings().radialAppearance);
+  assert(cm2.config().favoriteProfileIds.contains(cm2.config().activeProfileId));
+  assert(!cm2.settings().firstRun);
+  assert(cm2.settings().savedControllerSkins[0].size() == 1 && cm2.settings().savedControllerSkins[1].empty());
+  assert(cm2.settings().savedControllerSkins[0].front().skin == skins[0]);
+  assert(cm2.settings().favoriteSkinColors == cm.settings().favoriteSkinColors);
   assert(!cm2.settings().compareOwnMmr);  // Imported settings never grant lookup consent.
   assert(cm2.settings().radialPositionMode == 2);
   assert(cm2.settings().radialOffsetX == -50);
@@ -2817,6 +2917,9 @@ int wmain() {
   TestCredentialStore();
   TestKeyNames();
   TestConfigAndProfiles();
+  TestDesktopLayout();
+  TestSetupResume();
+  TestAppearanceContrast();
   TestFullBackupExportImport();
   TestUsageConsent();
   TestConfigRecovery();
