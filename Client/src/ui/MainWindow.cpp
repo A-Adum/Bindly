@@ -874,7 +874,7 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   ui.FillCircle(hint.x + 5, hint.cy(), 4, Rgb(colors.live));
   ui.Text(hint.CutLeft(80).insetLTRB(17, 0, 0, 0), L"Live", Style(FontRole::SmallStrong));
   ui.Text(hint, L"Click buttons to add or remove them.", Style(FontRole::Small, theme::kTextDim, Align::Right));
-  ui.Controller(canvas, controllerEditorStyle_, colors, textures_.Get(controllerEditorStyle_), input, &controllerEditorChord_);
+  ui.Controller(canvas, controllerEditorStyle_, skin, textures_.Get(controllerEditorStyle_), input, &controllerEditorChord_);
 
   // Right Column: Current Chord & Presets
   ui.SectionLabel(rightCol.CutTop(24.0f), L"Current chord");

@@ -8,6 +8,10 @@ namespace chatter {
 // Values are stored in backups. Append new designs before Count.
 enum class ShellDesign { Clean, Racing, Pulse, Bolt, Circuit, Hex, Topo, Camo, Nova, Ghost, Count };
 
+// Animated on top of any preset, custom palette or imported image. Append before Count.
+enum class SkinEffect { None, Rainbow, Breathe, Sweep, Aurora, Sparkle, Embers, Ripple, Count };
+inline constexpr double kSkinEffectRates[] = {0.5, 1.0, 2.0};  // slow, normal, fast
+
 struct ControllerColors {
   uint32_t shell, fade, trim, buttons, sticks, shoulders, center, lights, live, selected;
   bool classicIcons;
@@ -37,6 +41,8 @@ inline constexpr ControllerFinish kControllerFinishes[] = {
 struct ControllerSkin {
   int preset = 0;
   ControllerColors custom = kXboxColors;
+  SkinEffect effect = SkinEffect::None;
+  int effectSpeed = 1;  // index into kSkinEffectRates
 
   const ControllerColors& Colors(int style) const {
     if (preset == -1) return custom;

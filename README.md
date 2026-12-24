@@ -23,7 +23,7 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
 
-In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Versions after 1.5.0 add animated effects such as RGB, Aurora and Ripple. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
 
 ## Live quick chats
 

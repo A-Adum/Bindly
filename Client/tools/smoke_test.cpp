@@ -516,6 +516,10 @@ void TestFullBackupExportImport() {
   skins[1].preset = 2;
   skins[1].custom.live = 0x123456;
   skins[1].custom.design = ShellDesign::Circuit;
+  skins[0].effect = SkinEffect::Ripple;
+  skins[0].effectSpeed = 2;
+  skins[1].effect = SkinEffect::Count;  // from a newer version, or damaged
+  skins[1].effectSpeed = -1;
   std::wstring exportPath = ExecutableDir() + L"\\chatter_test_backup.json";
   std::wstring err;
   assert(cm.ExportFullBackup(exportPath, &err));
@@ -539,6 +543,8 @@ void TestFullBackupExportImport() {
   auto& restored = cm2.settings().controllerSkins;
   assert(restored[0].Colors(0) == skins[0].custom);
   assert(restored[1].Colors(1) == skins[1].Colors(1));
+  assert(restored[0].effect == SkinEffect::Ripple && restored[0].effectSpeed == 2);
+  assert(restored[1].effect == SkinEffect::None && restored[1].effectSpeed == 1);
   restored[1].preset = -1;
   assert(restored[1].Colors(1) == skins[1].custom);
   assert(cm2.config().profiles[0].wheels[0].slots[0].name == cm.config().profiles[0].wheels[0].slots[0].name);

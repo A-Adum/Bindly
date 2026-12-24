@@ -51,6 +51,8 @@ Value SkinToJson(const ControllerSkin& skin) {
     v.set(field.key, Value(static_cast<int>(skin.custom.*field.member)));
   v.set(L"classicIcons", Value(skin.custom.classicIcons));
   v.set(L"design", Value(static_cast<int>(skin.custom.design)));
+  v.set(L"effect", Value(static_cast<int>(skin.effect)));
+  v.set(L"effectSpeed", Value(skin.effectSpeed));
   return v;
 }
 
@@ -70,6 +72,12 @@ void SkinFromJson(const Value& v, ControllerSkin& skin) {
   Read(v, L"design", design);
   skin.custom.design = design >= 0 && design < static_cast<int>(ShellDesign::Count)
       ? static_cast<ShellDesign>(design) : ShellDesign::Clean;
+  int effect = 0;
+  Read(v, L"effect", effect);
+  skin.effect = effect >= 0 && effect < static_cast<int>(SkinEffect::Count)
+      ? static_cast<SkinEffect>(effect) : SkinEffect::None;
+  Read(v, L"effectSpeed", skin.effectSpeed);
+  if (skin.effectSpeed < 0 || skin.effectSpeed >= static_cast<int>(std::size(kSkinEffectRates))) skin.effectSpeed = 1;
 }
 
 uint32_t ReadId(const Value& v, uint32_t fallback) {

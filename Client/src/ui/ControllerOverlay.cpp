@@ -10,6 +10,7 @@
 #include "app/App.h"
 #include "ui/ControllerArt.h"
 #include "ui/MainWindow.h"
+#include "ui/Motion.h"
 #include "ui/Renderer.h"
 #include "ui/Theme.h"
 
@@ -17,6 +18,7 @@ namespace chatter::ui {
 namespace {
 constexpr UINT_PTR kOverlayTimer = 1;
 constexpr UINT kLiveMs = 16, kHiddenMs = 200;
+constexpr double kEffectMs = 30;  // every second live tick, to leave the GPU to the game
 constexpr int kRange = 10000;
 constexpr int kBarHeight = 44;
 
@@ -54,6 +56,8 @@ struct ControllerOverlay::Surface {
     AppTheme theme;
     ControllerColors colors;
     uint64_t textureRevision;
+    SkinEffect effect;
+    int effectSpeed;
     Hit hover = Hit::None;
     Hit pressed = Hit::None;
 
@@ -75,6 +79,7 @@ struct ControllerOverlay::Surface {
   Frame frame{};
   ControllerDiagnostics input;
   POINT origin{};
+  double painted = 0;
   HDC dc = nullptr;
   HBITMAP bitmap = nullptr;
   HGDIOBJ original = nullptr;
@@ -162,7 +167,11 @@ struct ControllerOverlay::Surface {
 
   bool Present(HWND hwnd, POINT position, const Frame& next, const ControllerTexture& texture,
                ControllerDiagnostics&& pad) {
-    if (frame == next && SameInput(input, pad, next.width)) {
+    const auto motion = SkinMotion::Now(next.effect, next.effectSpeed);
+    const double now = NowMs();
+    const bool due = motion.moving && now - painted >= kEffectMs &&
+                     (next.effect != SkinEffect::Ripple || art.Rippling(motion.seconds));
+    if (!due && frame == next && SameInput(input, pad, next.width)) {
       if (position.x == origin.x && position.y == origin.y) return true;
       if (!SetWindowPos(hwnd, nullptr, position.x, position.y, 0, 0,
                         SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE)) return false;
@@ -175,7 +184,8 @@ struct ControllerOverlay::Surface {
         brush->SetColor(WithAlpha(theme::kBackground, .55f));
         target->FillRoundedRectangle(D2D1::RoundedRect(Box(bounds), 12, 12), brush.get());
       }
-      const bool drawn = art.Draw(target.get(), write.get(), Box(bounds), next.style, next.colors, texture, pad);
+      const bool drawn = art.Draw(target.get(), write.get(), Box(bounds), next.style, next.colors, texture, pad,
+                                  0, 0, motion);
       if (next.barTop >= 0) Toolbar(next);
       if (FAILED(target->EndDraw()) || !drawn) return false;
 
@@ -185,6 +195,7 @@ struct ControllerOverlay::Surface {
       if (!UpdateLayeredWindow(hwnd, nullptr, &position, &size, dc, &source, 0, &blend, ULW_ALPHA)) return false;
       frame = next;
       input = std::move(pad);
+      painted = now;
     }
     origin = position;
     return true;
@@ -339,8 +350,9 @@ bool ControllerOverlay::Refresh() {
   POINT position{area.left + dx, area.top + dy - top};
   const int style = settings.controllerNamingStyle;
   const auto& texture = app_.window().controllerTextures().Get(style);
+  const auto& skin = settings.controllerSkins[style];
   Surface::Frame frame{width, height + extra, top, height, bar, style, settings.appTheme,
-                       settings.controllerSkins[style].Colors(style), texture.revision};
+                       skin.Colors(style), texture.revision, skin.effect, skin.effectSpeed};
   if (hasCursor) {
     const Hit hover = frame.HitTest({cursor.x - position.x, cursor.y - position.y});
     if (hover == Hit::Done || hover == Hit::Cancel) {

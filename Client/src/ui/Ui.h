@@ -194,7 +194,7 @@ class Context {
   void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& c, float width = 1.0f);
   void Wheel(float x, float y, float radius, WheelArt::Sectors sectors);
   // A non-null selection turns the live preview into an editable chord.
-  void Controller(const Rect& area, int style, const ControllerColors& colors, const ControllerTexture& texture,
+  void Controller(const Rect& area, int style, const ControllerSkin& skin, const ControllerTexture& texture,
                   const ControllerDiagnostics& input, uint32_t* selection = nullptr);
   // A preview owns its artwork: its texture revisions are unrelated to the live controller.
   bool ControllerPreview(ControllerArt& art, const Rect& area, int style, const ControllerTexture& texture) {

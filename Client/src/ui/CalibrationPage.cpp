@@ -13,6 +13,7 @@
 #include "input/KeyNames.h"
 #include "input/RadialSelection.h"
 #include "ui/ControllerTextures.h"
+#include "ui/Motion.h"
 #include "ui/RadialPresentation.h"
 
 namespace chatter::ui {
@@ -25,7 +26,7 @@ constexpr float kCardPad = 14.0f;
 constexpr float kSectionH = 34.0f;
 constexpr float kCardGap = 14.0f;
 constexpr float kOverlayCardH = 204.0f;
-constexpr float kSkinCardH = 310.0f;
+constexpr float kSkinCardH = 386.0f;
 constexpr float kDeviceCardH = 82.0f;
 constexpr float kDeviceRowH = 22.0f;
 constexpr float kStickCardH = 216.0f;
@@ -142,6 +143,35 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   } else if (ui.Segmented(Hash("skin.design"), designRow, &design, patterns)) {
     edit().design = static_cast<ShellDesign>(design);
   }
+
+  // Effects belong to the skin slot, not the palette, so they never turn a preset into Custom.
+  static constexpr const wchar_t* effectNames[] = {
+      L"Off", L"RGB", L"Breathe", L"Sweep", L"Aurora", L"Sparkle", L"Embers", L"Ripple"};
+  static_assert(std::size(effectNames) == static_cast<size_t>(SkinEffect::Count));
+  static const std::vector<std::wstring> effects(std::begin(effectNames), std::end(effectNames));
+  static const std::vector<std::wstring> speeds{L"Slow", L"Normal", L"Fast"};
+  static_assert(std::size(kSkinEffectRates) == 3);
+  area.CutTop(8);
+  Rect effectRow = area.CutTop(30);
+  ui.Text(effectRow.CutLeft(86), L"Effect", {FontRole::SmallStrong, theme::kTextDim});
+  int effect = static_cast<int>(skin.effect);
+  if (ui.Segmented(Hash("skin.effect"), effectRow, &effect, effects)) {
+    skin.effect = static_cast<SkinEffect>(effect);
+    changed = true;
+  }
+  area.CutTop(8);
+  Rect speedRow = area.CutTop(30);
+  ui.Text(speedRow.CutLeft(86), L"Speed", {FontRole::SmallStrong, theme::kTextDim});
+  if (ui.Segmented(Hash("skin.speed"), speedRow.CutLeft(204), &skin.effectSpeed, speeds)) changed = true;
+  speedRow.CutLeft(12);
+  const bool still = skin.effect != SkinEffect::None && !MotionEnabled();
+  ui.Text(speedRow, still ? L"Turn on Animation effects in Windows to see this move." :
+          skin.effect == SkinEffect::Ripple ? L"Press controller buttons to send out ripples." :
+          skin.effect == SkinEffect::Embers || skin.effect == SkinEffect::Rainbow ? L"Works with every design and imported skin." :
+          skin.effect == SkinEffect::Aurora ? L"Uses your Lights, Live input and Selected colors." :
+          skin.effect == SkinEffect::None ? L"Animates the preview and in-game overlay." : L"Uses your Lights color.",
+          {FontRole::Small, still ? theme::kWarning : theme::kTextDim});
+
   Rect caption = area.CutTop(32);
   bool icons = skin.Colors(style).classicIcons;
   if (ui.Checkbox(Hash("skin.icons"), caption.CutRight(146).centeredV(26), &icons, L"Classic face colors"))
@@ -275,7 +305,7 @@ void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect options = overlay.inset(16, 14);
   Rect preview = options.CutRight(std::min(290.0f, options.w * 0.39f));
   const int style = settings.controllerNamingStyle;
-  ui.Controller(preview, style, settings.controllerSkins[style].Colors(style), ctx.host.controllerTextures().Get(style), diag);
+  ui.Controller(preview, style, settings.controllerSkins[style], ctx.host.controllerTextures().Get(style), diag);
   options.CutRight(20);
   Rect enabled = ui.FieldRow(options.CutTop(44), L"Show over Rocket League",
       L"Live inputs, only while the game is focused.", 42);

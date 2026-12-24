@@ -381,7 +381,7 @@ bool Context::Clicked(Id id, const Rect& r, bool enabled) {
   return false;
 }
 
-void Context::Controller(const Rect& area, int style, const ControllerColors& colors, const ControllerTexture& texture,
+void Context::Controller(const Rect& area, int style, const ControllerSkin& skin, const ControllerTexture& texture,
                          const ControllerDiagnostics& input, uint32_t* selection) {
   if (!rt_ || area.empty() || (!clipStack_.empty() && area.intersect(clipStack_.back()).empty())) return;
   const auto bounds = area.d2d();
@@ -391,7 +391,8 @@ void Context::Controller(const Rect& area, int style, const ControllerColors& co
     if (Clicked(Id2("pad.btn", hovered), area, true)) *selection ^= hovered;
     SetTooltip({in_.mouseX, in_.mouseY, 1, 1}, GamepadButtonSingleName(hovered, style).c_str());
   }
-  controller_.Draw(rt_, renderer_->dwrite(), bounds, style, colors, texture, input, selection ? *selection : 0, hovered);
+  controller_.Draw(rt_, renderer_->dwrite(), bounds, style, skin.Colors(style), texture, input,
+                   selection ? *selection : 0, hovered, SkinMotion::Now(skin.effect, skin.effectSpeed));
 }
 
 void Context::Wheel(float x, float y, float radius, WheelArt::Sectors sectors) {
