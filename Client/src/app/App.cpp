@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "app/Messages.h"
 
 #include <shellapi.h>
 #include <algorithm>
@@ -69,7 +70,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
       DWORD processId = 0;
       GetWindowThreadProcessId(existing, &processId);
       AllowSetForegroundWindow(processId);
-      PostMessageW(existing, WM_APP + 0x110, 0, 0);
+      PostMessageW(existing, WM_CHATTER_ACTIVATE, 0, 0);
     } else {
       MessageBoxW(nullptr, L"Bindly is already starting. Open it from the notification area.",
                   kAppName, MB_OK | MB_ICONINFORMATION);

@@ -207,9 +207,12 @@ bool ConfigManager::RecoverFromBackup(std::wstring* error) {
 }
 void ConfigManager::MarkDirty() {
   ClampSettings(config_.settings);
+  ++revision_;
+  MarkPlacementDirty();
+}
+void ConfigManager::MarkPlacementDirty() {
   dirty_ = true;
   dirtySince_ = GetTickCount64();
-  ++revision_;
 }
 void ConfigManager::Tick() {
   if (!dirty_ || persistenceBlocked_) return;

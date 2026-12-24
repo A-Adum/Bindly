@@ -77,8 +77,6 @@ class MainWindow : public IAppHost {
   // Repoints "Start with Windows" after the program file was renamed or moved.
   void   MoveStartupEntry();
 
-  static constexpr int kMinWidth = 1000;
-  static constexpr int kMinHeight = 680;
 
  private:
   static LRESULT CALLBACK WndProcThunk(HWND, UINT, WPARAM, LPARAM);
@@ -93,6 +91,9 @@ class MainWindow : public IAppHost {
   void DrawControllerEditorModal(Context& ui, const Rect& bounds);
   void DrawOnboardingModal(Context& ui, const Rect& bounds);
   void SaveWindowPosition();
+  void UpdateCanvasDpi();
+  bool PageModalOpen() const;
+  void ScheduleSave();
   void UpdateTimers();
   void StartUsageReporting();
   void ShowTrayMenu();
@@ -154,6 +155,10 @@ class MainWindow : public IAppHost {
   uint64_t     lastLogRevision_ = 0;
   GameStatus   lastGameStatus_;
   uint32_t     dpi_ = 96;
+  bool         rememberPosition_ = false;
+  uint64_t     profileRevision_ = 0;
+  std::vector<std::wstring> profileNames_;
+  std::vector<size_t> profileOrder_;
   bool         closing_ = false;
 };
 

@@ -1,6 +1,8 @@
 #include "ui/MainWindow.h"
 
 #include <windowsx.h>
+#include <shellscalingapi.h>
+#include "ui/WindowLayout.h"
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -46,7 +48,6 @@ constexpr UINT_PTR kCaretTimer = 1;
 constexpr UINT_PTR kAnimTimer = 2;
 constexpr UINT_PTR kStatusTimer = 3;
 constexpr UINT_PTR kSaveTimer = 4;
-constexpr UINT kActivateMessage = WM_APP + 0x103;
 constexpr UINT kTrayOpen = 2001;
 constexpr UINT kTrayEnable = 2002;
 constexpr UINT kTrayExit = 2003;
@@ -165,39 +166,32 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
   wc.hIconSm = iconSmall_;
   wc.lpszClassName = App::kWindowClass;
   if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-  dpi_ = QueryDpiForWindow(nullptr);
   const auto& s = app_.config().settings();
-  int initW = MulDiv(s.windowWidth > 0 ? s.windowWidth : 1180, dpi_, 96);
-  int initH = MulDiv(s.windowHeight > 0 ? s.windowHeight : 800, dpi_, 96);
-  if (initW < MulDiv(kMinWidth, dpi_, 96)) initW = MulDiv(kMinWidth, dpi_, 96);
-  if (initH < MulDiv(kMinHeight, dpi_, 96)) initH = MulDiv(kMinHeight, dpi_, 96);
-
-  int posX = CW_USEDEFAULT;
-  int posY = CW_USEDEFAULT;
-  if (s.windowX >= 0 && s.windowY >= 0) {
-    RECT testRc{s.windowX, s.windowY, s.windowX + initW, s.windowY + initH};
-    if (MonitorFromRect(&testRc, MONITOR_DEFAULTTONULL) != nullptr) {
-      posX = s.windowX;
-      posY = s.windowY;
-    }
-  }
-
+  const bool positioned = s.windowX != -1 || s.windowY != -1;
+  const POINT origin{s.windowX, s.windowY};
+  HMONITOR display = positioned ? MonitorFromPoint(origin, MONITOR_DEFAULTTONULL) : nullptr;
+  const bool restore = display != nullptr;
+  if (!display) display = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+  if (!GetMonitorInfoW(display, &monitor)) return false;
+  UINT dpiY = 96;
+  if (FAILED(GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &dpi_, &dpiY))) dpi_ = QueryDpiForWindow(nullptr);
+  const RECT initial = window_layout::Restore(monitor.rcWork, s.windowX, s.windowY,
+                                               s.windowWidth, s.windowHeight, dpi_, restore);
   const DWORD style = WS_OVERLAPPEDWINDOW;
   hwnd_ = CreateWindowExW(WS_EX_APPWINDOW, App::kWindowClass, App::kAppName, style,
-                          posX, posY, initW, initH,
+                          initial.left, initial.top, initial.right - initial.left, initial.bottom - initial.top,
                           nullptr, nullptr, instance, this);
   if (!hwnd_) return false;
   dpi_ = QueryDpiForWindow(hwnd_);
   ApplyDarkFrame();
-  if (s.windowMaximized) {
-    ShowWindow(hwnd_, SW_MAXIMIZE);
-  }
   if (!renderer_.Initialize(hwnd_)) {
     MessageBoxW(hwnd_, renderer_.lastError().c_str(), L"Bindly — renderer unavailable", MB_ICONERROR);
     Destroy();
     return false;
   }
-  renderer_.SetDpi(static_cast<float>(dpi_));
+  UpdateCanvasDpi();
+  rememberPosition_ = true;
   const bool trayCreated = tray_.Create(hwnd_, iconSmall_, WM_CHATTER_TRAY, L"Bindly");
   if (!trayCreated) LogWarn(L"ui", L"Notification icon unavailable; window will remain accessible.");
   RefreshTrayTooltip();
@@ -238,7 +232,8 @@ bool MainWindow::bindingsSuspended() const {
 }
 void MainWindow::ShowAndFocus() {
   if (!hwnd_ || closing_) return;
-  ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOW);
+  const bool maximize = !IsWindowVisible(hwnd_) && app_.config().settings().windowMaximized;
+  ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
   SetForegroundWindow(hwnd_);
   UpdateTimers();
   RequestRepaint();
@@ -365,6 +360,10 @@ void MainWindow::ConfigChanged(bool) {
 void MainWindow::AppearanceChanged() {
   overlay_.Sync();
   app_.config().MarkDirty();
+  ScheduleSave();
+}
+
+void MainWindow::ScheduleSave() {
   if (!SetTimer(hwnd_, kSaveTimer, ConfigManager::kAutoSaveDelayMs + 30, nullptr)) {
     if (!app_.config().SaveNow()) Toast(app_.config().lastError(), ToastKind::Error);
   }
@@ -511,19 +510,44 @@ void MainWindow::CopyToClipboard(const std::wstring& text) {
 void MainWindow::PreviewRadialMenu() {
   app_.OpenRadialMenu(true);
 }
+void MainWindow::UpdateCanvasDpi() {
+  RECT client{};
+  GetClientRect(hwnd_, &client);
+  renderer_.SetDpi(window_layout::CanvasDpi(dpi_, client.right, client.bottom));
+}
+
 void MainWindow::SaveWindowPosition() {
-  if (!hwnd_ || IsIconic(hwnd_)) return;
-  WINDOWPLACEMENT wp{};
-  wp.length = sizeof(wp);
-  if (GetWindowPlacement(hwnd_, &wp)) {
-    auto& s = app_.config().settings();
-    s.windowMaximized = (wp.showCmd == SW_SHOWMAXIMIZED);
-    if (!s.windowMaximized) {
-      s.windowX = wp.rcNormalPosition.left;
-      s.windowY = wp.rcNormalPosition.top;
-      s.windowWidth = MulDiv(wp.rcNormalPosition.right - wp.rcNormalPosition.left, 96, dpi_);
-      s.windowHeight = MulDiv(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top, 96, dpi_);
+  if (!rememberPosition_ || closing_ || IsIconic(hwnd_)) return;
+  auto& s = app_.config().settings();
+  const bool maximized = IsZoomed(hwnd_) != FALSE;
+  bool changed = s.windowMaximized != maximized;
+  s.windowMaximized = maximized;
+  RECT r{};
+  if (maximized) {
+    // Restore bounds from Windows are workspace-relative. Keep them on the
+    // maximized monitor even when Win+Shift+Arrow skipped a normal move.
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    MONITORINFO display{sizeof(MONITORINFO), {}, {}, 0};
+    if (GetWindowPlacement(hwnd_, &placement) &&
+        GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &display)) {
+      r = placement.rcNormalPosition;
+      OffsetRect(&r, display.rcWork.left - display.rcMonitor.left, display.rcWork.top - display.rcMonitor.top);
+      r = window_layout::Fit(r, display.rcWork);
     }
+  } else {
+    GetWindowRect(hwnd_, &r);
+  }
+  if (!IsRectEmpty(&r)) {
+    const int width = MulDiv(r.right - r.left, 96, dpi_);
+    const int height = MulDiv(r.bottom - r.top, 96, dpi_);
+    changed |= s.windowX != r.left || s.windowY != r.top || s.windowWidth != width || s.windowHeight != height;
+    s.windowX = r.left; s.windowY = r.top;
+    s.windowWidth = width; s.windowHeight = height;
+  }
+  if (changed) {
+    app_.config().MarkPlacementDirty();
+    ScheduleSave();
   }
 }
 
@@ -1286,7 +1310,7 @@ LRESULT MainWindow::HitTestFrame(POINT point) {
   }
   ScreenToClient(hwnd_, &point);
   RECT client{}; GetClientRect(hwnd_, &client);
-  const float scale = static_cast<float>(dpi_) / 96.0f;
+  const float scale = renderer_.scale();
   // The whole header bar drags the window, except the caption buttons in its top-right.
   const bool inButtons = point.x >= client.right - 3 * kChromeButtonW * scale && point.y < kChromeButtonH * scale;
   if (!capturing_ && point.y < theme::kCaptionHeight * scale && !inButtons)
@@ -1297,7 +1321,7 @@ LRESULT MainWindow::HitTestFrame(POINT point) {
 void MainWindow::OnMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
   POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
   if (msg == WM_MOUSEWHEEL) ScreenToClient(hwnd_, &pt);
-  const float scale = static_cast<float>(dpi_) / 96.0f;
+  const float scale = renderer_.scale();
   input_.mouseX = pt.x / scale; input_.mouseY = pt.y / scale;
   input_.mouseInside = true;
   if (!trackingMouse_) {
@@ -1344,32 +1368,62 @@ LRESULT CALLBACK MainWindow::WndProcThunk(HWND hwnd, UINT msg, WPARAM wParam, LP
 LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   if (taskbarCreatedMessage_ && msg == taskbarCreatedMessage_) { tray_.Restore(); return 0; }
   switch (msg) {
-    case WM_NCCALCSIZE: if (wParam) return 0; break;
+    case WM_NCCALCSIZE: {
+      // Windows maximizes the resize frame past the monitor. Only the part
+      // inside rcWork belongs to our borderless client, including at high DPI.
+      RECT& client = wParam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]
+                            : *reinterpret_cast<RECT*>(lParam);
+      if (IsZoomed(hwnd)) {
+        MONITORINFO info{sizeof(MONITORINFO), {}, {}, 0};
+        if (GetMonitorInfoW(MonitorFromRect(&client, MONITOR_DEFAULTTONEAREST), &info))
+          client = window_layout::MaximizedClient(client, info.rcWork);
+      }
+      return 0;
+    }
     case WM_NCHITTEST: return HitTestFrame(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
     case WM_GETMINMAXINFO: {
       auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-      info->ptMinTrackSize.x = MulDiv(kMinWidth, dpi_, 96);
-      info->ptMinTrackSize.y = MulDiv(kMinHeight, dpi_, 96);
-      MONITORINFO monitor{};
-      monitor.cbSize = sizeof(monitor);
+      MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
       if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
-        info->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left;
-        info->ptMaxPosition.y = monitor.rcWork.top - monitor.rcMonitor.top;
-        info->ptMaxSize.x = monitor.rcWork.right - monitor.rcWork.left;
-        info->ptMaxSize.y = monitor.rcWork.bottom - monitor.rcWork.top;
+        const RECT& work = monitor.rcWork;
+        info->ptMinTrackSize.x = std::min<LONG>(MulDiv(window_layout::minWidth, dpi_, 96), work.right - work.left);
+        info->ptMinTrackSize.y = std::min<LONG>(MulDiv(window_layout::minHeight, dpi_, 96), work.bottom - work.top);
       }
       return 0;
     }
     case WM_DPICHANGED: {
       dpi_ = HIWORD(wParam);
-      renderer_.SetDpi(static_cast<float>(dpi_));
-      const auto* suggested = reinterpret_cast<const RECT*>(lParam);
-      SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left,
-                    suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      RECT next = *reinterpret_cast<const RECT*>(lParam);
+      MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+      if (!IsZoomed(hwnd) && GetMonitorInfoW(MonitorFromRect(&next, MONITOR_DEFAULTTONEAREST), &monitor))
+        next = window_layout::Fit(next, monitor.rcWork);
+      SetWindowPos(hwnd, nullptr, next.left, next.top, next.right - next.left, next.bottom - next.top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+      UpdateCanvasDpi();
       RequestRepaint(); return 0;
     }
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE: {
+      RECT r{};
+      MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
+      if (IsIconic(hwnd) || !GetWindowRect(hwnd, &r) ||
+          !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) break;
+      if (IsZoomed(hwnd)) {
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+      } else {
+        const RECT next = window_layout::Fit(r, monitor.rcWork);
+        if (!EqualRect(&r, &next))
+          SetWindowPos(hwnd, nullptr, next.left, next.top, next.right - next.left, next.bottom - next.top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      RequestRepaint();
+      break;
+    }
     case WM_SIZE:
-      if (wParam != SIZE_MINIMIZED && renderer_.valid()) renderer_.Resize(LOWORD(lParam), HIWORD(lParam));
+      if (wParam != SIZE_MINIMIZED) {
+        UpdateCanvasDpi();
+        if (renderer_.valid()) renderer_.Resize(LOWORD(lParam), HIWORD(lParam));
+      }
       UpdateTimers(); RequestRepaint(); return 0;
     case WM_SHOWWINDOW: UpdateTimers(); break;
     case WM_ERASEBKGND: return 1;
@@ -1419,6 +1473,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       if (wParam == kSaveTimer) {
         KillTimer(hwnd, kSaveTimer);
+        RequestRepaint();
         if (app_.config().dirty() && !app_.config().SaveNow()) Toast(app_.config().lastError(), ToastKind::Error);
       } else if (wParam == kStatusTimer) {
         ObserveUsage();
@@ -1439,20 +1494,19 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         default: break;
       }
       return 0;
-    case kActivateMessage: ShowAndFocus(); return 0;
+    case WM_CHATTER_ACTIVATE: ShowAndFocus(); return 0;
     case WM_SYSCOMMAND:
       if ((wParam & 0xFFF0) == SC_MINIMIZE && app_.config().settings().minimizeToTray) { HideToTray(); return 0; }
       break;
-    case WM_WINDOWPOSCHANGED: {
-      auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
-      if (!(wp->flags & SWP_NOSIZE) || !(wp->flags & SWP_NOMOVE)) {
-        SaveWindowPosition();
-      }
+    case WM_EXITSIZEMOVE:
+      SaveWindowPosition();
       break;
-    }
+    case WM_WINDOWPOSCHANGED:
+      if (rememberPosition_ && (IsZoomed(hwnd) || app_.config().settings().windowMaximized)) SaveWindowPosition();
+      break;
     case WM_CLOSE:
       SaveWindowPosition();
-      if ((app_.config().settings().closeToTray || app_.config().settings().minimizeToTray) && tray_.created()) {
+      if (app_.config().settings().closeToTray && tray_.created()) {
         HideToTray();
       } else {
         app_.RequestQuit();
