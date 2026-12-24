@@ -7,9 +7,15 @@
 // No Win32, no Direct2D: the renderer only maps a SectorStatus onto colours.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace chatter::ui {
+
+uint32_t BlendRadialColor(uint32_t base, uint32_t tint, int percent);
+// Preserve the requested color where possible. Adjust only the rendered ink,
+// independently for each background, so custom colors cannot hide a label.
+uint32_t RadialInk(uint32_t color, uint32_t background);
 
 enum class SectorState {
   Empty,      // no slot occupies this sector
