@@ -18,7 +18,11 @@ constexpr size_t kMaxBytes = 4 * 1024 * 1024;
 constexpr unsigned kMaxSide = 2048;
 
 std::wstring FileName(const std::wstring& directory, int style) {
-  return directory + (style == 1 ? L"\\controller-playstation.png" : L"\\controller-xbox.png");
+  // DualSense keeps the original PlayStation file, including its Community stamp.
+  static constexpr const wchar_t* names[] = {
+      L"\\controller-xbox.png", L"\\controller-playstation.png", L"\\controller-dualshock4.png"};
+  static_assert(std::size(names) == kControllerModelCount);
+  return directory + names[style];
 }
 
 uint32_t BigEndian(const char* data) {
@@ -198,7 +202,8 @@ ControllerTextures::ControllerTextures(std::wstring directory) : directory_(std:
   if (directory_.empty()) return;
   worker_ = std::async(std::launch::async, [directory = directory_] {
     Result result;
-    for (int style : {0, 1}) LoadInstalled(FileName(directory, style), result.images[style]);
+    for (int style = 0; style < kControllerModelCount; ++style)
+      LoadInstalled(FileName(directory, style), result.images[style]);
     return result;
   });
 }
@@ -254,7 +259,7 @@ bool ControllerTextures::Poll(std::wstring& error, std::chrono::milliseconds wai
   auto result = worker_.get();
   error = std::move(result.error);
   if (error.empty() || result.reloaded) {
-    for (int style : {0, 1}) {
+    for (int style = 0; style < kControllerModelCount; ++style) {
       if (result.style != -1 && result.style != style) continue;
       result.images[style].revision = images_[style].revision + 1;
       images_[style] = std::move(result.images[style]);

@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+#include "config/ControllerSkin.h"
+
 namespace chatter::ui {
 
 // CPU pixels survive target loss and are shared by the editor and live overlay.
@@ -35,10 +37,10 @@ class ControllerTextures {
   bool Poll(std::wstring& error, std::chrono::milliseconds wait = {});
 
  private:
-  using Images = std::array<ControllerTexture, 2>;
+  using Images = std::array<ControllerTexture, kControllerModelCount>;
   struct Result {
     Images images;
-    int style = -1;  // startup loads both
+    int style = -1;  // startup loads every model
     bool reloaded = false;
     std::wstring error;
   };

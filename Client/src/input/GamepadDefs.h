@@ -102,6 +102,7 @@ struct ControllerDiagnostics {
   uint32_t        buttons = 0;
   bool            rumbleSupported = false;
   bool            isRadialOwner = false;
+  int             detectedModel = -1;
 };
 
 // Optional haptic feedback. Requests are queued for the polling thread, so every SDL

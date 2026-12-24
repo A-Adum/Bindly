@@ -397,9 +397,10 @@ struct Settings {
   bool       notifyOnSend = false;
   TypingMode typingMode = TypingMode::Auto;
   bool       closeToTray = false;
-  int          controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
-  std::array<ControllerSkin, 2> controllerSkins{{{0, kXboxColors}, {0, kPlayStationColors}}};
-  std::array<std::vector<SavedControllerSkin>, 2> savedControllerSkins;
+  int          controllerNamingStyle = kXbox; // Model ID for both artwork and button labels.
+  std::array<ControllerSkin, kControllerModelCount> controllerSkins{{
+      {0, FactoryColors(kXbox)}, {0, FactoryColors(kDualSense)}, {0, FactoryColors(kDualShock4)}}};
+  std::array<std::vector<SavedControllerSkin>, kControllerModelCount> savedControllerSkins;
   std::vector<uint32_t> favoriteSkinColors;
   std::vector<uint32_t> recentSkinColors;
   bool         controllerOverlayEnabled = false;

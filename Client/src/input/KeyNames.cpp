@@ -80,6 +80,11 @@ struct GamepadButtonEntry {
   const wchar_t* storage;
   const wchar_t* xbox;
   const wchar_t* ps;
+
+  const wchar_t* Display(int model) const {
+    if (model == kDualShock4 && mask == Pad::Misc1) return L"Misc 1"; // No microphone button on PS4.
+    return IsPlayStation(model) ? ps : xbox;
+  }
 };
 
 static const GamepadButtonEntry kGamepadButtons[] = {
@@ -110,7 +115,7 @@ std::wstring GamepadButtonDisplay(uint32_t mask, int namingStyle) {
   for (const auto& e : kGamepadButtons) {
     if (mask & e.mask) {
       if (!res.empty()) res += L" + ";
-      res += (namingStyle == 1 ? e.ps : e.xbox);
+      res += e.Display(namingStyle);
     }
   }
   return res;
@@ -119,7 +124,7 @@ std::wstring GamepadButtonDisplay(uint32_t mask, int namingStyle) {
 std::wstring GamepadButtonSingleName(uint32_t singleBit, int namingStyle) {
   for (const auto& e : kGamepadButtons) {
     if (e.mask == singleBit) {
-      return namingStyle == 1 ? e.ps : e.xbox;
+      return e.Display(namingStyle);
     }
   }
   return L"";

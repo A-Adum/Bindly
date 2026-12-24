@@ -30,7 +30,7 @@ bool IsMouseVk(uint32_t vk);      // VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
 // Keys Windows refuses to register globally or that would be dangerous to steal.
 bool IsForbiddenHotkeyVk(uint32_t vk);
 
-// Gamepad button display / storage formatting (namingStyle: 0 = Xbox, 1 = PlayStation)
+// Display uses the selected controller model. Storage tokens are model-independent.
 std::wstring GamepadButtonDisplay(uint32_t buttonMask, int namingStyle = 0);
 std::wstring GamepadButtonSingleName(uint32_t singleBit, int namingStyle = 0);
 std::wstring GamepadButtonStorage(uint32_t buttonMask);
