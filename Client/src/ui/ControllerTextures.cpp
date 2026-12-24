@@ -54,9 +54,8 @@ bool HashPrefix(std::string& png, size_t count, Digest& digest) {
                     static_cast<ULONG>(count), digest.data(), static_cast<ULONG>(digest.size())) == 0;
 }
 
-bool Stamp(std::string& png, ControllerTexture& image) {
+void Stamp(std::string& png, const ControllerTexture& image) {
   const size_t pos = png.size() - kEnd.size();
-  if (!HashPrefix(png, pos, image.marketDigest)) return false;
   char tag[kTagBytes];
   std::memcpy(tag, kTagHeader.data(), kTagHeader.size());
   std::memcpy(tag + 8, &image.marketId, sizeof(image.marketId));
@@ -64,7 +63,6 @@ bool Stamp(std::string& png, ControllerTexture& image) {
   const auto crc = ChunkCrc({tag + 4, kTagBytes - 8});
   for (int i = 0; i < 4; ++i) tag[kTagBytes - 4 + i] = static_cast<char>(crc >> (24 - 8 * i));
   png.insert(pos, tag, kTagBytes);
-  return true;
 }
 
 int64_t Unstamp(std::string& png, Digest& digest) {
@@ -184,15 +182,16 @@ Removal RemoveInstalled(const std::wstring& path, int64_t id, const Digest& expe
 }
 }  // namespace
 
-bool ControllerTextures::Preview(std::string& png, ControllerTexture& image) {
+bool ControllerTextures::Preview(std::string& png, ControllerTexture& image, bool marketDigest) {
   if (png.size() > kMaxBytes || !PreparePng(png)) return false;
   const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(init) && init != RPC_E_CHANGED_MODE) return false;
   ControllerTexture decoded;
   const bool ok = Decode(png, decoded);
   if (SUCCEEDED(init)) CoUninitialize();
-  if (ok) image = std::move(decoded);
-  return ok;
+  if (!ok || (marketDigest && !HashPrefix(png, png.size() - kEnd.size(), decoded.marketDigest))) return false;
+  image = std::move(decoded);
+  return true;
 }
 
 ControllerTextures::ControllerTextures(std::wstring directory) : directory_(std::move(directory)) {
@@ -219,13 +218,13 @@ void ControllerTextures::StartImport(int style, std::wstring source, std::string
     Result result;
     result.style = style;
     auto& image = result.images[style];
-    if ((!source.empty() && !ReadBinaryFile(source, png, kMaxBytes)) || !Preview(png, image)) {
+    if ((!source.empty() && !ReadBinaryFile(source, png, kMaxBytes)) || !Preview(png, image, marketId > 0)) {
       result.error = L"Choose a readable, still PNG up to 2048 × 2048 pixels and 4 MiB.";
       return result;
     }
     image.marketId = marketId;
-    if (marketId < 0 || (marketId && !Stamp(png, image)) ||
-        !EnsureDirectory(directory) || !WriteBinaryFileAtomic(FileName(directory, style), png))
+    if (marketId > 0) Stamp(png, image);
+    if (marketId < 0 || !EnsureDirectory(directory) || !WriteBinaryFileAtomic(FileName(directory, style), png))
       result.error = L"Could not save this skin in local app data. Your previous skin is unchanged.";
     return result;
   });

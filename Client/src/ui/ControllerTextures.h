@@ -28,7 +28,8 @@ class ControllerTextures {
   bool busy() const { return worker_.valid(); }
   void Import(int style, std::wstring source);
   // Run on a worker. On success png contains only the static image data.
-  static bool Preview(std::string& png, ControllerTexture& image);
+  // Community previews and installs compare the same sanitized image, excluding IEND.
+  static bool Preview(std::string& png, ControllerTexture& image, bool marketDigest = false);
   void ImportBytes(int style, std::string png, int64_t marketId);
   void Remove(int style);
   bool Poll(std::wstring& error, std::chrono::milliseconds wait = {});

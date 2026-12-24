@@ -1563,6 +1563,8 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (wParam == kAnimTimer && textures_.busy()) {
         std::wstring error;
         if (textures_.Poll(error)) {
+          auto ctx = app_.pageContext();
+          community_.SkinSaved(ctx, error.empty());
           if (error.empty()) overlay_.Sync();
           else Toast(std::move(error), ToastKind::Error);
         }
