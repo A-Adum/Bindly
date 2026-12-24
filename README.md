@@ -19,17 +19,24 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 ## First game
 
 1. On Windows 10 or 11 x64, get **`Bindly.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.6.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
-2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
-3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
-4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
+2. Follow setup to choose your wheel button. The default is a click of the left stick (**LS / L3**). If you changed Rocket League's chat keys, enter them during setup. The defaults are <kbd>T</kbd> for everyone, <kbd>Y</kbd> for team and <kbd>U</kbd> for party.
+3. Hold the button, aim at a message and release. No controller yet? Drag from the center of the practice wheel with your mouse. Nothing goes to the game during setup.
+4. Choose **Finish** or **Edit my messages**. Keep Bindly running while you play. **Home → Run setup again** lets you revisit your controls without replacing your wheels.
 
-In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Add an animated effect such as RGB, Aurora or Ripple to any skin. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+**Practice** keeps messages inside Bindly, even when you switch pages. Choose **Exit practice** before playing. Press <kbd>F1</kbd> for troubleshooting or <kbd>Ctrl</kbd>+<kbd>F</kbd> to search settings.
+
+## Make it yours
+
+- In **My wheels**, pick a slice, edit the message and choose who sees it. Drag to rearrange, right-click for more actions, or press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo. **New wheel** includes starter layouts. **Profiles** manages your sets of wheels. Favorite profiles appear first in the profile switcher.
+- In **Controller → Appearance**, click a part of the controller. Drag the hue strip and the color square to pick a color. **Save as** keeps a named copy of the colors, design and effects. Xbox and PlayStation have separate skins. Imported PNG artwork stays separate from saved palettes.
+- In **Controller → Overlay**, turn on the live controller and choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+- In **Settings → Appearance**, choose an app theme, set an accent color, or adjust the wheel's colors, opacity and text size. **Preview and move** lets you drag the wheel without opening a game.
 
 ## Live quick chats
 
 Enable the [Rocket League Stats API](https://www.rocketleague.com/developer/stats-api) before starting the game. In `TAGame\Config\TAStatsAPI.ini` (or `DefaultStatsAPI.ini`), set `PacketSendRate=5` and `Port=49123` under `[TAGame.MatchStatsExporter_TA]`, then restart Rocket League.
 
-In **Quick Chats → Wheel**, choose **Add rank roasts** for tier-specific lines or **Add live stats** for conditional all-chat messages. Each adds a new wheel without replacing your existing ones. Click a sector to edit its target, channel, rules and variants. For example, target the opponent with the most shots and no goals, set a minimum of three shots and use `{name}, {shots} shots, {goals} goals. Explain.` Leave the fallback blank to send nothing if the rule doesn't match.
+In **My wheels → Advanced**, choose **Add rank roasts wheel** for tier-specific lines or **Add live stats wheel** for conditional all-chat messages. Each adds a new wheel without replacing your existing ones. Select a slice and open **Advanced options** to edit targets and rules. For example, target the opponent with the most shots and no goals, set a minimum of three shots and use `{name}, {shots} shots, {goals} goals. Explain.` Leave the fallback blank to send nothing if the rule doesn't match.
 
 | Data | Placeholders |
 | --- | --- |
@@ -43,15 +50,15 @@ Match fields work without a player target. Opponent targets can follow scoreboar
 
 ## Community
 
-Open **Community** to search approved uploads and official packs. **Preview** shows the wheels, message variants and rules or a controller wearing the skin. **Install** activates a new profile or saves a PNG for one layout. Xbox and PlayStation keep separate images. Star favorites and manage local copies in **Installed**. You can still import downloaded files from Controller or Profiles.
+Open **Community** to search approved uploads and official packs. **Preview** shows the wheels, message variants and rules or a controller wearing the skin. **Install** activates a new profile or saves a PNG for one layout. Xbox and PlayStation keep separate images. Star favorites, find past installs in **Recent**, or preview local copies and check for updates in **Installed**. Controller filters use the upload title and include skins with no layout in the title.
 
 Only **Publish** needs a bindly.org email code. Check the entire active profile or original PNG before sending it for review. Approved submissions are public. Use **Preview → Report** on a community upload to send a private concern to staff without signing in. Community downloads count toward popularity; previews don't.
 
 Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 
-Settings and profiles are local. Update checks query GitHub. A new version downloads only when you select **Update**. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
+Settings and profiles are local. Update checks query GitHub. A new version downloads only when you select **Update**. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
-**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Starting in 1.5.1, active installs are counted from first-report-of-the-day, week and month flags, not an ID.
+**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Privacy to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Starting in 1.5.1, active installs are counted from first-report-of-the-day, week and month flags, not an ID.
 
 <details>
 <summary><strong>Build from source</strong></summary>
