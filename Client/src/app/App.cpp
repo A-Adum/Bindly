@@ -285,13 +285,9 @@ void App::SwitchProfile(bool next) {
   if (target == current && profiles.size() == 1) return;
   chat_.CancelCurrent(false);
   config_.SetActiveProfile(profiles[target].id);
-  config_.MarkDirty();
-  RebindHotkeys();
   if (window_) {
-    window_->ObserveUsage();
+    window_->ConfigChanged(true);
     window_->Toast(L"Profile: " + profiles[target].name, ui::ToastKind::Info);
-    window_->RefreshTrayTooltip();
-    window_->RequestRepaint();
   }
 }
 

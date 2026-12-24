@@ -87,7 +87,7 @@ class ProfilesPage {
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
-  enum class Modal { None, Create, Rename, Delete, Import, Export };
+  enum class Modal { None, Create, Rename, Delete, Import, Export, ResetControls };
   Modal        modal_ = Modal::None;
   std::wstring nameBuffer_;
   std::wstring targetId_;
@@ -95,6 +95,13 @@ class ProfilesPage {
   std::wstring path_;
   // Which profile's radial overrides are expanded. View state only.
   std::wstring radialEditId_;
+  bool favoritesOnly_ = false;
+  Profile deleted_;
+  size_t deletedIndex_ = 0;
+  bool deletedFavorite_ = false;
+  bool deletedActive_ = false;
+  uint64_t deletionRevision_ = 0;
+  std::vector<int64_t> deletedPacks_;
 };
 
 

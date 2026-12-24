@@ -825,17 +825,26 @@ void MainWindow::DrawFooter(Context& ui, const Rect& r) {
   bar.CutRight(18);
   auto& config = app_.config().config();
   if (!config.profiles.empty()) {
-    std::vector<std::wstring> names;
-    names.reserve(config.profiles.size());
-    int active = 0;
-    for (size_t i = 0; i < config.profiles.size(); ++i) {
-      names.push_back(config.profiles[i].name);
-      if (config.profiles[i].id == config.activeProfileId) active = static_cast<int>(i);
+    if (profileRevision_ != app_.config().revision()) {
+      profileNames_.clear();
+      profileOrder_.clear();
+      for (bool favorite : {true, false}) {
+        for (size_t i = 0; i < config.profiles.size(); ++i) {
+          const auto& p = config.profiles[i];
+          if (config.favoriteProfileIds.contains(p.id) != favorite) continue;
+          profileOrder_.push_back(i);
+          profileNames_.push_back(favorite ? L"★  " + p.name : p.name);
+        }
+      }
+      profileRevision_ = app_.config().revision();
     }
-    Rect drop = bar.CutRight(190);
-    if (ui.Dropdown(Hash("footer.profile"), drop, &active, names)) {
+    int active = 0;
+    for (size_t i = 0; i < profileOrder_.size(); ++i)
+      if (config.profiles[profileOrder_[i]].id == config.activeProfileId) active = static_cast<int>(i);
+    Rect drop = bar.CutRight(184);
+    if (ui.Dropdown(Hash("footer.profile"), drop, &active, profileNames_)) {
       app_.chat().CancelCurrent(false);
-      app_.config().SetActiveProfile(config.profiles[static_cast<size_t>(active)].id);
+      app_.config().SetActiveProfile(config.profiles[profileOrder_[active]].id);
       ConfigChanged(true);
     }
     bar.CutRight(8);
