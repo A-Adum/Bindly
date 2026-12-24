@@ -64,6 +64,7 @@ enum class BlockReason {
   GameNotRunning,
   GameNotForeground,
   DynamicTargetUnavailable,
+  PreviewChanged,
 };
 
 const wchar_t* BlockReasonText(BlockReason r);
@@ -183,11 +184,14 @@ class QuickChatManager {
   };
   struct ResolvedPool {
     size_t ruleIndex = kFallbackSmartRule;
-    uint64_t opponentRevision = 0;  // 0 for static legacy slots
+    std::wstring matchGuid;
+    std::wstring opponentKey;
+    std::wstring unavailableReason;
     bool dynamic = false;
     std::vector<ResolvedMessage> candidates;
   };
   ResolvedPool BuildPool(const QuickChatSlot& slot, const Settings& settings) const;
+  const ResolvedMessage* LockedCandidate(uint32_t slotId, const ResolvedPool& pool) const;
   // Chooses which message variant to send for this slot, honouring the configured
   // variant mode. UI thread only, like Trigger().
   size_t PickVariant(uint32_t slotId, const std::vector<size_t>& candidates);
@@ -241,7 +245,8 @@ class QuickChatManager {
     size_t ruleIndex = kFallbackSmartRule;
     std::wstring sourceTemplate;
     std::wstring resolvedText;
-    uint64_t opponentRevision = 0;
+    std::wstring matchGuid;
+    std::wstring opponentKey;
   };
   std::unordered_map<uint32_t, PreviewLock> previewLock_;
   // Random-target draws, per slot. `current` lives until the preview is released or the

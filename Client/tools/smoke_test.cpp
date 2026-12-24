@@ -501,6 +501,7 @@ void TestFullBackupExportImport() {
   ConfigManager cm;
   cm.config() = MakeDefaultConfig();
   cm.settings().radialScalePercent = 125;
+  cm.settings().compareOwnMmr = true;
   cm.settings().radialPositionMode = 2;
   cm.settings().radialOffsetX = -50;
   cm.settings().radialOffsetY = 80;
@@ -527,6 +528,7 @@ void TestFullBackupExportImport() {
   assert(cm2.config().profiles.size() == cm.config().profiles.size());
   assert(cm2.config().activeProfileId == cm.config().activeProfileId);
   assert(cm2.settings().radialScalePercent == 125);
+  assert(!cm2.settings().compareOwnMmr);  // Imported settings never grant lookup consent.
   assert(cm2.settings().radialPositionMode == 2);
   assert(cm2.settings().radialOffsetX == -50);
   assert(cm2.settings().radialOffsetY == 80);
@@ -952,9 +954,16 @@ void TestOpponentTemplates() {
     assert(!game::OpponentContext::ApplySkills(skills, 10, &ranked));  // never played 1v1
     assert(ranked.mmr == -1 && ranked.rank.empty());
     assert(!game::OpponentContext::ApplySkills(skills, 9, &ranked));  // Training has no rank
+    assert(game::OpponentContext::ApplySkills(R"({"playlists":[{"id":11,"tier":15}]})", 11, &ranked));
+    assert(ranked.mmr == -1 && ranked.rank == L"Diamond III");
+    game::OpponentSnapshot partial;
+    partial.opponents = {ranked, player};
+    const auto target = game::OpponentContext::ResolveFromSnapshot(partial, OpponentTarget::LowestRanked);
+    assert(target && target->name == player.name);
   }
 
   game::OpponentSnapshot roster;
+  roster.playlistId = 11;
   roster.opponents = {player};
   game::OpponentPlayer lower = player;
   lower.name = L"Low"; lower.primaryId = L"Steam|low|0"; lower.mmr = 900;
@@ -989,29 +998,141 @@ void TestOpponentTemplates() {
   }
 
   const auto resolved = ResolveOpponentTemplate(
-      L"{name} is {rank_full} at {mmr} MMR in {playlist} on {platform}", &player, 11);
+      L"{name} is {rank_full} at {mmr} MMR in {playlist} on {platform}", &player, roster);
   assert(resolved.valid);
   assert(resolved.text == L"TrashTalker is Diamond III Division II at 1038 MMR in 2v2 on Epic");
 
-  const auto playlistOnly = ResolveOpponentTemplate(L"Playing {playlist}", nullptr, 11);
+  const auto playlistOnly = ResolveOpponentTemplate(L"Playing {playlist}", nullptr, roster);
   assert(playlistOnly.valid && playlistOnly.text == L"Playing 2v2");
 
   // Static variants remain valid without live opponent data.
-  const auto fixed = ResolveOpponentTemplate(L"What a save!", nullptr, 11);
+  const auto fixed = ResolveOpponentTemplate(L"What a save!", nullptr, roster);
   assert(fixed.valid && fixed.text == L"What a save!");
 
   // Dynamic variants never leak an unresolved token into game chat.
-  auto noTarget = ResolveOpponentTemplate(L"{name}, you're {rank_short}", nullptr, 11);
+  auto noTarget = ResolveOpponentTemplate(L"{name}, you're {rank_short}", nullptr, roster);
   assert(!noTarget.valid);
   game::OpponentPlayer missingRank = player;
   missingRank.mmr = -1;
   missingRank.tier = -1;
   missingRank.rank.clear();
   missingRank.rankShort.clear();
-  auto noRank = ResolveOpponentTemplate(L"{rank_short} and talking?", &missingRank, 11);
+  auto noRank = ResolveOpponentTemplate(L"{rank_short} and talking?", &missingRank, roster);
   assert(!noRank.valid);
-  auto noMmr = ResolveOpponentTemplate(L"{mmr} MMR btw", &missingRank, 11);
+  auto noMmr = ResolveOpponentTemplate(L"{mmr} MMR btw", &missingRank, roster);
   assert(!noMmr.valid);
+
+  {
+    auto live = player;
+    auto match = roster;
+    for (const auto* token : {L"{score}", L"{goals}", L"{shots}", L"{assists}", L"{saves}",
+                              L"{touches}", L"{demos}", L"{accuracy}", L"{crossbar_hits}", L"{car}",
+                              L"{goal_speed}", L"{team_score}", L"{time_left}", L"{mmr_gap}"}) {
+      const auto missing = ResolveOpponentTemplate(token, &live, match);
+      assert(!missing.valid && missing.dynamic && missing.text.empty());
+    }
+    live.name = L"Rival{score}";  // Never expand placeholders from the player name.
+    live.score = 125; live.goals = 1; live.shots = 0; live.assists = 0; live.saves = 3;
+    live.touches = 12; live.demos = 2; live.crossbarHits = 4; live.car = L"Octane";
+    assert(!ResolveOpponentTemplate(L"{accuracy}%", &live, match).valid);
+    live.shots = 6;
+    match.localMmr = 1140;
+    const auto line = ResolveOpponentTemplate(
+        L"{player} {rank_short} {mmr_gap} gap: {score}/{goals}/{shots}/{assists}/{saves}/"
+        L"{touches}/{demos}/{crossbar_hits} {accuracy}% {car} {score} {custom}", &live, match);
+    assert(line.valid && line.dynamic);
+    assert(line.text == L"Rival{score} DIII 102 gap: 125/1/6/0/3/12/2/4 17% Octane 125 {custom}");
+    match.goalSpeedKph = 96; match.ourScore = 2; match.theirScore = 0; match.timeSeconds = 65;
+    auto gameLine = ResolveOpponentTemplate(L"{team_score} {time_left} {goal_speed} km/h", nullptr, match);
+    assert(gameLine.valid && gameLine.text == L"2-0 1:05 96 km/h");
+    match.overtime = true;
+    match.timeSeconds = 0;
+    assert(ResolveOpponentTemplate(L"{time_left}", nullptr, match).text == L"OT 0:00");
+  }
+
+  // A saved roast wheel must keep its targets and tier boundaries, never sending
+  // raw tokens or making up a rank when a player or lookup is missing.
+  {
+    ConfigManager cm;
+    cm.config() = MakeDefaultConfig();
+    ProfileManager profiles(cm);
+    const auto existing = profiles.FindWheel(0)->slots.front();
+    const auto index = profiles.AddRankRoastsWheel();
+    const auto second = profiles.AddRankRoastsWheel();
+    const auto& wheel = *profiles.FindWheel(index);
+    assert(wheel.name != profiles.FindWheel(second)->name);
+    assert(profiles.FindSlot(existing.id)->messages == existing.messages);
+    assert(wheel.slots.size() == kRadialSectorCount);
+    for (const auto& sector : wheel.slots) {
+      assert(profiles.LocateSlot(sector.id).wheel == index);
+      assert(sector.channel == ChatChannel::All && sector.opponentTarget != OpponentTarget::None);
+      for (const auto& line : sector.messages) {
+        assert(!ResolveOpponentTemplate(line, nullptr, roster).valid);
+        assert(!ResolveOpponentTemplate(line, &missingRank, roster).valid);
+        const auto preview = ResolveOpponentTemplate(line, &player, roster);
+        assert(preview.valid && preview.text.find(player.name) != std::wstring::npos);
+        assert(preview.text.find(L'{') == std::wstring::npos);
+      }
+    }
+    QuickChatSlot byRank;
+    assert(FromJson(ToJson(wheel.slots.front()), byRank));
+    assert(byRank.opponentTarget == OpponentTarget::Random);
+    size_t previousRule = kFallbackSmartRule;
+    for (int tier = 0; tier <= 22; ++tier) {
+      auto opponent = missingRank;
+      opponent.tier = tier;
+      const size_t rule = SelectSmartRule(byRank, {11, true, true, -1, tier});
+      // The punchline changes on promotion to a new rank, not between I, II and III.
+      assert((rule != previousRule) == (tier % 3 == 1));
+      previousRule = rule;
+      const auto& lines = SmartRuleMessages(byRank, rule);
+      assert(!lines.empty());
+      for (const auto& line : lines) {
+        const auto preview = ResolveOpponentTemplate(line, &opponent, roster);
+        const auto rank = game::OpponentContext::RankNameFromTier(tier);
+        assert(preview.valid && preview.text.find(opponent.name) != std::wstring::npos);
+        assert(preview.text.find(rank) != std::wstring::npos ||
+               preview.text.find(game::OpponentContext::RankShortName(rank)) != std::wstring::npos);
+      }
+    }
+  }
+
+  {
+    ConfigManager cm;
+    cm.config() = MakeDefaultConfig();
+    ProfileManager pm(cm);
+    const auto index = pm.AddLiveStatsRoastWheel();
+    auto& profile = *cm.activeProfile();
+    Profile loadedProfile;
+    assert(FromJson(ToJson(profile), loadedProfile));
+    assert(loadedProfile.wheels.size() == profile.wheels.size());
+    std::wstring why;
+    std::string bytes;
+    assert(ProfileManager::EncodePack(profile, bytes, why));
+    Profile pack;
+    assert(ProfileManager::PreviewPack(bytes, pack, why));
+    for (const auto* copy : {&pack, &loadedProfile}) {
+      const auto& sectors = copy->wheels.at(index).slots;
+      assert(sectors.size() == kRadialSectorCount);
+      for (size_t i = 0; i < sectors.size(); ++i) {
+        const auto& original = profile.wheels[index].slots[i];
+        assert(sectors[i].opponentTarget == original.opponentTarget);
+        assert(sectors[i].smartRules.at(0).condition == original.smartRules.at(0).condition);
+        assert(sectors[i].smartRules.at(0).messages == original.smartRules.at(0).messages);
+        assert(SelectSmartRule(sectors[i], {}) == kFallbackSmartRule);
+        assert(sectors[i].primaryMessage().empty());
+      }
+    }
+    auto& sector = profile.wheels[index].slots.front();
+    sector.opponentTarget = OpponentTarget::Count;
+    assert(!ProfileManager::EncodePack(profile, bytes, why));
+    sector.opponentTarget = OpponentTarget::BiggestRankGap;
+    sector.smartRules.front().condition = SmartRuleCondition::Count;
+    assert(!ProfileManager::EncodePack(profile, bytes, why));
+    sector.smartRules.front().condition = SmartRuleCondition::AccuracyAtMost;
+    sector.smartRules.front().value = 101;
+    assert(!ProfileManager::EncodePack(profile, bytes, why));
+  }
 
   // Target choice survives config round trips, while old/missing data defaults to None.
   QuickChatSlot slot;

@@ -169,6 +169,16 @@ enum class OpponentTarget : int {
   LowestRanked = 4,
   HighestRanked = 5,
   Random = 6,  // a random opponent per activation; the preview and the send agree
+  LowestScore = 7,
+  HighestScore = 8,
+  MostShotsNoGoals = 9,
+  FewestTouches = 10,
+  MostDemos = 11,
+  LastScorer = 12,
+  LastCrossbar = 13,
+  BiggestRankGap = 14,
+  WorstAccuracy = 15,
+  Count,
 };
 
 inline constexpr int kBalancedChatOpenMs = 150;
@@ -245,12 +255,23 @@ struct ProfileRadialOverrides {
 enum class SmartRuleCondition : int {
   Always = 0, Playlist = 1, RankAvailable = 2, RankUnavailable = 3,
   MmrAtLeast = 4, MmrAtMost = 5, TierAtLeast = 6, TierAtMost = 7,
+  ScoreAtMost = 8, ShotsAtLeast = 9, SavesAtMost = 10, TouchesAtMost = 11,
+  MoreDemosThanGoals = 12, AccuracyAtMost = 13, CrossbarHitsAtLeast = 14,
+  GoalsAtLeast = 15, Count,
 };
+constexpr int SmartRuleValueMax(SmartRuleCondition condition) {
+  switch (condition) {
+    case SmartRuleCondition::TierAtLeast:
+    case SmartRuleCondition::TierAtMost: return 22;
+    case SmartRuleCondition::AccuracyAtMost: return 100;
+    default: return 5000;
+  }
+}
 constexpr size_t kMaxSmartChatRules = 8;
 constexpr size_t kMaxSmartRuleVariants = 8;
 struct SmartChatRule {
   SmartRuleCondition condition = SmartRuleCondition::Always;
-  int value = 0;       // Playlist ID, MMR, or rank tier, depending on condition.
+  int value = 0;       // Playlist ID, MMR, rank tier or live stat threshold.
   int playlistId = 0;  // Optional additional filter (0 = any known/unknown playlist).
   std::vector<std::wstring> messages;
 };
@@ -350,6 +371,7 @@ struct Settings {
   bool       mappingsEnabled = false;
   ButtonMap  buttonMap{};
   bool       quickChatEnabled = true;   // master switch
+  bool       compareOwnMmr = false;     // opt in to looking up our own MMR for comparisons
   bool       startWithWindows = false;
   bool       startMinimized = false;
   bool       minimizeToTray = true;

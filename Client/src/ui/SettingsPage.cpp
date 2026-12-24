@@ -307,6 +307,11 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   number("settings.queue.length", L"Maximum queue length", L"Maximum allowed queued triggers when queuing is enabled.", settings.maxQueueLength, 1, 20, 1, L"");
   number("settings.length", L"Maximum message length", L"Maximum message length in characters. Longer messages are rejected.", settings.maxMessageLength, 1, 500, 10, L" chars");
 
+  section(L"Live stats & privacy");
+  toggle("settings.compareOwnMmr", L"Compare my MMR",
+         L"Sends your player ID to the configured rank provider (default: mmr.kmdw.dev) for MMR gaps. Off by default.",
+         settings.compareOwnMmr);
+
   section(L"Profile switching");
   bind(5, L"Next profile", L"Quickly cycle to the next profile during a match (Default: Back + RB).", settings.nextProfileHotkey);
   bind(6, L"Previous profile", L"Quickly cycle to the previous profile (Default: Back + LB).", settings.prevProfileHotkey);

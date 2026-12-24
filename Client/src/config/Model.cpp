@@ -42,6 +42,16 @@ const wchar_t* OpponentTargetName(OpponentTarget target) {
     case OpponentTarget::LowestRanked: return L"Lowest-ranked opponent";
     case OpponentTarget::HighestRanked: return L"Highest-ranked opponent";
     case OpponentTarget::Random: return L"Random opponent";
+    case OpponentTarget::LowestScore: return L"Lowest score";
+    case OpponentTarget::HighestScore: return L"Highest score";
+    case OpponentTarget::MostShotsNoGoals: return L"Most shots without a goal";
+    case OpponentTarget::FewestTouches: return L"Fewest ball touches";
+    case OpponentTarget::MostDemos: return L"Most demolitions";
+    case OpponentTarget::LastScorer: return L"Last goal scorer";
+    case OpponentTarget::LastCrossbar: return L"Last to hit the crossbar";
+    case OpponentTarget::BiggestRankGap: return L"Biggest MMR gap from you";
+    case OpponentTarget::WorstAccuracy: return L"Worst shooting accuracy";
+    case OpponentTarget::Count: break;
   }
   return L"None (fixed text)";
 }

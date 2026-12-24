@@ -4,15 +4,27 @@
 namespace chatter {
 bool SmartRuleMatches(const SmartChatRule& rule, const SmartChatContext& context) {
   if (rule.playlistId && context.playlistId != rule.playlistId) return false;
+  const auto atLeast = [&](int stat) { return context.hasOpponent && stat >= 0 && stat >= rule.value; };
+  const auto atMost = [&](int stat) { return context.hasOpponent && stat >= 0 && stat <= rule.value; };
   switch (rule.condition) {
     case SmartRuleCondition::Always: return true;
     case SmartRuleCondition::Playlist: return context.playlistId > 0 && context.playlistId == rule.value;
     case SmartRuleCondition::RankAvailable: return context.hasOpponent && context.hasRank;
     case SmartRuleCondition::RankUnavailable: return context.hasOpponent && !context.hasRank;
-    case SmartRuleCondition::MmrAtLeast: return context.hasOpponent && context.mmr >= 0 && context.mmr >= rule.value;
-    case SmartRuleCondition::MmrAtMost: return context.hasOpponent && context.mmr >= 0 && context.mmr <= rule.value;
-    case SmartRuleCondition::TierAtLeast: return context.hasOpponent && context.tier >= 0 && context.tier >= rule.value;
-    case SmartRuleCondition::TierAtMost: return context.hasOpponent && context.tier >= 0 && context.tier <= rule.value;
+    case SmartRuleCondition::MmrAtLeast: return atLeast(context.mmr);
+    case SmartRuleCondition::MmrAtMost: return atMost(context.mmr);
+    case SmartRuleCondition::TierAtLeast: return atLeast(context.tier);
+    case SmartRuleCondition::TierAtMost: return atMost(context.tier);
+    case SmartRuleCondition::ScoreAtMost: return atMost(context.score);
+    case SmartRuleCondition::ShotsAtLeast: return atLeast(context.shots);
+    case SmartRuleCondition::SavesAtMost: return atMost(context.saves);
+    case SmartRuleCondition::TouchesAtMost: return atMost(context.touches);
+    case SmartRuleCondition::MoreDemosThanGoals:
+      return context.hasOpponent && context.goals >= 0 && context.demos > context.goals;
+    case SmartRuleCondition::AccuracyAtMost: return atMost(context.accuracy);
+    case SmartRuleCondition::CrossbarHitsAtLeast: return atLeast(context.crossbarHits);
+    case SmartRuleCondition::GoalsAtLeast: return atLeast(context.goals);
+    case SmartRuleCondition::Count: break;
   }
   return false;  // Corrupt/unknown condition must never become an unconditional rule.
 }

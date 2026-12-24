@@ -19,6 +19,20 @@ void Read(const Value& v, const wchar_t* key, int& out) {
 void Read(const Value& v, const wchar_t* key, std::wstring& out) { if (v[key].isString()) out = v[key].asString(); }
 void Read(const Value& v, const wchar_t* key, Hotkey& out) { if (v.has(key)) FromJson(v[key], out); }
 
+template <typename Enum>
+Enum ReadEnum(const Value& value, Enum fallback) {
+  if (!value.isNumber()) return fallback;
+  const double n = value.asDouble();
+  if (n >= 0 && n < static_cast<int>(Enum::Count) && std::floor(n) == n)
+    return static_cast<Enum>(static_cast<int>(n));
+  return fallback;
+}
+
+void ClampRuleValues(SmartChatRule& rule) {
+  rule.value = std::clamp(rule.value, 0, SmartRuleValueMax(rule.condition));
+  rule.playlistId = std::clamp(rule.playlistId, 0, 1024);
+}
+
 struct SkinField {
   const wchar_t* key;
   uint32_t ControllerColors::* member;
@@ -212,6 +226,7 @@ Value ToJson(const Settings& settings) {
   v.set(L"perMessageCooldownMs", Value(s.perMessageCooldownMs)); v.set(L"queueMessages", Value(s.queueMessages));
   v.set(L"maxQueueLength", Value(s.maxQueueLength)); v.set(L"maxMessageLength", Value(s.maxMessageLength));
   v.set(L"requireForeground", Value(true)); v.set(L"quickChatEnabled", Value(s.quickChatEnabled));
+  v.set(L"compareOwnMmr", Value(s.compareOwnMmr));
   v.set(L"startWithWindows", Value(s.startWithWindows)); v.set(L"startMinimized", Value(s.startMinimized));
   v.set(L"minimizeToTray", Value(s.minimizeToTray)); v.set(L"notifyOnSend", Value(s.notifyOnSend));
   v.set(L"typingMode", Value(static_cast<int>(s.typingMode))); v.set(L"processName", Value(L"RocketLeague.exe"));
@@ -298,23 +313,17 @@ bool FromJson(const Value& v, QuickChatSlot& out) {
   int slotVariant = out.variantMode;
   Read(v,L"variantMode",slotVariant);
   out.variantMode = (slotVariant >= 0 && slotVariant <= 2) ? slotVariant : kInheritVariantMode;
-  int opponentTarget = static_cast<int>(out.opponentTarget);
-  Read(v,L"opponentTarget",opponentTarget);
-  out.opponentTarget = (opponentTarget >= static_cast<int>(OpponentTarget::None) &&
-                        opponentTarget <= static_cast<int>(OpponentTarget::Random))
-                           ? static_cast<OpponentTarget>(opponentTarget)
-                           : OpponentTarget::None;
+  out.opponentTarget = ReadEnum(v[L"opponentTarget"], OpponentTarget::None);
   out.smartRules.clear();
   if (v[L"smartRules"].isArray()) {
     for (const auto& entry : v[L"smartRules"].items()) {
       if (!entry.isObject() || out.smartRules.size() >= kMaxSmartChatRules) continue;
       SmartChatRule rule;
-      int condition = -1;
-      Read(entry, L"condition", condition);
-      if (condition < 0 || condition > static_cast<int>(SmartRuleCondition::TierAtMost)) continue;
-      rule.condition = static_cast<SmartRuleCondition>(condition);
+      rule.condition = ReadEnum(entry[L"condition"], SmartRuleCondition::Count);
+      if (rule.condition == SmartRuleCondition::Count) continue;
       Read(entry, L"value", rule.value);
       Read(entry, L"playlistId", rule.playlistId);
+      ClampRuleValues(rule);
       if (entry[L"messages"].isArray()) {
         for (const auto& text : entry[L"messages"].items()) {
           if (text.isString() && rule.messages.size() < kMaxSmartRuleVariants)
@@ -450,6 +459,7 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"globalCooldownMs",out.globalCooldownMs); Read(v,L"perMessageCooldownMs",out.perMessageCooldownMs);
     Read(v,L"queueMessages",out.queueMessages); Read(v,L"maxQueueLength",out.maxQueueLength);
     Read(v,L"maxMessageLength",out.maxMessageLength); Read(v,L"quickChatEnabled",out.quickChatEnabled);
+    Read(v,L"compareOwnMmr",out.compareOwnMmr);
     Read(v,L"startWithWindows",out.startWithWindows); Read(v,L"startMinimized",out.startMinimized);
     Read(v,L"minimizeToTray",out.minimizeToTray); Read(v,L"notifyOnSend",out.notifyOnSend);
     Read(v,L"detectIntervalMs",out.detectIntervalMs); Read(v,L"logToFile",out.logToFile); Read(v,L"logLevel",out.logLevel);
@@ -612,6 +622,11 @@ void SanitizeProfile(Profile& p) {
   std::vector<QuickChatWheel> repaired;
   for (auto& wheel : p.wheels) {
     wheel.name = Trim(SanitizeMessage(wheel.name)); BoundText(wheel.name,40);
+    // Appending a preset must not drop existing empty pages and shift its new index.
+    if (wheel.slots.empty()) {
+      repaired.push_back(std::move(wheel));
+      continue;
+    }
     for (size_t i = 0; i < wheel.slots.size(); i += kRadialSectorCount) {
       QuickChatWheel page;
       page.name = i == 0 ? wheel.name : std::wstring{};
@@ -654,19 +669,14 @@ void SanitizeProfile(Profile& p) {
       if (static_cast<int>(slot.channel) < 0 || static_cast<int>(slot.channel) > 2) slot.channel = ChatChannel::All;
       if (slot.variantMode < kInheritVariantMode || slot.variantMode > 2)
         slot.variantMode = kInheritVariantMode;
-      if (static_cast<int>(slot.opponentTarget) < static_cast<int>(OpponentTarget::None) ||
-          static_cast<int>(slot.opponentTarget) > static_cast<int>(OpponentTarget::Random))
+      if (slot.opponentTarget < OpponentTarget::None || slot.opponentTarget >= OpponentTarget::Count)
         slot.opponentTarget = OpponentTarget::None;
       if (slot.smartRules.size() > kMaxSmartChatRules) slot.smartRules.resize(kMaxSmartChatRules);
       std::erase_if(slot.smartRules, [](const SmartChatRule& rule) {
-        return static_cast<int>(rule.condition) < 0 ||
-               static_cast<int>(rule.condition) > static_cast<int>(SmartRuleCondition::TierAtMost);
+        return rule.condition < SmartRuleCondition::Always || rule.condition >= SmartRuleCondition::Count;
       });
       for (auto& rule : slot.smartRules) {
-        rule.value = std::clamp(rule.value, 0, 5000);
-        rule.playlistId = std::clamp(rule.playlistId, 0, 1024);
-        if (rule.condition == SmartRuleCondition::TierAtLeast ||
-            rule.condition == SmartRuleCondition::TierAtMost) rule.value = std::clamp(rule.value, 0, 22);
+        ClampRuleValues(rule);
         for (auto& message : rule.messages) { message = SanitizeMessage(message); BoundText(message,500); }
         std::erase_if(rule.messages, [](const std::wstring& m) { return m.empty(); });
         if (rule.messages.size() > kMaxSmartRuleVariants) rule.messages.resize(kMaxSmartRuleVariants);

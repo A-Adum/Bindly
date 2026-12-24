@@ -716,7 +716,7 @@ bool Context::Dropdown(Id id, const Rect& r, int* index, const std::vector<std::
   const bool usable = enabled && !items.empty();
   if (Clicked(id,r,usable)) {
     openDropdown_=wasOpen ? 0 : id;
-    dropdownScroll_=std::max(0,*index-3);
+    dropdownScroll_=static_cast<float>(std::max(0,*index-3));
     dropdownSeen_=true; RequestRepaint();
   }
   {
@@ -732,19 +732,23 @@ bool Context::Dropdown(Id id, const Rect& r, int* index, const std::vector<std::
     dropdownSeen_=true;
     constexpr float row=30;
     float below=bounds_.bottom()-r.bottom()-8,above=r.y-bounds_.y-8;
-    bool upward=below<120 && above>below;
-    int visible=std::max(1,std::min(static_cast<int>(items.size()),static_cast<int>(std::max(30.0f,std::min(240.0f,upward ? above : below))/row)));
-    dropdownScroll_=std::clamp(dropdownScroll_,0,std::max(0,static_cast<int>(items.size())-visible));
+    const int count=static_cast<int>(items.size());
+    const int rows=std::min(count,8);
+    bool upward=below<rows*row && above>below;
+    int visible=std::clamp(static_cast<int>((upward ? above : below)/row),1,rows);
+    const int maxScroll=count-visible;
     Rect popup{std::clamp(r.x,bounds_.x,std::max(bounds_.x,bounds_.right()-r.w)),upward ? r.y-visible*row-8 : r.bottom()+8,std::min(r.w,bounds_.w),visible*row};
     dropdownAnchor_=r; dropdownPopup_=popup;
     // Popup hit testing deliberately ignores the content clip. Interaction is completed
     // here while index/items still belong to the caller; only paint data is deferred.
     bool over=in_.mouseInside && popup.contains(in_.mouseX,in_.mouseY);
     if (over && in_.wheel!=0) {
-      dropdownScroll_=std::clamp(dropdownScroll_-static_cast<int>(in_.wheel*3),0,std::max(0,static_cast<int>(items.size())-visible));
+      dropdownScroll_-=in_.wheel*3;
       in_.wheel=0; mouseConsumed_=true;
     }
-    int hovered=over ? dropdownScroll_+std::clamp(static_cast<int>((in_.mouseY-popup.y)/row),0,visible-1) : -1;
+    dropdownScroll_=std::clamp(dropdownScroll_,0.0f,static_cast<float>(maxScroll));
+    int first=static_cast<int>(std::round(dropdownScroll_));
+    int hovered=over ? first+std::clamp(static_cast<int>((in_.mouseY-popup.y)/row),0,visible-1) : -1;
     if (over) cursor_=Cursor::Hand;
     if (over && in_.leftPressed) {
       int choice=hovered;
@@ -760,13 +764,17 @@ bool Context::Dropdown(Id id, const Rect& r, int* index, const std::vector<std::
         else if (key.vk==VK_UP) next=std::max(0,next-1);
         else if (key.vk==VK_HOME) next=0;
         else if (key.vk==VK_END) next=static_cast<int>(items.size())-1;
-        if (next!=*index) { *index=next; changed=true; dropdownScroll_=std::clamp(next-visible/2,0,std::max(0,static_cast<int>(items.size())-visible)); }
+        if (next!=*index) {
+          *index=next; changed=true;
+          first=std::clamp(next-visible/2,0,maxScroll);
+          dropdownScroll_=static_cast<float>(first);
+        }
       }
       in_.keys.clear(); in_.chars.clear();
     }
     if (openDropdown_==id) {
-      std::vector<std::wstring> labels(items.begin()+dropdownScroll_,items.begin()+dropdownScroll_+visible);
-      int first=dropdownScroll_,selected=*index;
+      std::vector<std::wstring> labels(items.begin()+first,items.begin()+first+visible);
+      int selected=*index;
       bool canUp=first>0,canDown=first+visible<static_cast<int>(items.size());
       dropdownShift_=upward ? 8.0f : -8.0f;
       dropdownPaint_=[this,popup,labels=std::move(labels),first,selected,hovered,canUp,canDown] {

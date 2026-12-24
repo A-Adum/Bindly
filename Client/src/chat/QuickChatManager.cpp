@@ -47,7 +47,8 @@ std::wstring CurrentTimeStr() {
   return buf;
 }
 
-std::wstring LiveDataError(const QuickChatSlot& slot, const game::OpponentSnapshot& snapshot) {
+std::wstring LiveDataError(const QuickChatSlot& slot, const game::OpponentSnapshot& snapshot,
+                           bool hasTarget, const std::wstring& missing) {
   if (!snapshot.statsConnected)
     return L"Stats API offline: enable PacketSendRate and restart Rocket League";
   if (!snapshot.localTeamKnown)
@@ -60,12 +61,18 @@ std::wstring LiveDataError(const QuickChatSlot& slot, const game::OpponentSnapsh
                    [](const game::OpponentPlayer& p) { return p.mmr >= 0; }))
     return snapshot.rankLookupConfigured ? L"Opponent MMR not available yet"
                                          : L"Highest/lowest target needs a configured rank API";
-  if (slot.opponentTarget != OpponentTarget::None && slot.opponentTarget != OpponentTarget::Random &&
-      !game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget))
-    return L"Selected opponent is not in the live roster";
-  if (!snapshot.rankLookupConfigured)
-    return L"No message resolved; rank API is not configured";
-  return L"No matching rule or usable fallback; check rank data";
+  if (slot.opponentTarget != OpponentTarget::None && !hasTarget) {
+    switch (slot.opponentTarget) {
+      case OpponentTarget::LastScorer: return L"No opponent scored the last goal";
+      case OpponentTarget::LastCrossbar: return L"No opponent hit the last crossbar";
+      case OpponentTarget::BiggestRankGap: return L"Compare MMR needs your rank and an opponent's rank";
+      case OpponentTarget::MostShotsNoGoals: return L"No opponent has shots without a goal";
+      case OpponentTarget::WorstAccuracy: return L"No shooting accuracy available yet";
+      default: return L"Waiting for the selected opponent or match stats";
+    }
+  }
+  if (!missing.empty()) return missing;
+  return L"No matching rule or usable message for these stats";
 }
 }  // namespace
 const wchar_t* BlockReasonText(BlockReason r) {
@@ -80,7 +87,8 @@ const wchar_t* BlockReasonText(BlockReason r) {
     case BlockReason::SlotCooldown: return L"Message cooldown prevented activation";
     case BlockReason::GameNotRunning: return L"Rocket League not detected; no input sent";
     case BlockReason::GameNotForeground: return L"Rocket League must be foreground; no input sent";
-    case BlockReason::DynamicTargetUnavailable: return L"Live opponent or rank data is not available yet";
+    case BlockReason::DynamicTargetUnavailable: return L"Waiting for live data or a matching rule";
+    case BlockReason::PreviewChanged: return L"Live chat changed. Reselect to preview it.";
   }
   return L"Activation refused";
 }
@@ -146,9 +154,19 @@ QuickChatManager::ResolvedPool QuickChatManager::BuildPool(
   } else {
     target = game::OpponentContext::ResolveFromSnapshot(snapshot, slot.opponentTarget);
   }
-  const SmartChatContext context{snapshot.playlistId, target.has_value(),
-                                 target && target->hasRank(), target ? target->mmr : -1,
-                                 target ? target->tier : -1};
+  SmartChatContext context{snapshot.playlistId, target.has_value(), target && target->hasRank()};
+  if (target) {
+    context.mmr = target->mmr;
+    context.tier = target->tier;
+    context.score = target->score;
+    context.goals = target->goals;
+    context.shots = target->shots;
+    context.saves = target->saves;
+    context.touches = target->touches;
+    context.demos = target->demos;
+    context.accuracy = target->accuracy();
+    context.crossbarHits = target->crossbarHits;
+  }
   pool.dynamic = slot.opponentTarget != OpponentTarget::None || !slot.smartRules.empty();
   // Ordered rules: a matching rule whose messages cannot currently be resolved
   // (e.g. rank is known but the MMR placeholder is still missing) is skipped.
@@ -157,16 +175,17 @@ QuickChatManager::ResolvedPool QuickChatManager::BuildPool(
     pool.candidates.clear();
     for (size_t i = 0; i < source.size(); ++i) {
       const auto& raw = source[i];
-      const bool tokens = HasOpponentPlaceholders(raw);
-      if (tokens) pool.dynamic = true;
-      const auto resolved = tokens
-          ? ResolveOpponentTemplate(raw, target ? &*target : nullptr, snapshot.playlistId)
-          : OpponentTemplateResult{true, raw, {}};
-      if (!resolved.valid || resolved.text.empty() ||
+      auto resolved = ResolveOpponentTemplate(raw, target ? &*target : nullptr, snapshot);
+      pool.dynamic |= resolved.dynamic;
+      if (!resolved.valid) {
+        if (pool.unavailableReason.empty()) pool.unavailableReason = std::move(resolved.error);
+        continue;
+      }
+      if (resolved.text.empty() ||
           SanitizeMessage(resolved.text) != resolved.text ||
           CodePointCount(resolved.text) > static_cast<size_t>(settings.maxMessageLength)) continue;
       try { (void)WideToUtf8(resolved.text); } catch (...) { continue; }
-      pool.candidates.push_back({i, raw, resolved.text});
+      pool.candidates.push_back({i, raw, std::move(resolved.text)});
     }
     return !pool.candidates.empty();
   };
@@ -183,7 +202,14 @@ QuickChatManager::ResolvedPool QuickChatManager::BuildPool(
     pool.ruleIndex = kFallbackSmartRule;
     collect(slot.messages);
   }
-  if (pool.dynamic) pool.opponentRevision = snapshot.revision;
+  if (pool.dynamic) {
+    if (pool.candidates.empty()) {
+      pool.unavailableReason = LiveDataError(slot, snapshot, target.has_value(), pool.unavailableReason);
+    } else {
+      pool.matchGuid = snapshot.matchGuid;
+      if (target) pool.opponentKey = game::OpponentContext::OpponentKey(*target);
+    }
+  }
   return pool;
 }
 std::wstring QuickChatManager::CooldownKey(uint32_t slotId) const {
@@ -198,6 +224,20 @@ size_t QuickChatManager::PickVariant(uint32_t slotId, const std::vector<size_t>&
   return variants_.Next(slotId, mode, candidates,
                         [](int n) { return n <= 1 ? 0 : RandomInt(0, n - 1); });
 }
+const QuickChatManager::ResolvedMessage* QuickChatManager::LockedCandidate(
+    uint32_t slotId, const ResolvedPool& pool) const {
+  const auto it = previewLock_.find(slotId);
+  if (it == previewLock_.end()) return nullptr;
+  const auto& lock = it->second;
+  // Ignore unrelated clock and scoreboard updates, but never substitute a new target.
+  if (pool.ruleIndex != lock.ruleIndex || pool.matchGuid != lock.matchGuid ||
+      pool.opponentKey != lock.opponentKey) return nullptr;
+  for (const auto& candidate : pool.candidates) {
+    if (candidate.index == lock.variantIndex && candidate.source == lock.sourceTemplate &&
+        candidate.text == lock.resolvedText) return &candidate;
+  }
+  return nullptr;
+}
 MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
   MessagePreview out;
   const auto* slot = profiles_.FindSlot(slotId);
@@ -206,34 +246,22 @@ MessagePreview QuickChatManager::PreviewSlot(uint32_t slotId) {
   ClampSettings(settings);
   const auto pool = BuildPool(*slot, settings);
   if (pool.candidates.empty()) {
-    if (pool.dynamic) out.unavailableReason = LiveDataError(*slot, opponents_.Snapshot());
+    out.unavailableReason = pool.unavailableReason;
     return out;
   }
   out.variantCount = pool.candidates.size();
-  std::vector<size_t> indices;
-  for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
-
-  // The locked preview includes the selected rule AND the live snapshot revision.
-  // If either changes, the old wording cannot accidentally be sent to a new target.
-  const auto locked = previewLock_.find(slotId);
-  const auto same = locked == previewLock_.end() ? pool.candidates.end() :
-      std::find_if(pool.candidates.begin(), pool.candidates.end(), [&](const ResolvedMessage& candidate) {
-        return candidate.index == locked->second.variantIndex &&
-               candidate.source == locked->second.sourceTemplate &&
-               candidate.text == locked->second.resolvedText &&
-               pool.ruleIndex == locked->second.ruleIndex &&
-               pool.opponentRevision == locked->second.opponentRevision;
-      });
-  if (same != pool.candidates.end()) {
+  if (const auto* same = LockedCandidate(slotId, pool)) {
     out.variantIndex = same->index;
     out.text = same->text;
   } else {
+    std::vector<size_t> indices;
+    for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
     const size_t picked = PickVariant(slotId, indices);
     const auto found = std::find_if(pool.candidates.begin(), pool.candidates.end(),
                                     [&](const ResolvedMessage& item) { return item.index == picked; });
     if (found == pool.candidates.end()) return out;
     previewLock_[slotId] = PreviewLock{found->index, pool.ruleIndex, found->source,
-                                       found->text, pool.opponentRevision};
+                                       found->text, pool.matchGuid, pool.opponentKey};
     out.variantIndex = found->index;
     out.text = found->text;
   }
@@ -321,21 +349,15 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   if (pool.candidates.empty()) {
     return block(pool.dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
   }
-  std::vector<size_t> indices;
-  for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
-  const auto locked = previewLock_.find(slotId);
-  const auto same = locked == previewLock_.end() ? pool.candidates.end() :
-      std::find_if(pool.candidates.begin(), pool.candidates.end(), [&](const ResolvedMessage& candidate) {
-        return candidate.index == locked->second.variantIndex &&
-               candidate.source == locked->second.sourceTemplate &&
-               candidate.text == locked->second.resolvedText &&
-               pool.ruleIndex == locked->second.ruleIndex &&
-               pool.opponentRevision == locked->second.opponentRevision;
-      });
   std::wstring chosen;
-  if (same != pool.candidates.end()) {
+  if (const auto* same = LockedCandidate(slotId, pool)) {
     chosen = same->text;
   } else {
+    // A late update must never substitute a new line or turn a blocked preview into a send.
+    if (source == TriggerSource::Radial && (pool.dynamic || previewLock_.contains(slotId)))
+      return block(BlockReason::PreviewChanged);
+    std::vector<size_t> indices;
+    for (const auto& candidate : pool.candidates) indices.push_back(candidate.index);
     const size_t index = PickVariant(slotId, indices);
     const auto candidate = std::find_if(pool.candidates.begin(), pool.candidates.end(),
          [&](const ResolvedMessage& item) { return item.index == index; });

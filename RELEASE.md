@@ -1,19 +1,21 @@
-# Bindly 1.4.0 for Windows x64
+# Bindly 1.5.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **Community:** Search, filter, sort by downloads and star favorites. Preview every wheel and message or try a controller skin on either layout before installing. Browsing and installing require no account.
-- **Installed:** Packs become new active profiles. Switch or remove them here. Duplicate a profile before removing it if you want to keep your edits. Skins are saved separately for Xbox and PlayStation.
-- **Publish:** Sign in with a bindly.org email code, preview your active profile or original PNG and submit it for staff approval. Use **Preview → Report** to flag community uploads without signing in.
-- **Animations:** The wheel eases open, glides between sectors and confirms a send before fading out. A blocked chat now says why. Menus, tabs, pop-ups and controls animate too. Turn off **Animation effects** in Windows to disable all of it.
-- **Chat reliability:** Balanced timing allows more time for chat to open. Bindly waits for held modifiers and reports failed sends without retrying an entire message.
+- **Two new wheels:** In Quick Chats → Wheel, choose **Add rank roasts** or **Add live stats**. Each adds eight editable all-chat slots to your current profile without replacing any existing wheels.
+- **Conditional messages:** Call out three or more shots without a goal, more demos than goals, a crossbar hit or a low score. Change the rules yourself. Missing stats are not treated as zero.
+- **Live placeholders:** Mix rank and MMR with points, goals, shots, assists, saves, touches, demos, shooting accuracy, observed crossbar hits, car, team score, clock and last goal speed. See the slot editor for the complete list.
+- **Nine new opponent targets:** Highest or lowest score, most shots without scoring, fewest touches, most demos, last scorer, last crossbar hitter, largest MMR gap from you and lowest shooting accuracy.
+- **Preview before sending:** Nothing sends automatically. If the selected opponent or line changes before you release, reselect the sector to preview it again.
+
+Enable Rocket League’s [Stats API](https://www.rocketleague.com/developer/stats-api) with `PacketSendRate=5` and TCP `Port=49123` before starting the game. Live stats work without a rank provider. Rank and MMR messages require a successful lookup. Use Bindly 1.5.0 or later to open shared files with new targets or rules.
 
 ## Privacy
 
-Favorites and installed profiles stay in your configuration. Community downloads count toward popularity without a device ID. Only the content you explicitly submit goes to moderators; approved uploads are public. Reports are private. Community sign-in is not saved to disk.
+With the Stats API enabled, Bindly looks up opponents’ public player IDs through your configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID to that provider. This is off by default. Turn it on only if you want to compare your own MMR.
 
 **Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 

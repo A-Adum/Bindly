@@ -308,6 +308,8 @@ bool ConfigManager::ImportFullBackup(const std::wstring& sourcePath, std::wstrin
       if (error) *error = L"Configuration validation failed. Profiles or settings contain invalid data.";
       return false;
     }
+    // A shared backup cannot opt this player into sending their ID to a rank provider.
+    imported.settings.compareOwnMmr = config_.settings.compareOwnMmr;
 
     if (persistenceBlocked_) {
       if (error) *error = L"Settings are locked for recovery. Restore the validated backup first.";

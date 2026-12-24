@@ -11,6 +11,14 @@ struct SmartChatContext {
   bool hasRank = false;
   int mmr = -1;
   int tier = -1;
+  int score = -1;
+  int goals = -1;
+  int shots = -1;
+  int saves = -1;
+  int touches = -1;
+  int demos = -1;
+  int accuracy = -1;  // percent; no shots means unavailable, not 0%
+  int crossbarHits = -1;
 };
 
 bool SmartRuleMatches(const SmartChatRule& rule, const SmartChatContext& context);

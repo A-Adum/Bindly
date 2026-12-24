@@ -338,6 +338,7 @@ void MainWindow::ObserveUsage() {
 void MainWindow::ConfigChanged(bool) {
   app_.chat().CancelCurrent(false);
   auto& settings = app_.config().settings();
+  app_.opponents().SetCompareOwnMmr(settings.compareOwnMmr);
   settings.requireForeground = true;
   settings.processName = L"RocketLeague.exe";
   app_.game().SetProcessName(settings.processName);

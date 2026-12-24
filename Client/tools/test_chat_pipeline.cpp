@@ -6,6 +6,11 @@
 #include <vector>
 
 using namespace chatter;
+namespace chatter::game {
+struct OpponentContextTestAccess {
+  static void Feed(OpponentContext& context, std::string_view json) { context.ProcessPacket(json); }
+};
+}
 namespace {
 const HWND gameWindow = reinterpret_cast<HWND>(1);
 enum class Fault { None, RejectOnce, RejectAlways, Partial, AltTab, ShiftTap, ShiftHeld, Cancel, RejectEnter, RejectOpen };
@@ -129,5 +134,72 @@ int main() {
     run(failure, L"stage=");
     assert(downs == std::vector<WORD>({'U'}));
   }
+
+  // No unpreviewed live line may go out, even if a missing stat arrives on release.
+  slot.channel = ChatChannel::All;
+  slot.opponentTarget = OpponentTarget::LowestScore;
+  slot.messages = {L"{name}: {score}"};
+  settings.chatOpenDelayMs = 0;
+  chat.ClearCooldowns();
+  downs.clear();
+  assert(!chat.PreviewSlot(1).valid);
+  auto feed = [&](int score, int time, const char* id) {
+    game::OpponentContextTestAccess::Feed(opponents,
+        std::string(R"({"Event":"UpdateState","Data":{"MatchGuid":"m","Game":{"PlaylistId":11,)"
+                    R"("bHasTarget":true,"Target":{"TeamNum":0},"TimeSeconds":)") +
+        std::to_string(time) + R"(},"Players":[{"TeamNum":1,"Name":"Rival","Shortcut":2,"PrimaryId":")" +
+        id + R"(","Goals":0,"Shots":5,"Score":)" + std::to_string(score) + "}]}}");
+  };
+  feed(10, 98, "Epic|one|0");
+  assert(chat.Trigger(1, TriggerSource::Radial).reason == BlockReason::PreviewChanged);
+  assert(chat.PreviewSlot(1).text == L"Rival: 10");
+  feed(11, 98, "Epic|one|0");
+  assert(chat.Trigger(1, TriggerSource::Radial).reason == BlockReason::PreviewChanged);
+  assert(chat.PreviewSlot(1).text == L"Rival: 11");
+  feed(11, 98, "Epic|two|0");  // Identical display name and score, different player.
+  assert(chat.Trigger(1, TriggerSource::Radial).reason == BlockReason::PreviewChanged);
+  assert(downs.empty());
+  assert(chat.PreviewSlot(1).text == L"Rival: 11");
+  feed(11, 97, "Epic|two|0");  // An unrelated tick must not block the selected line.
+  run(Fault::None, L"stage=complete");
+  assert(downs == std::vector<WORD>({'T','R','i','v','a','l',':',' ','1','1',VK_RETURN}));
+  slot.messages.clear();
+  slot.smartRules = {{SmartRuleCondition::ScoreAtMost, 11, 0, {L"{score} points?"}}};
+  assert(chat.PreviewSlot(1).text == L"11 points?");
+  feed(12, 96, "Epic|two|0");
+  assert(chat.Trigger(1, TriggerSource::Radial).reason == BlockReason::DynamicTargetUnavailable);
+  assert(!chat.PreviewSlot(1).valid);
+  chat.ReleaseAllPreviews();
+  const size_t liveWheel = profiles.AddLiveStatsRoastWheel();
+  const auto* wheel = profiles.FindWheel(liveWheel);
+  assert(wheel && wheel->slots.size() == kRadialSectorCount);
+  for (const auto& sector : wheel->slots) {
+    const auto preview = chat.PreviewSlot(sector.id);
+    const bool ready = sector.opponentTarget == OpponentTarget::MostShotsNoGoals ||
+                       sector.opponentTarget == OpponentTarget::LowestScore ||
+                       sector.opponentTarget == OpponentTarget::WorstAccuracy;
+    assert(preview.valid == ready);
+  }
+  // Two observed opponents qualify for all eight sectors, without a rank lookup.
+  using game::OpponentContextTestAccess;
+  OpponentContextTestAccess::Feed(opponents, R"({"Event":"UpdateState","Data":{"MatchGuid":"m",
+    "Game":{"PlaylistId":11,"bHasTarget":true,"Target":{"TeamNum":0},"TimeSeconds":63},
+    "Players":[{"Name":"Rival","TeamNum":1,"PrimaryId":"Epic|two|0","Shortcut":2,"Score":12,
+                "Goals":0,"Shots":5,"Demos":3,"Touches":2,"Saves":1,"Assists":0},
+               {"Name":"Scorer","TeamNum":1,"PrimaryId":"Epic|three|0","Shortcut":3,"Score":150,
+                "Goals":1,"Shots":1,"Demos":0,"Touches":10,"Saves":0,"Assists":0}]}})");
+  OpponentContextTestAccess::Feed(opponents, R"({"Event":"CrossbarHit","Data":{"MatchGuid":"m",
+    "BallLastTouch":{"Player":{"Name":"Rival","Shortcut":2,"TeamNum":1}}}})");
+  OpponentContextTestAccess::Feed(opponents, R"({"Event":"GoalScored","Data":{"MatchGuid":"m",
+    "Scorer":{"Name":"Scorer","Shortcut":3,"TeamNum":1},"GoalSpeed":2000}})");
+  for (const auto& sector : wheel->slots) {
+    const auto preview = chat.PreviewSlot(sector.id);
+    assert(preview.valid && preview.text.find(L'{') == std::wstring::npos);
+    const bool scorer = sector.opponentTarget == OpponentTarget::HighestScore ||
+                        sector.opponentTarget == OpponentTarget::LastScorer;
+    assert(preview.text.find(scorer ? L"Scorer" : L"Rival") != std::wstring::npos);
+  }
+  OpponentContextTestAccess::Feed(opponents, R"({"Event":"MatchDestroyed","Data":{"MatchGuid":"m"}})");
+  for (const auto& sector : wheel->slots) assert(!chat.PreviewSlot(sector.id).valid);
   chat.Stop();
 }

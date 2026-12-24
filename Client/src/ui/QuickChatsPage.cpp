@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <unordered_map>
 #include "core/PathUtil.h"
 #include "core/StringUtil.h"
@@ -9,6 +10,97 @@
 
 namespace chatter::ui {
 namespace {
+std::wstring_view FirstRuleMessage(const QuickChatSlot& slot) {
+  for (const auto& rule : slot.smartRules)
+    for (const auto& message : rule.messages)
+      if (!message.empty()) return message;
+  return {};
+}
+
+// Match the target and the displayed stats against the same roster update.
+void DrawLiveTarget(Context& ui, Rect area, PageContext& ctx, OpponentTarget choice) {
+  if (choice == OpponentTarget::None) {
+    ui.Text(area, L"Choose a target for player stats, rank rules or opponent placeholders. Match fields work without one.",
+            {FontRole::Small, theme::kTextDim});
+    return;
+  }
+  const bool compare = ctx.config.settings().compareOwnMmr;
+  const bool gap = choice == OpponentTarget::BiggestRankGap;
+  const auto warn = [&](std::wstring_view text) {
+    ui.Text(area, text, {FontRole::Small, theme::kWarning, Align::Left, true, true});
+  };
+  if (gap && !compare) {
+    warn(L"MMR comparison is off. Turn on “Compare my MMR” in Settings → Live stats & privacy.");
+    return;
+  }
+  const auto snapshot = ctx.opponents.Snapshot();
+  if (gap && !snapshot.rankLookupConfigured) {
+    warn(L"MMR comparison requires a configured rank provider.");
+    return;
+  }
+  if (snapshot.opponents.empty()) {
+    if (gap) warn(L"Waiting for live opponents. The gap needs both your MMR and an opponent’s MMR.");
+    else if (snapshot.status.empty()) warn(L"Waiting for live opponents from the Rocket League Stats API.");
+    else warn(snapshot.status);
+    return;
+  }
+  if (choice == OpponentTarget::Random) {
+    ui.Text(area, L"Live: picks one of " + std::to_wstring(snapshot.opponents.size()) + L" opponents each time",
+            {FontRole::Small, theme::kAccent});
+    return;
+  }
+  if (gap && !game::RankPlaylist(snapshot.playlistId)) {
+    warn(L"MMR comparison requires a playlist with ranks.");
+    return;
+  }
+  if (gap && snapshot.localMmr < 0) {
+    warn(L"Waiting for your MMR. The gap needs both your MMR and an opponent’s MMR.");
+    return;
+  }
+  const auto target = game::OpponentContext::ResolveFromSnapshot(snapshot, choice);
+  if (!target) {
+    switch (choice) {
+      case OpponentTarget::BiggestRankGap: warn(L"Your MMR is known. Waiting for an opponent’s MMR."); break;
+      case OpponentTarget::LastScorer: warn(L"Waiting for an opponent to score."); break;
+      case OpponentTarget::LastCrossbar: warn(L"Waiting for an opponent to hit the crossbar."); break;
+      case OpponentTarget::MostShotsNoGoals: warn(L"No opponent with shots and no goals yet."); break;
+      case OpponentTarget::WorstAccuracy: warn(L"Waiting for an opponent with at least one shot."); break;
+      default: warn(L"No opponent matches this target yet."); break;
+    }
+    return;
+  }
+
+  std::wstring live = L"Live: " + target->name;
+  if (!target->car.empty()) live += L" · " + target->car;
+  if (!target->rank.empty()) live += L" · " + target->rank;
+  if (target->division >= 0 && target->division <= 3) live += L" Div " + std::to_wstring(target->division + 1);
+  if (target->mmr >= 0) {
+    live += L" · " + std::to_wstring(target->mmr) + L" MMR";
+    if (compare && snapshot.localMmr >= 0)
+      live += L" · gap " + std::to_wstring(std::abs(target->mmr - snapshot.localMmr)) + L" MMR";
+  } else {
+    live += snapshot.rankLookupConfigured ? L" · rank pending" : L" · rank provider not configured";
+  }
+  ui.Text(area.CutTop(22), live, {FontRole::Small, theme::kAccent});
+  std::wstring stats;
+  auto stat = [&](int value, const wchar_t* unit) {
+    if (value < 0) return;
+    if (!stats.empty()) stats += L"  ·  ";
+    stats += std::to_wstring(value);
+    stats += unit;
+  };
+  stat(target->score, L" pts");
+  stat(target->goals, L" goals");
+  stat(target->shots, L" shots");
+  stat(target->accuracy(), L"% accuracy");
+  stat(target->saves, L" saves");
+  stat(target->assists, L" assists");
+  stat(target->touches, L" touches");
+  stat(target->demos, L" demos");
+  stat(target->crossbarHits, L" crossbar hits");
+  ui.Text(area, stats.empty() ? L"Waiting for player stats." : std::wstring_view(stats), {FontRole::Small, theme::kTextDim});
+}
+
 // Second line of a sector card. Deliberately short: a card has room for two lines.
 std::wstring SectorSubtitle(const QuickChatSlot& slot) {
   std::wstring text = ChannelShortName(slot.channel);
@@ -33,6 +125,7 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     confirmDelete_ = 0;
   }
   if (editing_) {
+    if (editingProfile_.empty()) ui.ScrollTo(Hash("editor.scroll"), 0);
     if (profile) editingProfile_ = profile->id;
     DrawEditor(ui, body, ctx);
     return;
@@ -74,6 +167,23 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     area.CutTop(14);
     if (!profile) return;
     if (!listView_) {
+      tools.CutRight(8);
+      const bool ranks = ui.Button(Hash("qc.wheel.rankroasts"), tools.CutRight(152), L"Add rank roasts",
+                                   {.variant = ButtonVariant::Outline,
+                                    .tooltip = L"Add an all-chat wheel using live opponent ranks. Requires the Rocket League Stats API."});
+      tools.CutRight(8);
+      const bool stats = ui.Button(Hash("qc.wheel.livestats"), tools.CutRight(152), L"Add live stats",
+                                   {.variant = ButtonVariant::Outline,
+                                    .tooltip = L"Add an all-chat roast wheel gated by live Rocket League stats. You choose when to send."});
+      if (ranks || stats) {
+        visibleWheel_ = stats ? ctx.profiles.AddLiveStatsRoastWheel() : ctx.profiles.AddRankRoastsWheel();
+        drag_.Clear();
+        ui.ClearFocus();
+        ctx.host.ConfigChanged(true);
+        ctx.host.Toast(stats ? L"Live stats added. Select a sector to edit its rules or opponent."
+                             : L"Rank roasts added. Select a sector to edit its lines or opponent.", ToastKind::Success);
+        return;
+      }
       DrawWheel(ui, area, ctx);
       return;
     }
@@ -192,15 +302,10 @@ void QuickChatsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
                            L"  ·  " + RadialSectorName(r.sector);
       if (slot.variantCount() > 1) label += L"  ·  " + std::to_wstring(slot.variantCount()) + L" variants";
       ui.Text(content.CutTop(26), label, {FontRole::BodyStrong, slot.enabled ? theme::kText : theme::kTextMuted});
-      const auto& primary = slot.primaryMessage();
-      std::wstring summary = primary;
+      std::wstring_view summary = slot.primaryMessage();
       if (summary.empty()) {
-        for (const auto& rule : slot.smartRules) {
-          for (const auto& message : rule.messages) {
-            if (!message.empty()) { summary = L"Rule: " + message; break; }
-          }
-          if (!summary.empty()) break;
-        }
+        summary = FirstRuleMessage(slot);
+        if (!summary.empty()) ui.Text(content.CutLeft(30), L"Rule:", {FontRole::Small, theme::kTextDim});
       }
       ui.Text(content, !summary.empty() ? summary : L"No message yet — edit to add one.",
               {FontRole::Small, theme::kTextDim});
@@ -558,8 +663,9 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
     const size_t index = static_cast<size_t>(hoverSector_);
     const bool occupied = index < slots.size();
     ui.Text(hub.CutTop(22), RadialSectorName(index), {FontRole::SmallStrong, theme::kAccentText, Align::Center});
-    const std::wstring_view preview = drag_.dragging ? (occupied ? L"Swap messages" : L"Move here") :
+    std::wstring_view preview = drag_.dragging ? (occupied ? L"Swap messages" : L"Move here") :
         !occupied ? L"Add a message" : std::wstring_view(slots[index].primaryMessage());
+    if (occupied && preview.empty()) preview = FirstRuleMessage(slots[index]);
     ui.Text(hub, preview, {FontRole::BodyStrong, theme::kText, Align::Center, true, true});
   }
   ui.EndFx(fx);
@@ -714,7 +820,10 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
       removeVariant = i;
     form.CutTop(6);
   }
-  if (slot->messages.empty()) {
+  if (!slot->smartRules.empty() && slot->primaryMessage().empty()) {
+    ui.Text(form.CutTop(30), L"No fallback. This slot is available only when a rule matches.",
+            {FontRole::Small, theme::kAccentText});
+  } else if (slot->messages.empty()) {
     ui.Text(form.CutTop(30), L"No variants yet — add one below.", {FontRole::Small, theme::kWarning});
   }
   Rect addVariantRow = form.CutTop(34);
@@ -760,9 +869,27 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
           L"Rules choose a different message pool when you activate this slot. They never\n"
           L"send automatically. The variants above are used if no rule matches.",
           {FontRole::Small, theme::kTextDim, Align::Left, true, true});
-  static const std::vector<std::wstring> conditions{
-      L"Always", L"Playlist equals", L"Rank available", L"Rank unavailable",
-      L"MMR at least", L"MMR at most", L"Rank tier at least", L"Rank tier at most"};
+  struct RuleControl {
+    const wchar_t* label;
+    std::wstring_view field = {};
+    int step = 1;
+    std::wstring_view suffix = {};
+  };
+  static constexpr RuleControl ruleControls[] = {
+      {L"Always"}, {L"Playlist equals", L"Playlist"}, {L"Rank available"}, {L"Rank unavailable"},
+      {L"MMR at least", L"MMR", 50, L" MMR"}, {L"MMR at most", L"MMR", 50, L" MMR"},
+      {L"Rank tier at least", L"Rank tier", 1, L" tier"}, {L"Rank tier at most", L"Rank tier", 1, L" tier"},
+      {L"Score at most", L"Score", 1, L" pts"}, {L"Shots at least", L"Shots"},
+      {L"Saves at most", L"Saves"}, {L"Touches at most", L"Touches"},
+      {L"More demos than goals"}, {L"Accuracy at most", L"Accuracy", 1, L"%"},
+      {L"Crossbar hits at least", L"Crossbar hits"}, {L"Goals at least", L"Goals"}};
+  static_assert(std::size(ruleControls) == static_cast<size_t>(SmartRuleCondition::Count));
+  static const std::vector<std::wstring> conditions = [] {
+    std::vector<std::wstring> labels;
+    labels.reserve(std::size(ruleControls));
+    for (const auto& control : ruleControls) labels.emplace_back(control.label);
+    return labels;
+  }();
   static const std::vector<int> playlistIds = [] {
     std::vector<int> ids{0};
     for (const auto& playlist : game::kPlaylists)
@@ -799,13 +926,18 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
 
     Rect row = form.CutTop(36);
     ui.Text(row.CutLeft(116), L"Condition", {FontRole::BodyStrong});
-    int selectedCondition = std::clamp(static_cast<int>(rule.condition), 0, 7);
+    int selectedCondition = static_cast<int>(rule.condition);
     if (ui.Dropdown(Id2("editor.rule.condition", slot->id * 128 + i), row.CutLeft(230),
                     &selectedCondition, conditions)) {
-      rule.condition = static_cast<SmartRuleCondition>(selectedCondition);
+      const auto next = static_cast<SmartRuleCondition>(selectedCondition);
+      if (ruleControls[static_cast<int>(rule.condition)].field != ruleControls[selectedCondition].field)
+        rule.value = next == SmartRuleCondition::Playlist ? playlistIds[1] : 0;
+      rule.condition = next;
       ctx.chat.ReleasePreview(slot->id);
       ctx.host.ConfigChanged(false);
     }
+    row.CutLeft(12);
+    ui.Text(row, L"Scroll the list or use ↑ / ↓ for more conditions.", {FontRole::Small, theme::kTextDim});
     Rect playlistRow = form.CutTop(36);
     ui.Text(playlistRow.CutLeft(116), L"Only in", {FontRole::BodyStrong});
     int selectedPlaylist = 0;
@@ -817,16 +949,13 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
       ctx.chat.ReleasePreview(slot->id);
       ctx.host.ConfigChanged(false);
     }
-    if (rule.condition == SmartRuleCondition::Playlist ||
-        rule.condition == SmartRuleCondition::MmrAtLeast || rule.condition == SmartRuleCondition::MmrAtMost ||
-        rule.condition == SmartRuleCondition::TierAtLeast || rule.condition == SmartRuleCondition::TierAtMost) {
+    const auto& control = ruleControls[selectedCondition];
+    if (!control.field.empty()) {
       Rect thresholdRow = form.CutTop(36);
-      const bool isPlaylist = rule.condition == SmartRuleCondition::Playlist;
       const bool isTier = rule.condition == SmartRuleCondition::TierAtLeast ||
                           rule.condition == SmartRuleCondition::TierAtMost;
-      ui.Text(thresholdRow.CutLeft(116), isPlaylist ? L"Playlist" : (isTier ? L"Rank tier" : L"MMR"),
-              {FontRole::BodyStrong});
-      if (isPlaylist) {
+      ui.Text(thresholdRow.CutLeft(116), control.field, {FontRole::BodyStrong});
+      if (rule.condition == SmartRuleCondition::Playlist) {
         int which = 0;
         auto it = std::find(playlistIds.begin(), playlistIds.end(), rule.value);
         if (it != playlistIds.end()) which = static_cast<int>(it - playlistIds.begin());
@@ -836,11 +965,23 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
           ctx.chat.ReleasePreview(slot->id);
           ctx.host.ConfigChanged(false);
         }
-      } else if (ui.Stepper(Id2("editor.rule.value", slot->id * 128 + i),
-                            thresholdRow.CutLeft(180), &rule.value, 0, isTier ? 22 : 5000,
-                            isTier ? 1 : 50, isTier ? L" tier" : L" MMR")) {
-        ctx.chat.ReleasePreview(slot->id);
-        ctx.host.ConfigChanged(false);
+      } else {
+        const int limit = SmartRuleValueMax(rule.condition);
+        const int before = rule.value;
+        ui.Stepper(Id2("editor.rule.value", slot->id * 128 + i), thresholdRow.CutLeft(180),
+                   &rule.value, 0, limit, control.step, control.suffix);
+        if (rule.condition == SmartRuleCondition::ScoreAtMost) {
+          thresholdRow.CutLeft(10);
+          if (ui.Button(Id2("editor.rule.score.down", slot->id * 128 + i), thresholdRow.CutLeft(64), L"−100",
+                        {.enabled = rule.value > 0})) rule.value = std::max(0, rule.value - 100);
+          thresholdRow.CutLeft(6);
+          if (ui.Button(Id2("editor.rule.score.up", slot->id * 128 + i), thresholdRow.CutLeft(64), L"+100",
+                        {.enabled = rule.value < limit})) rule.value = std::min(limit, rule.value + 100);
+        }
+        if (rule.value != before) {
+          ctx.chat.ReleasePreview(slot->id);
+          ctx.host.ConfigChanged(false);
+        }
       }
       if (isTier) {
         thresholdRow.CutLeft(10);
@@ -910,47 +1051,39 @@ void QuickChatsPage::DrawEditor(Context& ui, const Rect& body, PageContext& ctx)
 
   form.CutTop(14);
   ui.SectionHeading(form.CutTop(26), L"Live opponent target");
-  ui.Text(form.CutTop(42),
-          L"Optional: resolve opponent data when you select this slot. Use {name}, {rank},\n"
-          L"{rank_short}, {rank_full}, {division}, {mmr}, {playlist}, or {platform} in a variant.",
-          {FontRole::Small, theme::kTextDim, Align::Left, true, true});
   Rect opponentRow = form.CutTop(36);
   ui.Text(opponentRow.CutLeft(116), L"Target", {FontRole::BodyStrong});
-  static const std::vector<std::wstring> opponentTargets{
-      OpponentTargetName(OpponentTarget::None), OpponentTargetName(OpponentTarget::Opponent1),
-      OpponentTargetName(OpponentTarget::Opponent2), OpponentTargetName(OpponentTarget::Opponent3),
-      OpponentTargetName(OpponentTarget::LowestRanked), OpponentTargetName(OpponentTarget::HighestRanked),
-      OpponentTargetName(OpponentTarget::Random)};
+  static const std::vector<std::wstring> opponentTargets = [] {
+    std::vector<std::wstring> names;
+    names.reserve(static_cast<size_t>(OpponentTarget::Count));
+    for (int i = 0; i < static_cast<int>(OpponentTarget::Count); ++i)
+      names.emplace_back(OpponentTargetName(static_cast<OpponentTarget>(i)));
+    return names;
+  }();
   int opponentChoice = static_cast<int>(slot->opponentTarget);
-  if (ui.Dropdown(Id2("editor.opponent", slot->id), opponentRow.CutLeft(240), &opponentChoice,
+  if (ui.Dropdown(Id2("editor.opponent", slot->id), opponentRow.CutLeft(280), &opponentChoice,
                   opponentTargets)) {
-    slot->opponentTarget = static_cast<OpponentTarget>(
-        std::clamp(opponentChoice, 0, static_cast<int>(OpponentTarget::Random)));
+    slot->opponentTarget = static_cast<OpponentTarget>(opponentChoice);
     ctx.chat.ReleasePreview(slot->id);
     ctx.host.ConfigChanged(false);
   }
-  if (slot->opponentTarget != OpponentTarget::None) {
-    const auto snapshot = ctx.opponents.Snapshot();
-    const auto target = ctx.opponents.Resolve(slot->opponentTarget);
-    std::wstring live = L"Live: ";
-    if (slot->opponentTarget == OpponentTarget::Random && !snapshot.opponents.empty()) {
-      live += L"picks one of " + std::to_wstring(snapshot.opponents.size()) + L" opponents each time";
-    } else if (target) {
-      live += target->name;
-      if (!target->rank.empty()) live += L" · " + target->rank;
-      if (target->division >= 0 && target->division <= 3) live += L" Div " + std::to_wstring(target->division + 1);
-      if (target->mmr >= 0) live += L" · " + std::to_wstring(target->mmr) + L" MMR";
-      else if (!snapshot.rankLookupConfigured) live += L" · rank provider not configured";
-      else live += L" · rank pending";
-    } else {
-      live += snapshot.status.empty() ? L"waiting for opponent data" : snapshot.status;
-    }
-    const bool ready = target || (slot->opponentTarget == OpponentTarget::Random && !snapshot.opponents.empty());
-    ui.Text(form.CutTop(28), live, {FontRole::Small, ready ? theme::kAccent : theme::kWarning});
-  } else {
-    ui.Text(form.CutTop(28), L"Choose a target above to use rank/MMR conditions or opponent placeholders.",
-            {FontRole::Small, theme::kTextDim});
-  }
+  opponentRow.CutLeft(12);
+  ui.Text(opponentRow, L"Scroll the list or use ↑ / ↓ for more targets.", {FontRole::Small, theme::kTextDim});
+  Rect feedback = form.CutTop(46);
+  if (!feedback.intersect(area).empty()) DrawLiveTarget(ui, feedback, ctx, slot->opponentTarget);
+
+  ui.SectionHeading(form.CutTop(26), L"Message placeholders");
+  auto fields = [&](std::wstring_view label, std::wstring_view tokens) {
+    Rect line = form.CutTop(21);
+    ui.Text(line.CutLeft(116), label, {FontRole::SmallStrong});
+    ui.Text(line, tokens, {FontRole::Small, theme::kTextDim});
+  };
+  fields(L"Player", L"{name} or {player}  ·  {platform}  ·  {car}");
+  fields(L"Scoreboard", L"{score} (points)  ·  {goals}  ·  {shots}  ·  {saves}  ·  {assists}  ·  {touches}  ·  {demos}");
+  fields(L"Shooting", L"{crossbar_hits}  ·  {accuracy} (rounded goals / shots as a percent; type {accuracy}% to include the sign)");
+  fields(L"Rank", L"{rank}  ·  {rank_short}  ·  {rank_full}  ·  {division}  ·  {mmr}");
+  fields(L"MMR gap", L"{mmr_gap} (absolute difference from you; requires “Compare my MMR” in Settings)");
+  fields(L"Match", L"{playlist}  ·  {team_score} (ours-theirs)  ·  {time_left} (m:ss or OT m:ss)  ·  {goal_speed} (last goal, km/h)");
 
   form.CutTop(12);
   ui.SectionHeading(form.CutTop(26), L"Wheel position");

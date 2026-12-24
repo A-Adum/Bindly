@@ -26,6 +26,15 @@ std::wstring RuleCaption(size_t index, const SmartChatRule& rule) {
     case SmartRuleCondition::MmrAtMost: text += L"MMR ≤ " + std::to_wstring(rule.value); break;
     case SmartRuleCondition::TierAtLeast: text += game::OpponentContext::RankNameFromTier(rule.value) + L" or higher"; break;
     case SmartRuleCondition::TierAtMost: text += game::OpponentContext::RankNameFromTier(rule.value) + L" or lower"; break;
+    case SmartRuleCondition::ScoreAtMost: text += L"Score ≤ " + std::to_wstring(rule.value) + L" pts"; break;
+    case SmartRuleCondition::ShotsAtLeast: text += L"Shots ≥ " + std::to_wstring(rule.value); break;
+    case SmartRuleCondition::SavesAtMost: text += L"Saves ≤ " + std::to_wstring(rule.value); break;
+    case SmartRuleCondition::TouchesAtMost: text += L"Touches ≤ " + std::to_wstring(rule.value); break;
+    case SmartRuleCondition::MoreDemosThanGoals: text += L"More demos than goals"; break;
+    case SmartRuleCondition::AccuracyAtMost: text += L"Accuracy ≤ " + std::to_wstring(rule.value) + L"%"; break;
+    case SmartRuleCondition::CrossbarHitsAtLeast: text += L"Crossbar hits ≥ " + std::to_wstring(rule.value); break;
+    case SmartRuleCondition::GoalsAtLeast: text += L"Goals ≥ " + std::to_wstring(rule.value); break;
+    case SmartRuleCondition::Count: break;
   }
   if (rule.playlistId) text += L"  ·  Only in " + game::PlaylistName(rule.playlistId);
   return text;
@@ -75,8 +84,12 @@ void CommunityPreview::SelectWheel(const Profile& profile, size_t index) {
       rows_.push_back({Row::Kind::Rule, i, RuleCaption(r, slot.smartRules[r])});
       messages(r);
     }
-    if (!slot.smartRules.empty()) rows_.push_back({Row::Kind::Rule, i, L"Fallback"});
-    messages(kFallbackSmartRule);
+    if (!slot.smartRules.empty() && slot.primaryMessage().empty()) {
+      rows_.push_back({Row::Kind::Detail, i, L"No fallback · requires a matching rule"});
+    } else {
+      if (!slot.smartRules.empty()) rows_.push_back({Row::Kind::Rule, i, L"Fallback"});
+      messages(kFallbackSmartRule);
+    }
   }
   messageCount_ = std::to_wstring(count);
 }

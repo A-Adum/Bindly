@@ -112,6 +112,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   auth_.InitializeAsync();
   radialWindow_ = std::make_unique<ui::RadialWindow>(*this);
   radialWindow_->Create(instance);
+  opponents_.SetCompareOwnMmr(settings.compareOwnMmr);
   opponents_.Start(window_->hwnd());
   chat_.Start(window_->hwnd());
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });

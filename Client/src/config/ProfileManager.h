@@ -40,6 +40,8 @@ class ProfileManager {
   QuickChatWheel* FindWheel(size_t wheelIndex);
   size_t          WheelCount() const;
   size_t          AddWheel();                                    // index of the new page
+  size_t          AddRankRoastsWheel();                          // appends an editable all-chat wheel
+  size_t          AddLiveStatsRoastWheel();                      // only available when a live rule matches
   bool            RemoveWheel(size_t wheelIndex);                // refuses the last page
   bool            MoveWheel(size_t wheelIndex, int delta);       // reorder whole pages
   bool            RenameWheel(size_t wheelIndex, const std::wstring& name);

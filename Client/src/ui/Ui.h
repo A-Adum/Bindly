@@ -386,7 +386,7 @@ class Context {
   Id interactionOwner_ = 0;
   Rect dropdownAnchor_{};
   Rect dropdownPopup_{};
-  int dropdownScroll_ = 0;
+  float dropdownScroll_ = 0;  // rows, including fractional motion from precision wheels
   std::vector<Rect> scrollViews_;
   std::wstring hoverTooltip_;
   Rect         hoverTooltipAnchor_{};

@@ -48,6 +48,33 @@ bool Integer(const json::Value& value, int max) {
   return value.isNumber() && n >= 0 && n <= max && std::floor(n) == n;
 }
 
+bool ValidTarget(const json::Value& slot) {
+  return !slot.has(L"opponentTarget") ||
+         Integer(slot[L"opponentTarget"], static_cast<int>(OpponentTarget::Count) - 1);
+}
+
+bool ValidRuleParameters(const json::Value& rule) {
+  const auto& condition = rule[L"condition"];
+  if (!Integer(condition, static_cast<int>(SmartRuleCondition::Count) - 1)) return false;
+  const auto kind = static_cast<SmartRuleCondition>(condition.asInt());
+  return Integer(rule[L"value"], SmartRuleValueMax(kind)) &&
+         (!rule.has(L"playlistId") || Integer(rule[L"playlistId"], 1024));
+}
+
+// Local packs and wheel templates do not have the stricter community text and
+// size limits, but their targets and rules must survive a round trip unchanged.
+bool ValidWheelSelectors(const json::Value& wheel) {
+  for (const auto& slot : wheel[L"slots"].items()) {
+    if (!ValidTarget(slot)) return false;
+    if (!slot.has(L"smartRules")) continue;
+    const auto& rules = slot[L"smartRules"];
+    if (!rules.isArray() || rules.size() > kMaxSmartChatRules) return false;
+    for (const auto& rule : rules.items())
+      if (!ValidRuleParameters(rule)) return false;
+  }
+  return true;
+}
+
 bool PackFields(const json::Value& value, std::initializer_list<std::wstring_view> allowed) {
   if (!value.isObject() || value.size() > allowed.size()) return false;
   for (const auto& member : value.members())
@@ -84,18 +111,13 @@ bool ValidCommunityPack(const json::Value& root) {
           !PositiveId(slot[L"id"]) || !ids.insert(static_cast<uint32_t>(slot[L"id"].asDouble())).second ||
           !PlainText(slot[L"name"], 80, true, true) || !slot[L"enabled"].isBool() ||
           !Integer(slot[L"channel"], 2) || (slot.has(L"variantMode") && !Integer(slot[L"variantMode"], 2)) ||
-          (slot.has(L"opponentTarget") && !Integer(slot[L"opponentTarget"], static_cast<int>(OpponentTarget::Random))) ||
-          !variants(slot[L"messages"], kMaxMessageVariants)) return false;
+          !ValidTarget(slot) || !variants(slot[L"messages"], kMaxMessageVariants)) return false;
       if (!slot.has(L"smartRules")) continue;
       const auto& rules = slot[L"smartRules"];
       if (!rules.isArray() || rules.size() > kMaxSmartChatRules) return false;
       for (const auto& rule : rules.items()) {
-        const auto& condition = rule[L"condition"];
         if (!PackFields(rule, {L"condition", L"value", L"playlistId", L"messages"}) ||
-            !Integer(condition, static_cast<int>(SmartRuleCondition::TierAtMost)) ||
-            !Integer(rule[L"value"], condition.asInt() >= static_cast<int>(SmartRuleCondition::TierAtLeast) ? 22 : 5000) ||
-            (rule.has(L"playlistId") && !Integer(rule[L"playlistId"], 1024)) ||
-            !variants(rule[L"messages"], kMaxSmartRuleVariants)) return false;
+            !ValidRuleParameters(rule) || !variants(rule[L"messages"], kMaxSmartRuleVariants)) return false;
       }
     }
   }
@@ -120,7 +142,7 @@ bool DecodePack(const std::string& bytes, Profile& out, std::wstring& error, boo
   if (profile.name.empty()) profile.name = L"Imported Pack";
   profile.wheels.reserve(value[L"wheels"].size());
   for (const auto& wheel : value[L"wheels"].items()) {
-    if (!FromJson(wheel, profile.wheels.emplace_back())) {
+    if ((!community && !ValidWheelSelectors(wheel)) || !FromJson(wheel, profile.wheels.emplace_back())) {
       error = L"The pack contains an invalid wheel.";
       return false;
     }
@@ -152,10 +174,8 @@ bool ValidateImport(const json::Value& value, std::wstring& error) {
   std::unordered_set<uint32_t> ids;
   auto validateSlot = [&](const json::Value& slot) {
     if (!slot.isObject() || !PositiveId(slot[L"id"]) || !PlainText(slot[L"name"],80,true) ||
-        !slot[L"enabled"].isBool() ||
-        !slot[L"channel"].isNumber() || slot[L"channel"].asDouble() < 0 || slot[L"channel"].asDouble() > 2 ||
-        slot[L"channel"].asDouble() != std::floor(slot[L"channel"].asDouble())) {
-      error = L"Profile contains an invalid slot. Text, IDs, enabled flags and channels must be valid.";
+        !slot[L"enabled"].isBool() || !Integer(slot[L"channel"], 2) || !ValidTarget(slot)) {
+      error = L"Profile contains an invalid slot. Check the text, ID, enabled flag, channel and opponent target.";
       return false;
     }
     if (slot[L"messages"].isArray()) {
@@ -175,10 +195,7 @@ bool ValidateImport(const json::Value& value, std::wstring& error) {
       }
       for (const auto& rule : rules.items()) {
         if (!rule.isObject() || !rule[L"messages"].isArray() ||
-            rule[L"messages"].size() > kMaxSmartRuleVariants ||
-            !rule[L"condition"].isNumber() ||
-            rule[L"condition"].asDouble() < 0 || rule[L"condition"].asDouble() > 7 ||
-            rule[L"condition"].asDouble() != std::floor(rule[L"condition"].asDouble())) {
+            rule[L"messages"].size() > kMaxSmartRuleVariants || !ValidRuleParameters(rule)) {
           error = L"Profile contains an invalid smart chat rule."; return false;
         }
         for (const auto& text : rule[L"messages"].items()) {
@@ -321,7 +338,15 @@ bool ProfileManager::EncodePack(const Profile& profile, std::string& bytes, std:
     root.set(L"name", json::Value(profile.name));
     root.set(L"variantMode", json::Value(static_cast<int>(profile.radial.variantMode)));
     auto wheels = json::Value::Array();
-    for (const auto& wheel : profile.wheels) wheels.push(ToJson(wheel));
+    for (const auto& wheel : profile.wheels) {
+      auto page = ToJson(wheel);
+      if (!ValidWheelSelectors(page)) {
+        bytes.clear();
+        error = L"This pack contains an invalid opponent target or smart rule.";
+        return false;
+      }
+      wheels.push(std::move(page));
+    }
     root.set(L"wheels", std::move(wheels));
     bytes = json::serialize(root);
     return true;
@@ -603,6 +628,113 @@ size_t AppendWheel(Profile& profile, QuickChatWheel wheel) {
 }
 }  // namespace
 
+size_t ProfileManager::AddRankRoastsWheel() {
+  auto* profile = config_.activeProfile();
+  if (!profile) return SIZE_MAX;
+
+  QuickChatWheel wheel{L"Rank roasts", {}};
+  wheel.slots.reserve(kRadialSectorCount);
+  const auto add = [&](const wchar_t* name, OpponentTarget target,
+                       std::vector<std::wstring> messages) -> QuickChatSlot& {
+    auto& slot = wheel.slots.emplace_back();
+    slot.name = name;
+    slot.channel = ChatChannel::All;
+    slot.opponentTarget = target;
+    slot.messages = std::move(messages);
+    return slot;
+  };
+
+  // First match wins. Even the fallback requires a real rank, including Unranked.
+  auto& roast = add(L"By rank", OpponentTarget::Random,
+                    {L"{name}, {rank} and already dodging placements?"});
+  roast.smartRules = {
+      {SmartRuleCondition::TierAtLeast, 22, 0, {L"{name}, {rank_short} stands for Still Shooting Left?"}},
+      {SmartRuleCondition::TierAtLeast, 19, 0, {L"{name}, {rank} and the post has more saves?"}},
+      {SmartRuleCondition::TierAtLeast, 16, 0, {L"{name}, {rank} in free play, Bronze in rotation."}},
+      {SmartRuleCondition::TierAtLeast, 13, 0, {L"{name}, {rank} and still cracking under pressure?"}},
+      {SmartRuleCondition::TierAtLeast, 10, 0, {L"{name}, {rank} and trying flip resets before learning to land?"}},
+      {SmartRuleCondition::TierAtLeast, 7, 0, {L"{name}, {rank} in ball chasing, last in touching it."}},
+      {SmartRuleCondition::TierAtLeast, 4, 0, {L"{name}, {rank} because you're second to every ball?"}},
+      {SmartRuleCondition::TierAtLeast, 1, 0, {L"{name}, {rank} and still looking for the ball cam button?"}},
+  };
+  add(L"Top rank", OpponentTarget::HighestRanked,
+      {L"{name}, you're their best at {rank}? We're good.",
+       L"{name}, {rank_short} with {mmr} MMR and that's the carry?"});
+  add(L"Low rank", OpponentTarget::LowestRanked,
+      {L"{name}, {rank}? How heavy is that backpack?",
+       L"{name}, {mmr} MMR at {rank_short} and still giving orders?"});
+  add(L"Opponent 1", OpponentTarget::Opponent1,
+      {L"{name}, who did your {rank} placements?", L"{name}, {rank} with a rental controller?"});
+  add(L"Opponent 2", OpponentTarget::Opponent2,
+      {L"{name}, {rank} and rotating straight to their boost?", L"{name}, how much was the {rank} account?"});
+  add(L"Opponent 3", OpponentTarget::Opponent3,
+      {L"{name}, is double committing a {rank} requirement?", L"{name}, {rank} in 3s, playing solos?"});
+  add(L"Open net", OpponentTarget::Random,
+      {L"{name}, how wide are the nets in {rank}?", L"{name}, {rank} and the open net won the 1v1?"});
+  add(L"Whiff", OpponentTarget::Random,
+      {L"{name}, was that a {rank} fake or did you just miss?", L"{name}, {rank} air dribble, minus the ball."});
+
+  const size_t index = AppendWheel(*profile, std::move(wheel));
+  config_.MarkDirty();
+  return index;
+}
+
+size_t ProfileManager::AddLiveStatsRoastWheel() {
+  auto* profile = config_.activeProfile();
+  if (!profile) return SIZE_MAX;
+
+  QuickChatWheel wheel{L"Live stats roasts", {}};
+  wheel.slots.reserve(kRadialSectorCount);
+  // No ordinary fallback: a failed condition must leave the sector unavailable.
+  // Each pool includes a line that needs only the target and the tested stats.
+  const auto add = [&](const wchar_t* name, OpponentTarget target, SmartRuleCondition condition,
+                       int threshold, std::vector<std::wstring> messages) {
+    auto& slot = wheel.slots.emplace_back();
+    slot.name = name;
+    slot.channel = ChatChannel::All;
+    slot.opponentTarget = target;
+    slot.smartRules.push_back({condition, threshold, 0, std::move(messages)});
+  };
+  add(L"Still no goal", OpponentTarget::MostShotsNoGoals, SmartRuleCondition::ShotsAtLeast, 3,
+      {L"{name}, {shots} shots, {goals} goals. Explain.",
+       L"{name}, after {shots} shots the net is starting to feel ignored.",
+       L"{name}, is {shots} shots for {goals} goals normal in {rank}?"});
+  add(L"Low score", OpponentTarget::LowestScore, SmartRuleCondition::ScoreAtMost, 100,
+      {L"{name}, {score} points? Even the scoreboard rounded up.",
+       L"{name}, {score} points and {assists} assists. Saving it all for next game?",
+       L"{name}, {rank} with {score} points is crazy.",
+       L"{name}, {mmr_gap} MMR between us and you're on {score} points?"});
+  add(L"Wrong sport", OpponentTarget::MostDemos, SmartRuleCondition::MoreDemosThanGoals, 0,
+      {L"{name}, more demos than goals. Wrong sport.",
+       L"{name}, demos: {demos}. Goals: {goals}. The ball doesn't explode.",
+       L"{name}, {rank} in bumper cars with {demos} demos?"});
+  add(L"Spectating?", OpponentTarget::FewestTouches, SmartRuleCondition::TouchesAtMost, 5,
+      {L"{name}, touches: {touches}. How's the view from there?",
+       L"{name}, {touches} touches on the ball. Is that {car} in park?",
+       L"{name}, {mmr} MMR and {touches} touches?"});
+  add(L"Bad aim", OpponentTarget::WorstAccuracy, SmartRuleCondition::AccuracyAtMost, 25,
+      {L"{name}, {accuracy}% accuracy. Have you tried aiming?",
+       L"{name}, {accuracy}% on {shots} shots. The crowd feels targeted.",
+       L"{name}, {rank} mechanics, {accuracy}% accuracy. Priorities."});
+  add(L"Crossbar", OpponentTarget::LastCrossbar, SmartRuleCondition::CrossbarHitsAtLeast, 1,
+      {L"{name}, crossbar hits: {crossbar_hits}. Aim a little lower.",
+       L"{name}, the crossbar says stop calling. Hits: {crossbar_hits}.",
+       L"{name}, {rank} and still playing the crossbar challenge?"});
+  add(L"No saves", OpponentTarget::HighestScore, SmartRuleCondition::SavesAtMost, 0,
+      {L"{name}, {saves} saves. Appreciate the open net.",
+       L"{name}, {score} points but {saves} saves? All gas, no brakes.",
+       L"{name}, {rank} in {playlist} with {saves} saves?"});
+  add(L"Last goal", OpponentTarget::LastScorer, SmartRuleCondition::GoalsAtLeast, 1,
+      {L"{name}, goals: {goals}. How many were on purpose?",
+       L"{name}, {goal_speed} km/h? Was that a shot or a clear?",
+       L"{name}, nice goal. It's {team_score} with {time_left} on the clock.",
+       L"{name}, did they teach that bounce in {rank}?"});
+
+  const size_t index = AppendWheel(*profile, std::move(wheel));
+  config_.MarkDirty();
+  return index;
+}
+
 size_t ProfileManager::DuplicateWheel(size_t wheelIndex) {
   auto* profile = config_.activeProfile();
   if (!profile || wheelIndex >= profile->wheels.size()) return SIZE_MAX;
@@ -659,7 +791,12 @@ bool ProfileManager::ExportWheel(size_t wheelIndex, const std::wstring& path, st
   const auto* wheel = FindWheel(wheelIndex);
   if (!wheel) { if (error) *error = L"That wheel no longer exists."; return false; }
   try {
-    return WriteTextFileAtomic(path, json::serialize(ToJsonStandalone(*wheel)), error);
+    const auto value = ToJsonStandalone(*wheel);
+    if (!ValidWheelSelectors(value)) {
+      if (error) *error = L"This wheel contains an invalid opponent target or smart rule.";
+      return false;
+    }
+    return WriteTextFileAtomic(path, json::serialize(value), error);
   } catch (const std::exception&) {
     if (error) *error = L"This wheel contains invalid or incomplete Unicode text and could not be exported.";
     return false;
@@ -676,7 +813,7 @@ size_t ProfileManager::ImportWheel(const std::wstring& path, std::wstring* error
     const auto value = json::parse(text, &why);
     if (!why.empty()) { if (error) *error = why; return SIZE_MAX; }
     QuickChatWheel wheel;
-    if (!FromJsonStandalone(value, wheel)) {
+    if (!ValidWheelSelectors(value) || !FromJsonStandalone(value, wheel)) {
       if (error) *error = L"That file is not a Bindly wheel.";
       return SIZE_MAX;
     }

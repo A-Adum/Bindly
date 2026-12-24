@@ -21,6 +21,8 @@
 
 #include "config/Model.h"
 
+namespace chatter::json { class Value; }
+
 namespace chatter::game {
 
 struct OpponentPlayer {
@@ -32,6 +34,20 @@ struct OpponentPlayer {
   int division = -1;  // 0..3 when known
   std::wstring rank;
   std::wstring rankShort;
+  int score = -1;
+  int goals = -1;
+  int shots = -1;
+  int saves = -1;
+  int assists = -1;
+  int touches = -1;
+  int demos = -1;
+  int crossbarHits = -1;
+  std::wstring car;
+  int shortcut = -1;  // stats event disambiguator, not a persistent player id
+  bool lastScorer = false;
+  bool lastCrossbar = false;
+
+  int accuracy() const;
 
   bool hasRank() const { return mmr >= 0 || tier >= 0 || !rank.empty(); }
 };
@@ -48,6 +64,12 @@ struct OpponentSnapshot {
   std::wstring rankSource;  // rank provider host, empty when lookups are disabled
   std::wstring rankStatus;  // latest rank lookup outcome for the current roster
   uint64_t revision = 0;
+  int timeSeconds = -1;
+  int ourScore = -1;
+  int theirScore = -1;
+  int goalSpeedKph = -1;
+  int localMmr = -1;
+  bool overtime = false;
 };
 
 class OpponentContext {
@@ -60,6 +82,7 @@ class OpponentContext {
 
   void Start(HWND notifyWindow);
   void Stop();
+  void SetCompareOwnMmr(bool enabled);
 
   OpponentSnapshot Snapshot() const;
   bool StatsConnected() const {
@@ -86,6 +109,8 @@ class OpponentContext {
   static bool ApplySkills(std::string_view responseJson, int playlistId, OpponentPlayer* player);
 
  private:
+  friend struct OpponentContextTestAccess;
+
   struct RankConfig {
     std::wstring endpoint;
     std::wstring host;
@@ -101,12 +126,13 @@ class OpponentContext {
   void RankWorkerMain();
   void SetConnected(bool connected, std::wstring status = {});
   void ProcessPacket(std::string_view jsonText);
-  void Publish();
-  void ClearMatch(std::wstring status);
-  void RequestRankRefresh();
+  void UpdateStateLocked(const json::Value& data);
+  void PublishLocked();
+  void ResetMatchLocked();
+  void RequestRankRefreshLocked();
   void RefreshRanks();
-  void ApplyCachedRanks(int playlistId);
-  bool FetchSkills(const std::wstring& primaryId, std::string* body, std::wstring* error) const;
+  bool FetchSkills(const std::wstring& primaryId, uint64_t generation, std::string* body,
+                   std::wstring* error) const;
 
   static RankConfig LoadRankConfig();
 
@@ -118,8 +144,11 @@ class OpponentContext {
   std::thread rankWorker_;
   std::atomic<bool> stopping_{false};
   std::atomic<uintptr_t> activeSocket_{static_cast<uintptr_t>(~uintptr_t{0})};
-  uint64_t rosterFingerprint_ = 0;
-  std::mutex rankMutex_;
+  bool replay_ = false;
+  bool compareOwnMmr_ = false;
+  std::wstring localPrimaryId_;  // never exposed via Snapshot or queued without consent
+  bool localTargetKnown_ = false;  // this live view unambiguously identifies the same account
+  uint64_t rankGeneration_ = 0;  // invalidate in-flight work on roster, match or consent changes
   std::condition_variable rankCv_;
   bool rankPending_ = false;
   std::atomic<void*> rankSession_{nullptr};  // HINTERNET; closed by Stop() to abort a lookup

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.4.0 LANGUAGES CXX RC)
+project(Chatter VERSION 1.5.0 LANGUAGES CXX RC)
 
 enable_testing()
 
@@ -186,6 +186,13 @@ target_link_libraries(test_community PRIVATE winhttp crypt32)
 if(MINGW)
     target_link_options(test_community PRIVATE -static -pthread)
 endif()
+add_executable(test_live_roster tools/test_live_roster.cpp src/game/OpponentContext.cpp
+    src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp)
+target_compile_definitions(test_live_roster PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(test_live_roster PRIVATE ole32 shell32 uuid wininet ws2_32)
+if(MINGW)
+    target_link_options(test_live_roster PRIVATE -static -pthread)
+endif()
 add_executable(test_input_sender tools/test_input_sender.cpp src/input/InputSender.cpp src/core/StringUtil.cpp)
 add_executable(test_chat_pipeline tools/test_chat_pipeline.cpp
     src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp
@@ -202,7 +209,7 @@ foreach(target IN ITEMS test_input_sender test_chat_pipeline)
         target_link_options(${target} PRIVATE -static -pthread)
     endif()
 endforeach()
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community)
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_live_roster test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
