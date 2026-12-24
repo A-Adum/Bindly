@@ -63,29 +63,42 @@ struct PageInfo {
 // Header copy for every page. Pages draw no title of their own: the header bar is the
 // single place a page names itself.
 constexpr PageInfo kPages[] = {
-  {PageId::Dashboard, L"Dashboard", L"Your active profile, connection status and recent messages."},
-  {PageId::QuickChats, L"Quick chats", L"Build the radial wheels. Changes save automatically."},
-  {PageId::Profiles, L"Profiles", L"Switch layouts and tune the radial per profile."},
-  {PageId::Account, L"Account", L"Your account is optional. Profiles and quick chats work offline."},
+  {PageId::Dashboard, L"Home", L"Your controls and game status."},
+  {PageId::QuickChats, L"My wheels", L"Select a message to edit it. Drag to rearrange."},
+  {PageId::Profiles, L"Profiles", L"Keep a different set of wheels for each playstyle."},
+  {PageId::Account, L"Account", L"Your wheels and settings work without an account."},
   {PageId::Settings, L"Settings", L"Changes save automatically."},
-  {PageId::Calibration, L"Controller", L"Skins, in-game overlay, live input and stick calibration."},
-  {PageId::TestMode, L"Test mode", L"Rehearse messages safely. Nothing is typed into the game."},
-  {PageId::About, L"About & logs", L"Version, diagnostics and the event log."},
-  {PageId::Mapping, L"Button mapping", L"Assign keyboard keys and mouse buttons to your controller across all profiles."},
-  {PageId::Community, L"Community", L"Preview and install chat packs and controller skins. Sign in only to publish."},
+  {PageId::Calibration, L"Controller", L"Customize your controller and the in-game overlay."},
+  {PageId::TestMode, L"Practice", L"Try your wheel without sending a message."},
+  {PageId::About, L"About & logs", L"Version, backups and support."},
+  {PageId::Mapping, L"Controller", L"Assign keys or mouse buttons across all profiles."},
+  {PageId::Community, L"Community", L"Explore shared wheels and controller skins."},
 };
-static_assert(sizeof(kPages) / sizeof(kPages[0]) == static_cast<size_t>(PageId::Count));
+static_assert(std::size(kPages) == static_cast<size_t>(PageId::Count));
 
-struct NavGroup {
-  const wchar_t* label;
-  PageId         pages[4];
-  int            count;
+struct NavItem {
+  PageId page;
+  const wchar_t* glyph;
 };
-constexpr NavGroup kNav[] = {
-  {L"Chat", {PageId::Dashboard, PageId::QuickChats, PageId::Profiles, PageId::Community}, 4},
-  {L"Input & testing", {PageId::Calibration, PageId::Mapping, PageId::TestMode}, 3},
-  {L"Application", {PageId::Settings, PageId::Account, PageId::About}, 3},
+const NavItem kNav[] = {
+  {PageId::Dashboard, icon::kHome}, {PageId::QuickChats, icon::kChat},
+  {PageId::Calibration, icon::kGame}, {PageId::TestMode, icon::kPlay},
+  {PageId::Community, icon::kPeople}, {PageId::Settings, icon::kSettings}
 };
+PageId ParentPage(PageId page) {
+  if (page == PageId::Mapping) return PageId::Calibration;
+  if (page == PageId::Profiles) return PageId::QuickChats;
+  if (page == PageId::About) return PageId::Settings;
+  return page;
+}
+PageId HeaderLink(PageId page) {
+  if (page == PageId::QuickChats) return PageId::Profiles;
+  if (page == PageId::Settings) return PageId::About;
+  return ParentPage(page);
+}
+Rect HeaderAction(const Rect& bounds) {
+  return {bounds.right() - 3 * kChromeButtonW - 162, bounds.y + 15, 138, 34};
+}
 constexpr const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"Chatter";  // Keep existing startup registrations across rebrands.
 
@@ -297,7 +310,7 @@ void MainWindow::RestoreUsageConsent() {
   if (preference == UsagePreference::Disabled) return;
   if (preference == UsagePreference::DefaultOn) {
     if (!SaveUsageConsent(path, true)) return;
-    const auto notice = L"Usage analytics are on. Turn off in Settings → Diagnostics & backup.";
+    const auto notice = L"Usage analytics are on. You can turn them off in Settings → Privacy.";
     if (visible()) Toast(notice);
     else tray_.ShowBalloon(App::kAppName, notice);
   }
@@ -367,6 +380,7 @@ void MainWindow::ConfigChanged(bool) {
 }
 
 void MainWindow::AppearanceChanged() {
+  theme::ApplyTheme(app_.config().settings());
   overlay_.Sync();
   app_.config().MarkDirty();
   ScheduleSave();
@@ -625,6 +639,7 @@ void MainWindow::Paint() {
   BeginPaint(hwnd_, &ps);
   if (!painting_ && visible() && renderer_.Begin()) {
     painting_ = true;
+    theme::ApplyTheme(app_.config().settings());
     ui_.BeginFrame(renderer_, input_);
     input_.ClearTransient();
     DrawFrame(ui_);
@@ -642,29 +657,48 @@ void MainWindow::Paint() {
   EndPaint(hwnd_, &ps);
 }
 
+bool MainWindow::PageModalOpen() const {
+  switch (page_) {
+    case PageId::QuickChats: return quickChats_.modalOpen();
+    case PageId::Profiles: return profiles_.modalOpen();
+    case PageId::Settings: return settings_.modalOpen();
+    case PageId::Calibration: return calibration_.modalOpen();
+    case PageId::Community: return community_.modalOpen();
+    case PageId::About: return about_.modalOpen();
+    default: return false;
+  }
+}
+
 void MainWindow::DrawFrame(Context& ui) {
-  theme::ApplyTheme(app_.config().settings().appTheme);
   const Rect bounds = ui.bounds();
   ui.FillRect(bounds, theme::kBackground);
   const bool hasModal = capturing_ || controllerEditorOpen_ || onboardingOpen_;
-  if (hasModal) ui.BeginInert();
+  const bool pageModal = PageModalOpen();
+  if (hasModal || pageModal) ui.BeginInert();
+  if (ui.ConsumeKey('F', Mod::Ctrl)) {
+    NavigateTo(PageId::Settings);
+    settings_.FocusSearch(ui);
+  }
+  if (ui.ConsumeKey(VK_F1)) {
+    NavigateTo(PageId::Settings);
+    settings_.OpenTroubleshooting(ui);
+  }
+  for (size_t i = 0; i < std::size(kNav); ++i) {
+    if (ui.ConsumeKey(static_cast<uint32_t>('1' + i), Mod::Ctrl)) NavigateTo(kNav[i].page);
+  }
   Rect content = bounds;
   DrawHeader(ui, content.CutTop(theme::kCaptionHeight));
   const Rect footer = content.CutBottom(theme::kFooterHeight);
-  const bool pageModal = (page_ == PageId::QuickChats && quickChats_.modalOpen()) ||
-                         (page_ == PageId::Profiles && profiles_.modalOpen()) ||
-                         (page_ == PageId::Settings && settings_.modalOpen());
-  if (pageModal) ui.BeginInert();
-  DrawSidebar(ui, content.CutLeft(theme::kSidebarWidth));
+  DrawSidebar(ui, content.CutLeft(window_layout::RailWidth(bounds.w)));
   DrawFooter(ui, footer);
-  if (pageModal) ui.EndInert();
+  if (pageModal && !hasModal) ui.EndInert();
   auto ctx = app_.pageContext();
   // Pages and their sub-views rise into place; the key changes with what is on screen.
   const uint64_t view = page_ == PageId::QuickChats ? quickChats_.view() :
                         page_ == PageId::Community ? community_.view() :
                         page_ == PageId::Account ? account_.view() : 0;
   ui.PushClip(content);
-  const size_t fx = ui.Enter(Id2("page.view", static_cast<uint64_t>(page_) << 40 | view), 0, 12);
+  const size_t fx = ui.Enter(Id2("page.view", static_cast<uint64_t>(page_) << 40 | view), 0, 5);
   switch (page_) {
     case PageId::Dashboard: dashboard_.Draw(ui, content, ctx); break;
     case PageId::QuickChats: quickChats_.Draw(ui, content, ctx); break;
@@ -733,22 +767,38 @@ void MainWindow::DrawHeader(Context& ui, const Rect& r) {
       logo_ = LoadLogo(instance_, logoContext_.get());
     if (!logo_) LogWarn(L"ui", L"Unable to load the header logo.");
   }
+  const float rail = window_layout::RailWidth(r.w);
+  ui.FillRect(r.withW(rail), theme::kSidebar);
+  ui.VLine(r.x + rail - 0.5f, r.y, r.bottom());
   if (logo_) {
+    const float ratio = rail < 100 ? 0.58f : .88f;
+    const float x = r.x + (rail - kLogoWidth * ratio) * .5f;
+    const float y = r.y + r.h * (1 - ratio) * .5f;
+    if (app_.config().settings().surfaceTheme == 3)
+      ui.FillRound({x - 3, y, kLogoWidth * ratio + 6, r.h * ratio}, 9, Rgb(0x17191D));
     D2D1_MATRIX_3X2_F previous;
     logoContext_->GetTransform(&previous);
-    logoContext_->SetTransform(D2D1::Matrix3x2F::Translation(r.x + (theme::kSidebarWidth - kLogoWidth) / 2, r.y));
+    logoContext_->SetTransform(D2D1::Matrix3x2F::Scale(ratio, ratio) * D2D1::Matrix3x2F::Translation(x,y));
     logoContext_->DrawSvgDocument(logo_.get());
     logoContext_->SetTransform(previous);
-    ui.VLine(r.x + theme::kSidebarWidth - 0.5f, r.y, r.bottom());
-  }
+  } else ui.Text(r.withW(rail), L"Bindly", Style(FontRole::Heading, theme::kText, Align::Center));
   const PageInfo& info = kPages[static_cast<size_t>(page_)];
-  const float textX = r.x + (logo_ ? theme::kSidebarWidth : 0) + theme::kPagePadding;
-  const float textW = std::max(0.0f, r.right() - 3 * kChromeButtonW - theme::kPagePadding - textX);
-  const size_t fx = ui.Enter(Id2("page.title", static_cast<uint64_t>(page_)), -10, 0);
+  const float textX = r.x + rail + theme::kPagePadding;
+  const PageId link = HeaderLink(page_);
+  const Rect action = HeaderAction(r);
+  const float titleEnd = link == page_ ? r.right() - 3 * kChromeButtonW : action.x;
+  const float textW = std::max(0.0f, titleEnd - theme::kPagePadding - textX);
+  if (link != page_ && ui.Button(Hash("header.link"), action, kPages[static_cast<size_t>(link)].title,
+      {.variant = ButtonVariant::Outline, .icon = link == PageId::Profiles ? icon::kPeople :
+        link == PageId::About ? icon::kInfo : icon::kLeft})) NavigateTo(link);
+  const size_t fx = ui.Enter(Id2("page.title", static_cast<uint64_t>(page_)), -5, 0);
   ui.Text({textX, r.y + 7, textW, 28}, info.title, Style(FontRole::Title));
-  ui.Text({textX, r.y + 34, textW, 17}, info.subtitle, Style(FontRole::Small, theme::kTextDim));
+  ui.Text({textX, r.y + 35, textW, 19}, info.subtitle, Style(FontRole::Small, theme::kTextDim));
   ui.EndFx(fx);
 
+  // A first launch can be interrupted and resumed with the window controls.
+  const bool setup = onboardingOpen_ && !capturing_ && !controllerEditorOpen_;
+  if (setup) ui.EndInert();
   ButtonOpts chrome; chrome.variant = ButtonVariant::Ghost; chrome.radius = 0;
   const float x = r.right() - 3 * kChromeButtonW;
   if (ui.IconButton(Hash("caption.min"), {x, r.y, kChromeButtonW, kChromeButtonH}, icon::kMinimize, chrome))
@@ -759,69 +809,66 @@ void MainWindow::DrawHeader(Context& ui, const Rect& r) {
   // Close gets the conventional red wash on hover rather than the neutral one.
   const Rect close{x + 2 * kChromeButtonW, r.y, kChromeButtonW, kChromeButtonH};
   const bool closeHot = ui.input().mouseInside && close.contains(ui.input().mouseX, ui.input().mouseY) &&
-                        !capturing_ && !controllerEditorOpen_ && !onboardingOpen_;
+                        !capturing_ && !controllerEditorOpen_ && !PageModalOpen();
   if (closeHot) ui.FillRect(close, Rgb(0xC42B1C));
   if (ui.IconButton(Hash("caption.close"), close, icon::kClose, chrome))
     PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+  if (setup) ui.BeginInert();
 }
 
 void MainWindow::DrawSidebar(Context& ui, const Rect& r) {
   ui.FillRect(r, theme::kSidebar);
   ui.VLine(r.right() - 0.5f, r.y, r.bottom());
-  Rect list = r.insetLTRB(6, 8, 7, 8);
-  settings_.DrawSearch(ui, list.CutTop(theme::kControlHeight));
-  if (page_ != PageId::Settings && ui.HasFocus(Hash("settings.search"))) {
-    NavigateTo(PageId::Settings);
-    ui.SetFocus(Hash("settings.search"), true);
-  }
-  list.CutTop(6);
+  Rect list = r.inset(10, 14);
+  const bool compact = r.w < 100;
   ui.NavHighlight();
-  for (const auto& group : kNav) {
-    ui.SectionLabel(list.CutTop(22).insetLTRB(6, 2, 0, 0), group.label);
-    for (int i = 0; i < group.count; ++i) {
-      const PageId page = group.pages[i];
-      if (page == PageId::Account && !app_.auth().configured()) continue;
-      const auto& info = kPages[static_cast<size_t>(page)];
-      if (ui.NavItem(Id2("sidebar.page", static_cast<uint64_t>(page)), list.CutTop(30), nullptr, info.title, page == page_))
-        NavigateTo(page);
-      list.CutTop(2);
-    }
-    list.CutTop(10);
+  auto nav = [&](PageId page, const wchar_t* glyph, Rect row) {
+    if (ui.NavItem(Id2("sidebar.page", static_cast<uint64_t>(page)), row, glyph,
+                   kPages[static_cast<size_t>(page)].title, ParentPage(page_) == page))
+      NavigateTo(page);
+  };
+  for (const auto& item : kNav) {
+    if (item.page == PageId::Settings) break;
+    nav(item.page, item.glyph, list.CutTop(42));
+    list.CutTop(4);
   }
-  ui.Text(list.CutBottom(20).insetLTRB(6, 0, 0, 0), L"Version " BINDLY_VERSION_STRING,
-          Style(FontRole::Small, theme::kTextDim));
+  if (!compact)
+    ui.Text(list.CutBottom(24).inset(10,0), L"Bindly " BINDLY_VERSION_STRING, Style(FontRole::Small, theme::kTextMuted));
+  Rect help = list.CutBottom(40);
+  if (ui.Button(Hash("sidebar.help"), help, compact ? L"" : L"Fix a problem",
+      {.variant=ButtonVariant::Ghost, .icon=icon::kInfo, .align=compact ? Align::Center : Align::Left,
+       .tooltip=L"Troubleshooting and support (F1)"})) {
+    NavigateTo(PageId::Settings);
+    settings_.OpenTroubleshooting(ui);
+  }
+  if (app_.auth().configured()) nav(PageId::Account, icon::kPerson, list.CutBottom(42));
+  nav(PageId::Settings, icon::kSettings, list.CutBottom(42));
+  list.CutBottom(10);
+  ui.HLine(list.x + 5, list.right() - 5, list.bottom());
   const auto update = app_.updateChecker().GetInfo();
-  const bool available = update.status == net::UpdateStatus::UpdateAvailable;
-  if (available || update.status == net::UpdateStatus::Downloading || update.status == net::UpdateStatus::Ready) {
-    const std::wstring label = available ? L"Update to " + update.latestVersion :
-        update.status == net::UpdateStatus::Ready ? std::wstring(L"Restarting…") :
-        L"Updating… " + std::to_wstring(update.progress) + L"%";
-    if (ui.Button(Hash("sidebar.update"), list.CutBottom(36).centeredV(28), label,
-                  {.variant = ButtonVariant::Primary, .enabled = available}))
-      app_.updateChecker().InstallAsync();
+  if (update.status == net::UpdateStatus::UpdateAvailable || update.status == net::UpdateStatus::Downloading ||
+      update.status == net::UpdateStatus::Ready) {
+    const auto label = update.status == net::UpdateStatus::UpdateAvailable ? L"Update available" :
+        update.status == net::UpdateStatus::Ready ? L"Restarting…" : L"Downloading…";
+    if (ui.Button(Hash("sidebar.update"), list.CutBottom(54).centeredV(36), compact ? L"" : label,
+          {.variant=ButtonVariant::Outline, .icon=icon::kRefresh, .tooltip=label})) {
+      NavigateTo(PageId::Settings);
+      settings_.OpenUpdates(ui);
+    }
   }
-  if (list.h >= 76 && ui.Button(Hash("sidebar.discord"), list.CutBottom(36).centeredV(28),
-                               L"Join Discord", {.variant = ButtonVariant::Outline})) {
-    constexpr wchar_t invite[] = L"https://discord.gg/P55K2KwMmy";
-    if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", invite, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
-      Toast(std::wstring(L"Could not open your browser. Visit ") + invite, ToastKind::Error);
-  }
-  if (list.h >= 40 && ui.Button(Hash("sidebar.preview"), list.CutBottom(36).centeredV(28),
-                               L"Preview wheel", {.variant = ButtonVariant::Outline}))
-    PreviewRadialMenu();
 }
 
 void MainWindow::DrawFooter(Context& ui, const Rect& r) {
   ui.FillRect(r, theme::kCaption);
   ui.HLine(r.x, r.right(), r.y + 0.5f);
-  Rect bar = r.inset(12, 7);
+  Rect bar = r.inset(18, 8);
 
   // Right: master switch, then the active profile. Both are things you change mid-session.
   Rect toggle = bar.CutRight(44);
   bool enabled = app_.config().settings().quickChatEnabled;
   if (ui.Toggle(Hash("footer.master"), toggle, &enabled)) app_.SetMasterEnabled(enabled);
   bar.CutRight(8);
-  ui.Text(bar.CutRight(72), L"Quick chat", Style(FontRole::BodyStrong, theme::kText, Align::Right));
+  ui.Text(bar.CutRight(84), L"Quick chat", Style(FontRole::BodyStrong, theme::kText, Align::Right));
   bar.CutRight(18);
   auto& config = app_.config().config();
   if (!config.profiles.empty()) {
@@ -870,12 +917,17 @@ void MainWindow::DrawFooter(Context& ui, const Rect& r) {
   std::wstring status;
   D2D1_COLOR_F color = theme::kTextMuted;
   bool idle = false;
-  if (!app_.bindingIssue().empty()) { status = app_.bindingIssue(); color = theme::kDanger; }
-  else if (app_.chat().testMode()) { status = L"Test mode — messages are simulated, nothing is typed"; color = theme::kWarning; }
+  if (app_.chat().testMode()) { status = L"Practice is on. Nothing goes to the game."; color = theme::kWarning; }
+  else if (!app_.bindingIssue().empty()) {
+    if (ui.Button(Hash("footer.fix"), bar.CutLeft(216), L"Check your shortcuts",
+                  {.variant=ButtonVariant::Ghost, .icon=icon::kWarning, .align=Align::Left,
+                   .tooltip=app_.bindingIssue().c_str()})) OpenControls();
+    return;
+  }
   else if (!enabled) { status = L"Quick chat is off"; idle = true; }
-  else if (lastGameStatus_.running && bindingsSuspended()) status = L"Editing — hotkeys paused while Bindly has focus";
-  else if (lastGameStatus_.foreground) { status = L"Rocket League is focused — ready to send"; color = theme::kSuccess; }
-  else if (lastGameStatus_.running) { status = L"Rocket League is running — focus the game to send"; color = theme::kWarning; }
+  else if (lastGameStatus_.running && bindingsSuspended()) status = L"Shortcuts paused while you edit";
+  else if (lastGameStatus_.foreground) { status = L"Ready to send in Rocket League"; color = theme::kSuccess; }
+  else if (lastGameStatus_.running) { status = L"Switch to Rocket League to send"; color = theme::kWarning; }
   else { status = L"Waiting for Rocket League"; idle = true; }
   ui.StatusDot(bar.x + 5, bar.cy(), color, 3.5f);
   ui.Text(bar.insetLTRB(18, 0, 0, 0), status, Style(FontRole::Small, idle ? theme::kTextDim : theme::kText));
@@ -890,8 +942,9 @@ void MainWindow::DrawToast(Context& ui, const Rect& body) {
   if (toastKind_ == ToastKind::Warning) { accent = theme::kWarning; glyph = icon::kWarning; }
   else if (toastKind_ == ToastKind::Error) { accent = theme::kDanger; glyph = icon::kError; }
   else if (toastKind_ == ToastKind::Success) { accent = theme::kSuccess; glyph = icon::kCheckCircle; }
-  const float width = std::min(420.0f, body.w - 32);
-  const float textH = ui.Measure(toastText_, FontRole::Body, width - 52, true).height;
+  const float width = std::clamp(std::ceil(ui.Measure(toastText_, FontRole::Body).width) + 58.0f,
+                                 172.0f, std::min(420.0f, body.w - 32));
+  const float textH = ui.Measure(toastText_, FontRole::Body, width - 54, true).height;
   const float height = std::max(44.0f, std::ceil(textH) + 24);
   Rect box{body.right() - width - 16, body.bottom() - height - 16, width, height};
   const size_t fx = ui.BeginFx(shown, 0, 18 * (1 - shown));
@@ -1411,7 +1464,9 @@ LRESULT MainWindow::HitTestFrame(POINT point) {
   const float scale = renderer_.scale();
   // The whole header bar drags the window, except the caption buttons in its top-right.
   const bool inButtons = point.x >= client.right - 3 * kChromeButtonW * scale && point.y < kChromeButtonH * scale;
-  if (!capturing_ && point.y < theme::kCaptionHeight * scale && !inButtons)
+  const bool inAction = HeaderLink(page_) != page_ &&
+      HeaderAction({0, 0, client.right / scale, theme::kCaptionHeight}).contains(point.x / scale, point.y / scale);
+  if (!capturing_ && !inAction && point.y < theme::kCaptionHeight * scale && !inButtons)
     return HTCAPTION;
   return HTCLIENT;
 }

@@ -206,7 +206,8 @@ void App::RebindHotkeys() {
   }
   if (!bindingIssue_.empty() && bindingIssue_ != previous) {
     LogError(L"hotkey", L"%s", bindingIssue_.c_str());
-    if (!window_->onboardingOpen()) window_->Toast(bindingIssue_, ui::ToastKind::Error);
+    if (!window_->onboardingOpen() && window_->currentPage() != ui::PageId::Dashboard)
+      window_->Toast(L"A shortcut is unavailable. Check Chat & controls in Settings.", ui::ToastKind::Warning);
   }
   window_->RefreshTrayTooltip();
   window_->RequestRepaint();

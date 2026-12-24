@@ -1,8 +1,8 @@
 #include "ui/Pages.h"
 
 #include <algorithm>
+#include <array>
 #include <vector>
-#include <shellapi.h>
 
 #include "app/App.h"
 #include "config/Serialize.h"
@@ -14,10 +14,17 @@
 #include "input/RadialControls.h"
 #include "net/UpdateChecker.h"
 #include "net/UsageAnalytics.h"
+#include "ui/AppearanceOptions.h"
 
 namespace chatter::ui {
 
 namespace {
+
+RadialControlIssue ControlIssue(const Settings& s, const Profile* profile) {
+  return ValidateRadialControls({s.radialHotkey.isGamepad(), s.radialHotkey.gamepadButtons,
+                                 ResolveRadialNextButtons(s, profile), ResolveRadialPrevButtons(s, profile),
+                                 s.radialConfirmButtons, profile && profile->wheels.size() > 1});
+}
 
 std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   std::wstring r;
@@ -105,25 +112,15 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   r += L"Sector Snap Assist: " + std::to_wstring(tuning.snapDeg) + L" deg\n";
   r += L"Selection Stick: " + std::wstring(RadialStickName(tuning.stick)) + L"\n";
   r += L"Variant Mode: " + std::wstring(VariantModeName(s.variantMode)) + L"\n";
-  r += L"Next Wheel Buttons: " +
-       (s.radialNextWheelButtons != 0 ? GamepadButtonStorage(s.radialNextWheelButtons)
-                                      : std::wstring(L"None")) + L"\n";
-  r += L"Previous Wheel Buttons: " +
-       (s.radialPrevWheelButtons != 0 ? GamepadButtonStorage(s.radialPrevWheelButtons)
-                                      : std::wstring(L"None")) + L"\n";
-  r += L"Confirm Buttons: " +
-       (s.radialConfirmButtons != 0 ? GamepadButtonStorage(s.radialConfirmButtons)
-                                    : std::wstring(L"None")) + L"\n";
+  const auto next = ResolveRadialNextButtons(s, active);
+  const auto prev = ResolveRadialPrevButtons(s, active);
+  r += L"Next Wheel Buttons: " + (next ? GamepadButtonStorage(next) : std::wstring(L"None")) + L"\n";
+  r += L"Previous Wheel Buttons: " + (prev ? GamepadButtonStorage(prev) : std::wstring(L"None")) + L"\n";
+  r += L"Confirm Buttons: " + (s.radialConfirmButtons ? GamepadButtonStorage(s.radialConfirmButtons)
+                                                     : std::wstring(L"None")) + L"\n";
   r += L"Rumble: " + std::wstring(s.rumbleEnabled ? L"Enabled" : L"Disabled") +
        L" (" + std::to_wstring(s.rumbleStrengthPercent) + L" %)\n";
-  RadialControlSet diagControls{};
-  diagControls.activationIsGamepad = s.radialHotkey.isGamepad();
-  diagControls.activation = s.radialHotkey.gamepadButtons;
-  diagControls.nextWheel = s.radialNextWheelButtons;
-  diagControls.prevWheel = s.radialPrevWheelButtons;
-  diagControls.confirm = s.radialConfirmButtons;
-  diagControls.multiplePages = active != nullptr && active->wheels.size() > 1;
-  const wchar_t* diagIssue = RadialControlIssueText(ValidateRadialControls(diagControls));
+  const wchar_t* diagIssue = RadialControlIssueText(ControlIssue(s, active));
   if (diagIssue[0] != L'\0') r += L"Control Warning: " + std::wstring(diagIssue) + L"\n";
   r += L"\n";
 
@@ -167,7 +164,9 @@ void DrawHotkeyControl(Context& ui, Rect control, PageContext& ctx, Id id, Hotke
       ctx.host.BeginControllerEditor(apply, key);
     control.CutRight(6);
   }
-  if (ui.Button(Id2("bind.record", id), control.CutRight(86), L"Set bind"))
+  if (ui.Button(Id2("bind.record", id), control.CutRight(86), L"Change",
+                {.tooltip = chat ? L"Press the keyboard shortcut you use in Rocket League. Esc cancels."
+                                 : L"Press your new shortcut. Esc cancels."}))
     ctx.host.BeginBindCapture(apply);
   control.CutRight(8);
   ui.Text(control, HotkeyDisplay(key, s.controllerNamingStyle), {FontRole::Small, theme::kTextDim});
@@ -197,538 +196,687 @@ void DrawWheelControl(Context& ui, Rect control, PageContext& ctx, Id id, uint32
     ctx.host.BeginBindCapture(apply);
   control.CutRight(8);
   ui.Text(control, buttons ? GamepadButtonDisplay(buttons, ctx.config.settings().controllerNamingStyle)
-                           : L"Unbound", {FontRole::Small, theme::kTextDim});
+                           : L"None", {FontRole::Small, theme::kTextDim});
 }
 
-void SettingsPage::DrawSearch(Context& ui, Rect bar) {
-  Rect clear = bar.CutRight(48);
-  bar.CutRight(5);
-  bool changed = ui.TextBox(Hash("settings.search"), bar, &query_,
-                            {.placeholder = L"Find a setting", .maxLength = 80, .font = FontRole::Small});
-  if (ui.Button(Hash("settings.clear"), clear, L"Clear", {.enabled = !query_.empty()})) {
-    query_.clear();
-    changed = true;
-  }
-  if (changed) ui.ScrollTo(Hash("settings.scroll"), 0);
+namespace {
+
+enum Section { General, Chat, Appearance, Privacy, Advanced, All };
+const std::vector<std::wstring> sections{L"General", L"Chat & controls", L"Appearance", L"Privacy", L"Advanced"};
+constexpr Id searchId = Hash("settings.search");
+constexpr Id scrollId = Hash("settings.scroll");
+constexpr float rowHeight = std::max(56.0f, theme::kRowHeight);
+
+bool Contains(std::wstring_view text, std::wstring_view word) {
+  return text.size() >= word.size() &&
+         FindStringOrdinal(FIND_FROMSTART, text.data(), static_cast<int>(text.size()),
+                           word.data(), static_cast<int>(word.size()), TRUE) >= 0;
 }
 
-void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
-  const bool modal = confirmReset_;
-  if (modal) ui.BeginInert();
+// A search spans all five sections. Match words in any order, including words
+// from the section and group, without making lowercase copies of every label.
+struct Rows {
+  Context& ui;
+  PageContext& ctx;
+  Rect area;
+  std::wstring_view query;
+  float height = 0;
+  int section = General;
+  std::wstring_view group{};
+  std::wstring_view aliases{};
+  bool pending = true;
+  const wchar_t* jump = nullptr;
+  int jumpSection = Chat;
 
-  Rect area = body.inset(theme::kPagePadding);
-  area.w = std::min(area.w, 940.0f);
-  auto& settings = ctx.config.settings();
-  const Profile* activeProfile = ctx.config.activeProfile();
-
-  // Validation of the radial control set drives an inline warning card, so its presence
-  // has to be known before the scroll extent is committed.
-  RadialControlSet radialControls{};
-  radialControls.activationIsGamepad = settings.radialHotkey.isGamepad();
-  radialControls.activation = settings.radialHotkey.gamepadButtons;
-  radialControls.nextWheel = settings.radialNextWheelButtons;
-  radialControls.prevWheel = settings.radialPrevWheelButtons;
-  radialControls.confirm = settings.radialConfirmButtons;
-  radialControls.multiplePages = activeProfile != nullptr && activeProfile->wheels.size() > 1;
-  const RadialControlIssue radialIssue = ValidateRadialControls(radialControls);
-
-  const std::wstring query = ToLower(Trim(query_));
-  auto matches = [&](std::wstring_view value) {
-    return query.empty() || ToLower(std::wstring(value)).find(query) != std::wstring::npos;
-  };
-  const float offset = ui.BeginScroll(Hash("settings.scroll"), area, contentHeight_);
-  const float start = area.y - offset;
-  float y = start;
-  std::wstring_view heading;
-  bool matchGroup = false, pending = false;
-  auto section = [&](std::wstring_view title) {
-    heading = title;
-    matchGroup = matches(title);
+  void Group(std::wstring_view name, std::wstring_view keywords = {}) {
+    group = name;
+    aliases = keywords;
     pending = true;
-  };
-  // Delay the heading until the first match. Hidden controls get an empty rectangle.
-  auto row = [&](std::wstring_view title, std::wstring_view description, float width = 180) {
-    if (!matchGroup && !matches(title) && !matches(description)) return Rect{};
-    if (pending) {
-      if (y != start) y += 16;
-      ui.SectionHeading({area.x, y, area.w - 10, 26}, heading);
-      y += 26;
-      pending = false;
+  }
+
+  bool Matches(std::wstring_view title, std::wstring_view description = {}, std::wstring_view keywords = {}) const {
+    constexpr std::wstring_view separators = L" \t-/&";
+    auto remaining = query;
+    while (!remaining.empty()) {
+      const size_t first = remaining.find_first_not_of(separators);
+      if (first == remaining.npos) break;
+      remaining.remove_prefix(first);
+      const auto word = remaining.substr(0, remaining.find_first_of(separators));
+      if (!Contains(sections[section], word) && !Contains(group, word) && !Contains(aliases, word) &&
+          !Contains(title, word) && !Contains(description, word) && !Contains(keywords, word)) return false;
+      remaining.remove_prefix(word.size());
     }
-    Rect line{area.x, y, area.w - 10, theme::kRowHeight};
-    y += line.h;
-    return ui.FieldRow(line, title, description, width);
-  };
+    return true;
+  }
 
-  auto toggle = [&](const char* id, const wchar_t* title, const wchar_t* description, bool& value, bool rebind = false) {
-    if (ui.Toggle(Hash(id), row(title, description, 44), &value)) ctx.host.ConfigChanged(rebind);
-  };
+  Rect Take(float h) {
+    const Rect rect{area.x, area.y + height, area.w, h};
+    height += h;
+    return rect;
+  }
 
-  auto number = [&](const char* id, const wchar_t* title, const wchar_t* description, int& value, int low, int high, int step, const wchar_t* suffix) {
-    if (ui.Stepper(Hash(id), row(title, description), &value, low, high, step, suffix)) {
+  void Heading() {
+    if (!pending) return;
+    pending = false;
+    if (height > 0) height += 16;
+    Rect line = Take(30);
+    if (!query.empty()) ui.Text(line.CutRight(170), sections[section], {FontRole::SmallStrong, theme::kTextDim, Align::Right});
+    ui.SectionHeading(line, group);
+  }
+
+  Rect Field(std::wstring_view title, std::wstring_view note, float width = 180, std::wstring_view keywords = {}) {
+    if (!Matches(title, note, keywords)) return {};
+    Heading();
+    return ui.FieldRow(Take(rowHeight), title, note, width);
+  }
+
+  void Paragraph(std::wstring_view text, const D2D1_COLOR_F& color = theme::kTextDim) {
+    const float width = std::min(720.0f, area.w);
+    const float h = ui.Measure(text, FontRole::Body, width, true).height + 4;
+    height += 8;
+    ui.Text(Take(h).withW(width), text, {FontRole::Body, color, Align::Left, false, true, false});
+  }
+
+  bool Button(Id id, std::wstring_view title, std::wstring_view note, std::wstring_view label,
+              std::wstring_view keywords = {}) {
+    const auto rect = Field(title, note, 180, keywords);
+    return !rect.empty() && ui.Button(id, rect, label);
+  }
+
+  void Toggle(Id id, std::wstring_view title, std::wstring_view note, bool& value,
+              std::wstring_view keywords = {}, bool rebind = false) {
+    const auto rect = Field(title, note, 48, keywords);
+    if (!rect.empty() && ui.Toggle(id, rect, &value)) ctx.host.ConfigChanged(rebind);
+  }
+
+  void Number(Id id, std::wstring_view title, std::wstring_view note, int& value,
+              int low, int high, int step, std::wstring_view unit = L" ms", bool timing = false) {
+    if (ui.Stepper(id, Field(title, note), &value, low, high, step, unit)) {
+      auto& settings = ctx.config.settings();
+      if (timing) settings.timingPreset = TimingPreset::Custom;
       ClampSettings(settings);
       ctx.host.ConfigChanged(false);
     }
-  };
+  }
 
-  auto bind = [&](int kind, const wchar_t* title, const wchar_t* description, Hotkey& key) {
-    DrawHotkeyControl(ui, row(title, description, 260), ctx, kind, key);
-  };
-  auto padSetRow = [&](int slot, const wchar_t* title, const wchar_t* description, uint32_t& mask) {
-    DrawWheelControl(ui, row(title, description, 300), ctx, slot, mask);
-  };
+  void Bind(int index, std::wstring_view title, std::wstring_view note, Hotkey& key, std::wstring_view keywords = {}) {
+    DrawHotkeyControl(ui, Field(title, note, 302, keywords), ctx, index, key);
+  }
+};
 
-  section(L"Appearance");
-  Rect swatches = row(L"Accent color", theme::PaletteName(settings.appTheme), 180);
-  if (!swatches.empty()) {
-    for (int i = 0; i < kAppThemeCount; ++i) {
-      const auto accent = static_cast<AppTheme>(i);
-      Rect chip = swatches.CutLeft(30);
-      if (ui.Button(Id2("settings.theme", i), chip, L"",
-                    {.variant = ButtonVariant::Ghost, .tooltip = theme::PaletteName(accent)})) {
-        settings.appTheme = accent;
-        theme::ApplyTheme(accent);
-        ctx.host.ConfigChanged(false);
-      }
-      ui.FillCircle(chip.cx(), chip.cy(), 8, Rgb(theme::PaletteFor(accent).accent));
-      if (accent == settings.appTheme)
-        ui.Ring(chip.cx(), chip.cy(), 11, 1.5f, 0, theme::kText, theme::kText);
+void DrawGeneral(Rows& rows) {
+  auto& ui = rows.ui;
+  auto& ctx = rows.ctx;
+  auto& s = ctx.config.settings();
+  rows.Group(L"Windows", L"startup launch");
+  const Rect startup = rows.Field(L"Start with Windows", L"Open Bindly when you sign in.", 48, L"autostart boot");
+  if (!startup.empty()) {
+    bool enabled = ctx.host.startWithWindowsActive();
+    if (ui.Toggle(Hash("settings.startup"), startup, &enabled)) ctx.host.ApplyStartWithWindows(enabled);
+  }
+  rows.Toggle(Hash("settings.minimized"), L"Start minimized", L"Open Bindly in the system tray instead of showing the window.", s.startMinimized);
+  rows.Toggle(Hash("settings.tray"), L"Minimize to tray", L"Hide the window from the taskbar when you minimize it.", s.minimizeToTray);
+  rows.Toggle(Hash("settings.closetray"), L"Keep running when closed", L"The close button hides Bindly in the tray. Quit from the tray menu.", s.closeToTray, L"close to tray exit");
+  rows.Toggle(Hash("settings.notify"), L"Notify me after sending", L"Show a Windows notification when Bindly finishes typing.", s.notifyOnSend, L"notifications popups");
+
+  rows.Group(L"Updates", L"release notes version upgrade");
+  if (rows.Matches(L"Bindly updates", {}, L"check now download install github")) {
+    rows.Heading();
+    const auto update = ctx.updates.GetInfo();
+    AboutPage::DrawUpdateRow(ui, rows.Take(rowHeight), ctx, update);
+    if (!update.releaseNotes.empty()) rows.Paragraph(update.releaseNotes);
+  }
+  rows.Toggle(Hash("settings.autocheck"), L"Check for updates on launch", L"Look for new releases on GitHub when Bindly starts.", s.autoCheckUpdates, L"automatic startup");
+
+  rows.Group(L"Setup and backups");
+  if (rows.Button(Hash("settings.tour.open"), L"Run setup again", L"Check your buttons and try the wheel without replacing your profiles.", L"Start setup", L"welcome first run wizard tour onboarding"))
+    ctx.host.ShowOnboarding();
+  if (rows.Button(Hash("settings.backups"), L"Backups and local files", L"Export or restore a backup, open the log or visit GitHub.", L"Open About", L"about import json data folder repository profiles config support release notes"))
+    ctx.host.NavigateTo(PageId::About);
+}
+
+constexpr std::array<RadialTuning, 3> sensitivities{{
+    {12000, 8500, 10, 10}, {}, {5500, 3500, 4, 14}
+}};
+
+void DrawSensitivity(Rows& rows, RadialTuning& tuning) {
+  static const std::vector<std::wstring> options{L"Steady", L"Standard", L"Sensitive", L"Custom"};
+  int index = static_cast<int>(sensitivities.size());
+  for (size_t i = 0; i < sensitivities.size(); ++i) {
+    auto preset = sensitivities[i];
+    preset.stick = tuning.stick;
+    if (preset == tuning) index = static_cast<int>(i);
+  }
+  const auto control = rows.Field(L"Stick sensitivity", L"Standard is recommended. Try Steady if the stick drifts.", 200,
+                                  L"deadzone dead zone drift aim threshold custom radial joystick");
+  if (control.empty()) return;
+  const bool changed = rows.ui.Dropdown(Hash("settings.sensitivity"), control, &index, options);
+  if (index == static_cast<int>(sensitivities.size())) {
+    if (changed || rows.Button(Hash("settings.tuning"), L"Custom stick sensitivity", L"Adjust deadzones and switching angles in Advanced.", L"Adjust sensitivity", L"stick tuning aim")) {
+      rows.jump = L"Stick tuning";
+      rows.jumpSection = Advanced;
     }
+  } else if (changed) {
+    const auto stick = tuning.stick;
+    tuning = sensitivities[index];
+    tuning.stick = stick;
+    rows.ctx.host.ConfigChanged(false);
   }
+}
 
-  section(L"Safety & activation");
-  bool foreground = true;
-  ui.Toggle(Hash("settings.foreground"), row(L"Only send while Rocket League is active",
-                                            L"Always on. Switching windows stops typing immediately.", 44), &foreground, false);
-  bind(4, L"Emergency cancel", L"Abort typing and discard queued messages. Escape cancels bind capture.", settings.cancelHotkey);
-  number("settings.global", L"Global cooldown", L"Minimum spacing between any quick-chat activation.", settings.globalCooldownMs, 250, 60000, 50, L" ms");
-  number("settings.permessage", L"Per-message cooldown", L"Additional cooldown against repeating the same slot.", settings.perMessageCooldownMs, 500, 300000, 100, L" ms");
-  toggle("settings.queue", L"Queue messages while busy", L"Off is recommended: a busy sender rejects new triggers.", settings.queueMessages);
-  number("settings.queue.length", L"Maximum queue length", L"Maximum allowed queued triggers when queuing is enabled.", settings.maxQueueLength, 1, 20, 1, L"");
-  number("settings.length", L"Maximum message length", L"Maximum message length in characters. Longer messages are rejected.", settings.maxMessageLength, 1, 500, 10, L" chars");
-
-  section(L"Live stats & privacy");
-  toggle("settings.compareOwnMmr", L"Compare my MMR",
-         L"Sends your player ID to the configured rank provider (default: mmr.kmdw.dev) for MMR gaps. Off by default.",
-         settings.compareOwnMmr);
-
-  section(L"Profile switching");
-  bind(5, L"Next profile", L"Quickly cycle to the next profile during a match (Default: Back + RB).", settings.nextProfileHotkey);
-  bind(6, L"Previous profile", L"Quickly cycle to the previous profile (Default: Back + LB).", settings.prevProfileHotkey);
-
-  section(L"Controller support");
-  int padCount = ctx.hotkeys.ConnectedGamepadCount();
-  std::wstring padName = ctx.hotkeys.ConnectedGamepadName();
-  std::wstring padStatus = padCount > 0 ? (!padName.empty() ? padName : L"1 Controller Connected")
-                                        : L"No gamepads detected (SDL2 detects Xbox/PS5/PS4/Switch on plug-in)";
-  Rect padRow = row(L"Controller status", padStatus.c_str(), 110);
-  ui.Badge(padRow, padCount > 0 ? L"Connected" : L"Standby",
-           padCount > 0 ? theme::kSuccess : theme::kSurface,
-           padCount > 0 ? theme::kTextOnAccent : theme::kTextDim);
-
-  auto controllers = ctx.hotkeys.ConnectedControllers();
-  std::vector<std::wstring> ctrlOptions = { L"Auto" };
-  int selectedCtrlIdx = 0;
-  for (size_t i = 0; i < controllers.size(); ++i) {
-    ctrlOptions.push_back(controllers[i].name);
-    if (!settings.preferredController.empty() &&
-        settings.preferredController != L"auto" &&
-        settings.preferredController == controllers[i].name) {
-      selectedCtrlIdx = static_cast<int>(i + 1);
+void DrawDevice(Rows& rows) {
+  auto& ctx = rows.ctx;
+  auto& s = ctx.config.settings();
+  if (rows.Matches(L"Active controller", L"Connected device", L"status preferred automatic auto gamepad xbox playstation ps4 ps5 switch")) {
+    const auto controllers = ctx.hotkeys.ConnectedControllers();
+    std::vector<std::wstring> options;
+    options.reserve(controllers.size() + 2);
+    options.emplace_back(L"Automatic");
+    int selected = 0;
+    const bool automatic = s.preferredController.empty() || s.preferredController == L"auto";
+    for (const auto& device : controllers) {
+      if (!automatic && device.name == s.preferredController) selected = static_cast<int>(options.size());
+      options.push_back(device.name);
     }
-  }
-  if (ui.Dropdown(Hash("settings.pad.active"), row(L"Active controller", L"Chooses which controller Bindly accepts inputs from."), &selectedCtrlIdx, ctrlOptions)) {
-    if (selectedCtrlIdx == 0) {
-      settings.preferredController = L"auto";
-    } else if (static_cast<size_t>(selectedCtrlIdx - 1) < controllers.size()) {
-      settings.preferredController = controllers[selectedCtrlIdx - 1].name;
+    const bool missing = !automatic && selected == 0;
+    if (missing) {
+      selected = static_cast<int>(options.size());
+      options.push_back(s.preferredController);
     }
-    ctx.hotkeys.SetPreferredController(settings.preferredController);
-    ctx.host.ConfigChanged(false);
-  }
-  int styleIdx = settings.controllerNamingStyle;
-  static const std::vector<std::wstring> namingOptions{L"Xbox", L"PlayStation"};
-  if (ui.Dropdown(Hash("settings.pad.naming"), row(L"Button naming style", L"Sets the controller layout, labels and live overlay."), &styleIdx, namingOptions)) {
-    settings.controllerNamingStyle = styleIdx;
-    ctx.host.ConfigChanged(false);
-  }
-
-  Rect overlay = row(L"Controller overlay", L"Customize skins, colors, size and placement over Rocket League.", 160);
-  if (ui.Button(Hash("settings.overlay"), overlay, L"Overlay settings")) {
-    ui.ScrollTo(Hash("calibration.scroll"), 0);
-    ctx.host.NavigateTo(PageId::Calibration);
-  }
-
-  Rect editorLaunchRow = row(L"Radial binding", L"Choose the controller buttons that open the wheel.", 160);
-  if (ui.Button(Hash("settings.launch.editor"), editorLaunchRow, L"Open editor", {.variant = ButtonVariant::Secondary})) {
-    ctx.host.EditRadialBinding(settings);
-  }
-
-  Rect calibrationRow = row(L"Controller test & calibration",
-                            L"Live stick and button readout plus a guided deadzone measurement for the radial menu.", 180);
-  if (ui.Button(Hash("settings.launch.calibration"), calibrationRow,
-                L"Open calibration", {.variant = ButtonVariant::Secondary})) {
-    ctx.host.NavigateTo(PageId::Calibration);
-  }
-
-  section(L"Radial quick chat menu");
-  toggle("settings.radial.enable", L"Enable radial menu overlay", L"Topmost circular selector displayed while holding activation chord.", settings.enableRadialMenu, true);
-  bind(7, L"Radial activation chord", L"Hold to open, tilt to select and release to send.", settings.radialHotkey);
-  number("settings.radial.scale", L"Radial menu scale", L"Adjust the overall size of the radial selector on screen (default: 100%).", settings.radialScalePercent, 60, 200, 5, L" %");
-
-  int posMode = settings.radialPositionMode;
-  static const std::vector<std::wstring> posModes{
-    L"Center",
-    L"Top center",
-    L"Bottom center",
-    L"Left Screen Edge",
-    L"Right Screen Edge",
-    L"Custom X / Y Offsets"
-  };
-  if (ui.Dropdown(Hash("settings.radial.pos"), row(L"Screen position anchor", L"Chooses where the radial wheel anchors relative to the game window."), &posMode, posModes)) {
-    settings.radialPositionMode = posMode;
-    ctx.host.ConfigChanged(false);
-  }
-
-  number("settings.radial.offx", L"Horizontal offset (X)", L"Adjust position left (negative) or right (positive) in pixels.", settings.radialOffsetX, -1500, 1500, 10, L" px");
-  number("settings.radial.offy", L"Vertical offset (Y)", L"Adjust position up (negative) or down (positive) in pixels.", settings.radialOffsetY, -1500, 1500, 10, L" px");
-  // Selection tuning is clamped as a group: the exit threshold is defined relative to the
-  // enter threshold, so neither stepper can be validated on its own.
-  auto tuningNumber = [&](const char* id, const wchar_t* title, const wchar_t* desc,
-                          int& value, int low, int high, int step, const wchar_t* suffix) {
-    if (ui.Stepper(Hash(id), row(title, desc), &value, low, high, step, suffix)) {
-      ClampRadialTuning(settings.radial);
+    const auto active = ctx.hotkeys.GetActiveControllerName();
+    rows.Heading();
+    const auto control = rows.ui.FieldRow(rows.Take(rowHeight), L"Active controller",
+        missing ? L"Saved controller disconnected. Choose Automatic to use another." :
+        controllers.empty() ? L"No controller detected. Connect one by USB or Bluetooth." :
+        active.empty() ? L"Controller connected. Press a button to test it." : active.c_str(), 278);
+    if (rows.ui.Dropdown(Hash("settings.pad.active"), control, &selected, options)) {
+      s.preferredController = selected ? options[selected] : L"auto";
+      ctx.hotkeys.SetPreferredController(s.preferredController);
       ctx.host.ConfigChanged(false);
     }
-  };
-  tuningNumber("settings.radial.enterdz", L"Selection deadzone (enter)",
-               L"Stick travel needed to select a sector. Default: 8000.",
-               settings.radial.enterDeadzone, 1000, 30000, 500, L"");
-  tuningNumber("settings.radial.exitdz", L"Release deadzone (exit)",
-               L"Return below this point to clear the selection. Default: 5200.",
-               settings.radial.exitDeadzone, 500, 29750, 500, L"");
+  }
+  static const std::vector<std::wstring> naming{L"Xbox", L"PlayStation"};
+  if (rows.ui.Dropdown(Hash("settings.pad.naming"), rows.Field(L"Button labels", L"Match the button names and overlay to your controller.", 200,
+                                                             L"xbox playstation dualsense icons naming style"),
+                       &s.controllerNamingStyle, naming)) ctx.host.ConfigChanged(false);
+  if (rows.Button(Hash("settings.launch.calibration"), L"Test and calibrate", L"Measure stick drift or open Diagnostics to test buttons.", L"Open calibration", L"stick sensitivity deadzone"))
+    ctx.host.OpenController(ControllerTab::Calibration);
 
-  int stickIdx = static_cast<int>(settings.radial.stick);
-  static const std::vector<std::wstring> stickOptions{
-    RadialStickName(RadialStick::Right),
-    RadialStickName(RadialStick::Left)
-  };
-  if (ui.Dropdown(Hash("settings.radial.stick"), row(L"Selection stick", L"Which analog stick aims the wheel while the activation chord is held."), &stickIdx, stickOptions)) {
-    settings.radial.stick = stickIdx == 1 ? RadialStick::Left : RadialStick::Right;
+  rows.Group(L"Vibration", L"controller rumble feedback haptics strength intensity motor pulse test");
+  rows.Toggle(Hash("settings.rumble.enable"), L"Vibrate on selection", L"Feel a short pulse when you change messages or wheels.", s.rumbleEnabled, L"vibration", true);
+  if (s.rumbleEnabled) {
+    if (rows.ui.Stepper(Hash("settings.rumble.strength"), rows.Field(L"Vibration strength", L"Start with 45% for a light pulse."),
+                        &s.rumbleStrengthPercent, 5, 100, 5, L"%")) ctx.host.ConfigChanged(true);
+    if (rows.Button(Hash("settings.rumble.test"), L"Test vibration", L"Send one pulse to the active controller.", L"Vibrate once"))
+      ctx.hotkeys.RumbleGamepad(RumbleEvent::Confirm);
+  }
+}
+
+void DrawChat(Rows& rows) {
+  auto& ctx = rows.ctx;
+  auto& ui = rows.ui;
+  auto& s = ctx.config.settings();
+  const auto* profile = ctx.config.activeProfile();
+  rows.Group(L"Quick chat wheel", L"radial menu");
+  rows.Toggle(Hash("settings.radial.enable"), L"Enable the wheel", L"Turn this on to open the wheel with your shortcut.", s.enableRadialMenu,
+              L"open wheel button hotkey activation chord bind combination selection stick sensitivity deadzone next previous confirm navigation", true);
+  if (s.enableRadialMenu) {
+    rows.Bind(7, L"Open wheel button", L"Hold to open, point to a message and release to send.", s.radialHotkey,
+              L"activate activation chord combination bind hotkey keyboard shortcut controller");
+    static const std::vector<std::wstring> sticks{L"Right stick", L"Left stick"};
+    int stick = static_cast<int>(s.radial.stick);
+    if (ui.Dropdown(Hash("settings.radial.stick"), rows.Field(L"Selection stick", L"Choose which stick points to a message.", 200, L"aim joystick left right"),
+                    &stick, sticks)) {
+      s.radial.stick = static_cast<RadialStick>(stick);
+      ctx.host.ConfigChanged(false);
+    }
+    DrawSensitivity(rows, s.radial);
+    if (profile && profile->radial.overrideTuning && !rows.pending)
+      rows.Paragraph(L"This profile uses its own stick and sensitivity. Change them in My wheels under Profiles.", theme::kWarning);
+  }
+
+  rows.Group(L"In-game chat keys", L"keyboard shortcuts channel bind button chat not sending rocket league");
+  rows.Bind(1, L"Everyone", L"Match the All Chat key in Rocket League. Default: T.", s.allChatKey);
+  rows.Bind(2, L"Team", L"Match the Team Chat key in Rocket League. Default: Y.", s.teamChatKey);
+  rows.Bind(3, L"Party", L"Match the Party Chat key in Rocket League. Default: U.", s.partyChatKey);
+  rows.Bind(4, L"Emergency cancel", L"Stop typing and clear the queue. Default: Ctrl+Shift+X.", s.cancelHotkey, L"abort stop panic cancel hotkey");
+
+  rows.Group(L"Messages", L"variant selection mode order cycle repeat");
+  static const std::vector<std::wstring> orders{L"Random", L"Shuffle", L"In order"};
+  int order = static_cast<int>(s.variantMode);
+  const auto note = order == 0 ? L"Pick a random line without repeating the last one." :
+                    order == 1 ? L"Use every line once before repeating. Recommended." :
+                                 L"Use the lines from top to bottom, then start again.";
+  if (ui.Dropdown(Hash("settings.variant.mode"), rows.Field(L"Message order", note, 200, L"random shuffle bag ordered cycle"), &order, orders)) {
+    s.variantMode = static_cast<VariantMode>(order);
     ctx.host.ConfigChanged(false);
   }
+  if (!rows.pending && profile && profile->radial.overrideVariantMode)
+    rows.Paragraph(L"This profile has its own message order. Change it in My wheels under Profiles.", theme::kWarning);
 
-  ui.Toggle(Hash("settings.radial.advanced"), row(L"Show advanced selection tuning",
-                                                  L"Boundary hysteresis and flick snap assist. The defaults suit most players.", 44),
-            &showRadialAdvanced_);
-  if (showRadialAdvanced_ || !query.empty()) {
-    tuningNumber("settings.radial.hysteresis", L"Sector hysteresis",
-                 L"Extra angle needed to switch sectors. Increase it for steadier selection.",
-                 settings.radial.hysteresisDeg, 0, 20, 1, L" °");
-    tuningNumber("settings.radial.snap", L"Sector snap assist",
-                 L"Flick past this angle to switch immediately. Set to 0 to disable.",
-                 settings.radial.snapDeg, 0, 22, 1, L" °");
+  rows.Group(L"Controller", L"gamepad pad");
+  DrawDevice(rows);
+  if (s.enableRadialMenu) {
+    rows.Group(L"Wheel buttons", L"controller radial controls navigation bind conflict");
+    DrawWheelControl(ui, rows.Field(L"Next wheel", L"Use any listed button. Default: RB or RT.", 328), ctx, 0, s.radialNextWheelButtons);
+    DrawWheelControl(ui, rows.Field(L"Previous wheel", L"Use any listed button. Default: LB or LT.", 328), ctx, 1, s.radialPrevWheelButtons);
+    DrawWheelControl(ui, rows.Field(L"Confirm selection", L"Optional. Send before releasing the wheel button.", 328), ctx, 2, s.radialConfirmButtons);
+    if (!rows.pending) {
+      if (profile && profile->radial.overrideNav)
+        rows.Paragraph(L"This profile has its own wheel buttons. Change them in My wheels under Profiles.", theme::kWarning);
+      const auto issue = ControlIssue(s, profile);
+      if (issue != RadialControlIssue::None) rows.Paragraph(RadialControlIssueText(issue), theme::kWarning);
+    }
+  }
+  rows.Group(L"Profile shortcuts", L"button hotkey combination bind switch");
+  rows.Bind(5, L"Next profile", L"Switch to the next set of wheels.", s.nextProfileHotkey);
+  rows.Bind(6, L"Previous profile", L"Go back to the previous set of wheels.", s.prevProfileHotkey);
+  if (ctx.hotkeys.failureCount() && rows.Matches(L"Shortcut conflicts", {}, L"hotkey errors shortcuts controls")) {
+    rows.Heading();
+    for (const auto& status : ctx.hotkeys.status()) {
+      if (!status.registered)
+        rows.Paragraph(HotkeyDisplay(status.key, s.controllerNamingStyle) + L": " + status.error, theme::kWarning);
+    }
+  }
+}
+
+void DrawAppearance(Rows& rows) {
+  auto& ctx = rows.ctx;
+  auto& ui = rows.ui;
+  auto& s = ctx.config.settings();
+  rows.Group(L"Appearance");
+  if (rows.Matches(L"App theme and wheel appearance", {}, L"color colour picker accent custom dark light midnight graphite font text size position opacity transparency transparent background reduce motion animation contrast palette preset radial wheel style")) {
+    if (!rows.query.empty()) rows.Heading();
+    DrawAppearanceOptions(ui, rows.Take(420), ctx);
   }
 
-  toggle("settings.radial.cooldowns", L"Show cooldowns on the wheel",
-         L"Dims a sector and draws the time remaining while its message is still cooling down.",
-         settings.radialShowCooldowns);
-
-  Rect prevRow = row(L"Preview size & location", L"Opens the radial menu on screen for 4 seconds so you can see its size and placement.", 180);
-  if (ui.Button(Hash("settings.radial.preview"), prevRow, L"Preview wheel")) {
+  rows.Group(L"Wheel size and position", L"radial menu placement anchor location move offset");
+  const auto scale = rows.Field(L"Wheel size", L"100% is recommended.", 260, L"scale zoom");
+  if (!scale.empty() && ui.Slider(Hash("settings.radial.scale"), scale, &s.radialScalePercent, 60, 200, L"%"))
+    ctx.host.AppearanceChanged();
+  static const std::vector<std::wstring> positions{L"Center", L"Top center", L"Bottom center", L"Left edge", L"Right edge", L"Custom"};
+  if (ui.Dropdown(Hash("settings.radial.pos"), rows.Field(L"Wheel position", L"Choose where to place the wheel in the game window.", 208),
+                  &s.radialPositionMode, positions)) ctx.host.AppearanceChanged();
+  rows.Number(Hash("settings.radial.offx"), L"Horizontal offset", L"Move left with a negative number or right with a positive one.", s.radialOffsetX, -2000, 2000, 10, L" px");
+  rows.Number(Hash("settings.radial.offy"), L"Vertical offset", L"Move up with a negative number or down with a positive one.", s.radialOffsetY, -2000, 2000, 10, L" px");
+  if (rows.Button(Hash("settings.radial.preview"), L"Preview wheel", L"Drag the preview to move the wheel. No game needed.", L"Preview and move", L"drag screen"))
     ctx.host.PreviewRadialMenu();
+  const auto* active = ctx.config.activeProfile();
+  if (!rows.pending && active && (active->radial.overrideScale || active->radial.overridePosition))
+    rows.Paragraph(L"This profile uses its own size or position. The preview uses the profile's settings.", theme::kWarning);
+
+  rows.Group(L"In-game display", L"overlay");
+  rows.Toggle(Hash("settings.radial.cooldowns"), L"Show cooldowns on the wheel", L"Dim unavailable messages and show how long to wait.", s.radialShowCooldowns, L"timer repeat");
+  if (rows.Button(Hash("settings.overlay"), L"Controller overlay", L"Choose where the controller appears during a match.", L"Open overlay",
+                  L"gamepad skin color colour size position visibility placement"))
+    ctx.host.OpenController(ControllerTab::Overlay);
+}
+
+void DrawPrivacy(Rows& rows) {
+  auto& ctx = rows.ctx;
+  rows.Group(L"Live stats and ranks", L"privacy player id rank lookups compare mmr stats api opponents");
+  const auto mmr = rows.Field(L"Compare my MMR", L"Send my player ID to the rank provider to compare ratings. Off by default.", 48);
+  if (!mmr.empty()) {
+    if (rows.ui.Toggle(Hash("settings.compareOwnMmr"), mmr, &ctx.config.settings().compareOwnMmr))
+      ctx.host.ConfigChanged(false);
+    const auto live = ctx.opponents.Snapshot();
+    rows.Paragraph(L"Bindly reads player names and IDs from Rocket League's local Stats API. Rank lookups send opponent IDs to the rank provider. Turning off this option stops lookups for your own ID.");
+    rows.Paragraph((live.statsConnected ? std::wstring(L"Stats API connected. ") : std::wstring(L"Stats API disconnected. ")) +
+                   (live.rankLookupConfigured ? L"Rank provider: " + live.rankSource : std::wstring(L"Rank lookups are off.")));
   }
-
-  section(L"Radial controls");
-  padSetRow(0, L"Next wheel",
-            L"Press any listed button to advance. Default: RB or RT.",
-            settings.radialNextWheelButtons);
-  padSetRow(1, L"Previous wheel",
-            L"Press any listed button to go back. Default: LB or LT.",
-            settings.radialPrevWheelButtons);
-  padSetRow(2, L"Confirm selection (optional)",
-            L"Press to send before releasing the activation chord.",
-            settings.radialConfirmButtons);
-
-  if (!pending && radialIssue != RadialControlIssue::None) {
-    const std::wstring warnText = RadialControlIssueText(radialIssue);
-    const float badgeW = ui.BadgeWidth(L"Conflict");
-    const float warnTextW = std::max(140.0f, area.w - 10.0f - 24.0f - badgeW - 12.0f);
-    const float warnH = std::clamp(ui.Measure(warnText, FontRole::Small, warnTextW, true).height + 28.0f,
-                                   60.0f, 96.0f);
-    Rect warnCard{area.x, y, area.w - 10.0f, warnH};
-    ui.Card(Hash("settings.radial.conflict"), warnCard, false);
-    Rect warnInner = warnCard.inset(12);
-    ui.Badge({warnInner.x, warnInner.y + 2.0f, badgeW, 20.0f}, L"Conflict",
-             theme::kWarning, theme::kTextOnAccent);
-    ui.Text({warnInner.x + badgeW + 12.0f, warnInner.y, warnTextW, warnInner.h}, warnText,
-            {FontRole::Small, theme::kText, Align::Left, false, true, false});
-    y += warnH + 8.0f;
-  }
-
-  section(L"Message variants");
-  int variantIdx = static_cast<int>(settings.variantMode);
-  static const std::vector<std::wstring> variantOptions{
-    VariantModeName(VariantMode::Random),
-    std::wstring(VariantModeName(VariantMode::ShuffleBag)) + L" (recommended)",
-    VariantModeName(VariantMode::OrderedCycle)
-  };
-  if (ui.Dropdown(Hash("settings.variant.mode"),
-                  row(L"Variant selection mode",
-                      L"How a slot picks among its interchangeable lines. Random: uniform, never an immediate repeat. Shuffle bag: every line is used once before any of them repeats. Ordered cycle: strict authored order, top to bottom."),
-                  &variantIdx, variantOptions)) {
-    settings.variantMode = static_cast<VariantMode>(variantIdx);
-    ctx.host.ConfigChanged(false);
-  }
-
-  section(L"Controller feedback");
-  toggle("settings.rumble.enable", L"Subtle rumble feedback",
-         L"Off by default. A short pulse when the selection or wheel changes; rate limited, and silently ignored by controllers without motors.",
-         settings.rumbleEnabled, true);
-  if (ui.Stepper(Hash("settings.rumble.strength"),
-                 row(L"Rumble strength", L"Motor intensity of a feedback pulse (default: 45%)."),
-                 &settings.rumbleStrengthPercent, 5, 100, 5, L" %")) {
-    ClampSettings(settings);
-    ctx.host.ConfigChanged(true);
-  }
-  Rect rumbleTestRow = row(L"Test rumble", L"Fires one confirmation pulse on the active controller.", 150);
-  if (ui.Button(Hash("settings.rumble.test"), rumbleTestRow, L"Test rumble",
-                {.enabled = settings.rumbleEnabled})) {
-    ctx.hotkeys.RumbleGamepad(RumbleEvent::Confirm);
-  }
-
-  section(L"In-game chat keys");
-  bind(1, L"All chat", L"Must match the All Chat key in Rocket League bindings.", settings.allChatKey);
-  bind(2, L"Team chat", L"Must match the Team Chat key in Rocket League bindings.", settings.teamChatKey);
-  bind(3, L"Party chat", L"Must match the Party Chat key in Rocket League bindings.", settings.partyChatKey);
-
-  section(L"Typing & timing presets");
-  int presetIdx = static_cast<int>(settings.timingPreset);
-  static const std::vector<std::wstring> presetNames{
-    L"Fast",
-    L"Balanced",
-    L"Compatibility",
-    L"Custom"
-  };
-  if (ui.Dropdown(Hash("settings.preset"), row(L"Timing preset", L"Balanced is recommended for most PCs. Compatibility helps if keystrokes drop."), &presetIdx, presetNames)) {
-    settings.timingPreset = static_cast<TimingPreset>(presetIdx);
-    if (settings.timingPreset == TimingPreset::Fast) {
-      settings.charDelayMs = 10;
-      settings.chatOpenDelayMs = 45;
-      settings.sendDelayMs = 30;
-      settings.charJitterPercent = 20;
-    } else if (settings.timingPreset == TimingPreset::Balanced) {
-      settings.charDelayMs = 22;
-      settings.chatOpenDelayMs = kBalancedChatOpenMs;
-      settings.sendDelayMs = 60;
-      settings.charJitterPercent = 35;
-    } else if (settings.timingPreset == TimingPreset::Compatibility) {
-      settings.charDelayMs = 45;
-      settings.chatOpenDelayMs = 150;
-      settings.sendDelayMs = 100;
-      settings.charJitterPercent = 15;
-    }
-    ctx.host.ConfigChanged(false);
-  }
-
-  int typing = settings.typingMode == TypingMode::Unicode ? 1 : 0;
-  static const std::vector<std::wstring> modes{L"Auto", L"Unicode"};
-  if (ui.Dropdown(Hash("settings.typing"), row(L"Typing mode", L"Auto translates characters through keyboard layout; Unicode sends text events directly."), &typing, modes)) {
-    settings.typingMode = typing == 1 ? TypingMode::Unicode : TypingMode::Auto;
-    ctx.host.ConfigChanged(false);
-  }
-
-  ui.Toggle(Hash("settings.show.advanced"), row(L"Show advanced timing parameters", L"Fine-tune exact millisecond pacing for characters, open delay, and pre-send wait.", 44), &showAdvancedTiming_);
-
-  if (showAdvancedTiming_ || !query.empty()) {
-    auto advNumber = [&](const char* id, const wchar_t* title, const wchar_t* desc, int& val, int low, int high, int step, const wchar_t* suf) {
-      if (ui.Stepper(Hash(id), row(title, desc), &val, low, high, step, suf)) {
-        settings.timingPreset = TimingPreset::Custom;
-        ClampSettings(settings);
-        ctx.host.ConfigChanged(false);
-      }
-    };
-    advNumber("settings.char", L"Character delay", L"Delay between keystrokes (0 ms allowed for maximum speed).", settings.charDelayMs, 0, 1000, 1, L" ms");
-    toggle("settings.randomize", L"Randomize typing delay", L"Adds natural variation to typing delay; does not automate gameplay.", settings.randomizeTyping);
-    advNumber("settings.jitter", L"Pacing variation (jitter)", L"Variation percentage around base delay when randomization is enabled.", settings.charJitterPercent, 0, 100, 5, L" %");
-    advNumber("settings.open", L"Chat-open delay", L"Delay after pressing channel key before beginning character typing.", settings.chatOpenDelayMs, 0, 5000, 5, L" ms");
-    advNumber("settings.send", L"Pre-send delay", L"Delay after the final character before pressing Enter.", settings.sendDelayMs, 0, 5000, 5, L" ms");
-    toggle("settings.adaptive", L"Adaptive character pacing", L"Adds a small amount of extra spacing after punctuation and complex Unicode characters.", settings.adaptiveTyping);
-    advNumber("settings.focusstable", L"Foreground stability window", L"Rocket League must remain the foreground target for this long immediately before opening chat and pressing Enter.", settings.focusStabilityMs, 0, 500, 5, L" ms");
-    toggle("settings.retrykey", L"Retry one rejected character", L"Retry once only if Windows accepted no input for that character and the game is still focused.", settings.retryFailedKeystroke);
-  }
-
-  section(L"Windows & tray");
-  bool startup = ctx.host.startWithWindowsActive();
-  if (ui.Toggle(Hash("settings.startup"), row(L"Start with Windows", L"Launch Bindly automatically when you sign in to Windows.", 44), &startup)) {
-    ctx.host.ApplyStartWithWindows(startup);
-    settings.startWithWindows = ctx.host.startWithWindowsActive();
-    ctx.host.ConfigChanged(false);
-  }
-  toggle("settings.minimized", L"Start minimized", L"Begin in the system notification area on launch.", settings.startMinimized);
-  toggle("settings.tray", L"Minimize to tray", L"Keep hotkeys and controller active when minimized.", settings.minimizeToTray);
-  toggle("settings.closetray", L"Close button minimizes to tray", L"Clicking the window close button hides to tray instead of quitting.", settings.closeToTray);
-  toggle("settings.notify", L"Notify on send", L"Show a desktop notification balloon when a quick chat completes.", settings.notifyOnSend);
-
-  section(L"Updates & welcome tour");
-  toggle("settings.autocheck", L"Check for updates on launch", L"Silently checks GitHub for new Bindly releases in background.", settings.autoCheckUpdates);
-
-  auto uInfo = ctx.updates.GetInfo();
-  std::wstring updateStatusText;
-  if (uInfo.status == net::UpdateStatus::Checking) {
-    updateStatusText = L"Checking GitHub for updates…";
-  } else if (uInfo.status == net::UpdateStatus::UpdateAvailable) {
-    updateStatusText = uInfo.errorMessage.empty() ? L"New version available: " + uInfo.latestVersion : uInfo.errorMessage;
-  } else if (uInfo.status == net::UpdateStatus::Downloading) {
-    updateStatusText = L"Downloading Bindly " + uInfo.latestVersion + L"… " + std::to_wstring(uInfo.progress) + L"%";
-  } else if (uInfo.status == net::UpdateStatus::Ready) {
-    updateStatusText = L"Restarting into Bindly " + uInfo.latestVersion + L"…";
-  } else if (uInfo.status == net::UpdateStatus::UpToDate) {
-    updateStatusText = L"Bindly is up to date (" BINDLY_VERSION_STRING L")";
-  } else if (uInfo.status == net::UpdateStatus::Failed) {
-    updateStatusText = uInfo.errorMessage.empty() ? L"Unable to connect to GitHub." : uInfo.errorMessage;
-  } else {
-    updateStatusText = L"Current version: " BINDLY_VERSION_STRING;
-  }
-
-  Rect updateControl = row(L"Bindly updates", updateStatusText.c_str(), 150);
-  if (uInfo.status == net::UpdateStatus::UpdateAvailable) {
-    const bool install = !uInfo.sha256.empty() && uInfo.errorMessage.empty();
-    if (ui.Button(Hash("settings.update.open"), updateControl, install ? L"Update now" : L"Download page",
-                  {.variant = ButtonVariant::Success})) {
-      if (install) ctx.updates.InstallAsync();
-      else ctx.updates.OpenDownloadPage();
-    }
-  } else {
-    if (ui.Button(Hash("settings.update.check"), updateControl, L"Check now",
-                  {.enabled = !ctx.updates.busy()})) {
-      ctx.updates.CheckForUpdatesAsync(true);
-    }
-  }
-
-  Rect tourControl = row(L"First-run welcome tour", L"Choose your binds, chat keys and stick, then try a simulated send.", 150);
-  if (ui.Button(Hash("settings.tour.open"), tourControl, L"Show welcome tour")) {
-    ctx.host.ShowOnboarding();
-  }
-
-  Rect repoRow = row(L"GitHub repository", net::UpdateChecker::RepositoryUrl(), 150);
-  if (ui.Button(Hash("settings.repo.open"), repoRow, L"Visit GitHub")) {
-    ShellExecuteW(nullptr, L"open", net::UpdateChecker::RepositoryUrl(), nullptr, nullptr, SW_SHOW);
-  }
-
-  if (matchGroup || matches(L"Release notes")) {
-    const auto notes = net::UpdateChecker::GetReleaseNotes(uInfo);
-    if (!notes.empty()) {
-      const float width = area.w - 40;
-      const float height = ui.Measure(notes, FontRole::Small, width, true).height;
-      Rect notesCard{area.x, y + 8, area.w - 10, std::min(180.0f, height + 24)};
-      y = notesCard.bottom();
-      ui.Panel(notesCard);
-      const float scroll = ui.BeginScroll(Hash("settings.notes.scroll"), notesCard.inset(10), height + 4);
-      ui.Text({notesCard.x + 12, notesCard.y + 10 - scroll, width, height + 4}, notes,
-              {FontRole::Small, theme::kTextDim, Align::Left, false, true, false});
-      ui.EndScroll();
-    }
-  }
-  section(L"Diagnostics & backup");
-  Rect usageRow = row(L"Share usage analytics", L"On by default. Turn off here to stop future reports from this PC.", 44);
-  if (!usageRow.empty()) {
+  rows.Group(L"Usage reports", L"analytics telemetry usage data reporting sharing tracking consent anonymous statistics bindly.org");
+  const auto usage = rows.Field(L"Share usage analytics", L"On by default. Turn this off to stop future reports from this PC.", 48);
+  if (!usage.empty()) {
     bool enabled = UsageAnalytics::Get().Enabled();
-    if (ui.Toggle(Hash("settings.usage"), usageRow, &enabled)) ctx.host.SetUsageConsent(enabled);
-    static constexpr wchar_t disclosure[] =
-        L"Bindly periodically sends bindly.org the app version, time open, a random ID for this session and a report number. "
-        L"Totals include wheel opens, sends by channel, blocked and aborted attempts, failure stages, retries, send duration, simulations, profile switches, profiles, wheels and slots. "
-        L"It also reports whether a controller or Stats API connected and whether the overlay or mappings were enabled. "
-        L"To count active installs, it says if this is the PC's first report of the day, week or month. Only that date is saved, on this PC. "
-        L"No chat text, names, account data, logs or persistent IDs. This choice is not included in backups.";
-    const float width = area.w - 10;
-    const float height = ui.Measure(disclosure, FontRole::Small, width, true).height + 4;
-    ui.Text({area.x, y, width, height}, disclosure, {FontRole::Small, theme::kTextDim, Align::Left, false, true, false});
-    y += height + 8;
+    if (rows.ui.Toggle(Hash("settings.usage"), usage, &enabled)) ctx.host.SetUsageConsent(enabled);
+    rows.Paragraph(L"Reports to bindly.org include the app version, time open, a random ID for this run and a report number. They never include messages, names, account details, logs or permanent IDs.");
+    rows.Paragraph(L"Bindly counts wheel opens, sends by channel, blocked and canceled sends, failures by stage, retries, send time, practice messages, profile switches, profiles, wheels and slots. It reports whether a controller or Stats API connected and whether overlays or button mappings were on.");
+    rows.Paragraph(L"To count active installs, Bindly marks the first report of each day, week and month. Only the date stays on this PC. Reports expire within 90 days. Backups don't change your choice.");
   }
-  Rect diagRow = row(L"Diagnostics report", L"Copy a sanitized system and configuration summary to clipboard.", 160);
-  if (ui.Button(Hash("settings.diag.copy"), diagRow, L"Copy diagnostics")) {
-    ctx.host.CopyToClipboard(BuildDiagnosticsReport(ctx));
-  }
+}
 
-  Rect fileActions = row(L"Application folders", L"Open local config, log, or profile files in Windows Explorer.", 230);
-  if (ui.Button(Hash("settings.open.log"), fileActions.CutLeft(70), L"Log")) {
-    ShellExecuteW(nullptr, L"open", LogPath().c_str(), nullptr, nullptr, SW_SHOW);
+void SetTiming(Settings& s, TimingPreset preset) {
+  s.timingPreset = preset;
+  switch (preset) {
+    case TimingPreset::Fast:
+      s.charDelayMs = 10; s.chatOpenDelayMs = 45; s.sendDelayMs = 30; s.charJitterPercent = 20;
+      break;
+    case TimingPreset::Balanced:
+      s.charDelayMs = 22; s.chatOpenDelayMs = kBalancedChatOpenMs; s.sendDelayMs = 60; s.charJitterPercent = 35;
+      break;
+    case TimingPreset::Compatibility:
+      s.charDelayMs = 45; s.chatOpenDelayMs = 150; s.sendDelayMs = 100; s.charJitterPercent = 15;
+      break;
+    case TimingPreset::Custom: break;
   }
-  fileActions.CutLeft(8);
-  if (ui.Button(Hash("settings.open.logdir"), fileActions.CutLeft(72), L"Logs")) {
-    ShellExecuteW(nullptr, L"open", AppDataDir().c_str(), nullptr, nullptr, SW_SHOW);
-  }
-  fileActions.CutLeft(8);
-  if (ui.Button(Hash("settings.open.cfgdir"), fileActions, L"Config")) {
-    ShellExecuteW(nullptr, L"open", AppDataDir().c_str(), nullptr, nullptr, SW_SHOW);
-  }
+}
 
-  Rect backupActions = row(L"Full configuration backup", L"Export or import all profiles, slots, and settings to a JSON file.", 220);
-  if (ui.Button(Hash("settings.backup.export"), backupActions.CutLeft(104), L"Export")) {
-    std::wstring path;
-    if (ctx.host.PickFile(true, L"Export Bindly Full Backup", L"chatter-backup.json", &path)) {
-      std::wstring err;
-      if (ctx.config.ExportFullBackup(path, &err)) {
-        ctx.host.Toast(L"Full backup exported successfully.", ToastKind::Success);
-      } else {
-        ctx.host.Toast(err.empty() ? L"Failed to export backup." : err, ToastKind::Error);
-      }
+void DrawHelp(Rows& rows) {
+  auto& ctx = rows.ctx;
+  const auto& s = ctx.config.settings();
+  rows.Group(L"Fix a problem", L"troubleshoot troubleshooting support help issues");
+  auto guide = [&](Id id, std::wstring_view title, std::wstring_view keywords, std::wstring_view steps, std::wstring_view action) {
+    if (!rows.Matches(title, {}, keywords)) return false;
+    rows.Heading();
+    const float w = rows.area.w - 200;
+    const float h = rows.ui.Measure(steps, FontRole::Body, w, true).height + 4;
+    Rect line = rows.Take(h + 46);
+    rows.ui.HLine(line.x, line.right(), line.bottom() - 0.5f);
+    Rect button = line.CutRight(180).centeredV(36);
+    line.w = w;
+    line.CutTop(8);
+    rows.ui.Text(line.CutTop(24), title, {FontRole::BodyStrong});
+    rows.ui.Text(line, steps, {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
+    return rows.ui.Button(id, button, action);
+  };
+  if (guide(Hash("help.controller"), L"My controller isn't detected", L"gamepad missing disconnected not found usb bluetooth",
+            L"Reconnect the USB cable or pair the controller in Windows. Choose Automatic if Bindly is looking for a different controller.",
+            L"Check controller")) rows.jump = L"Active controller";
+
+  if (guide(Hash("help.wheel"), L"My wheel won't open", L"radial menu cannot open not opening button shortcut",
+            L"Turn on the wheel and quick chat. Hold the assigned button while the game is in front, or try it in Practice. Change the button if it conflicts with another shortcut.",
+            L"Check wheel button")) rows.jump = L"Open wheel button";
+
+  if (guide(Hash("help.chat"), L"My messages aren't sending", L"chat not sending blocked muted",
+            L"Make sure quick chat is on and practice mode is off. Match the three chat keys to the game, then return to Rocket League and close any open chat box.",
+            L"Check chat keys")) rows.jump = L"In-game chat keys";
+
+  const bool slower = s.timingPreset == TimingPreset::Compatibility;
+  if (guide(Hash("help.letters"), L"My messages are missing letters", L"dropped characters skipped keystrokes lag slow typing",
+            L"Try Compatibility to leave more time between keys. If the first letter still disappears, increase the delay after opening chat.",
+            slower ? L"Adjust typing delays" : L"Use Compatibility")) {
+    if (slower) {
+      rows.jump = L"Typing delays";
+      rows.jumpSection = Advanced;
+    } else {
+      SetTiming(ctx.config.settings(), TimingPreset::Compatibility);
+      ctx.host.ConfigChanged(false);
+      ctx.host.Toast(L"Typing speed set to Compatibility.", ToastKind::Success);
     }
   }
-  backupActions.CutLeft(10);
-  if (ui.Button(Hash("settings.backup.import"), backupActions, L"Import")) {
-    std::wstring path;
-    if (ctx.host.PickFile(false, L"Import Bindly Full Backup", L"chatter-backup.json", &path)) {
-      std::wstring err;
-      if (ctx.config.ImportFullBackup(path, &err)) {
-        ctx.host.ConfigChanged(true);
-        ctx.host.Toast(L"Backup imported successfully. Previous config saved as .bak", ToastKind::Success);
-      } else {
-        ctx.host.Toast(err.empty() ? L"Failed to import backup." : err, ToastKind::Error);
-      }
-    }
-  }
 
-  number("settings.detect", L"Game detection interval", L"Background polling frequency for RocketLeague.exe status.", settings.detectIntervalMs, 100, 10000, 100, L" ms");
-  toggle("settings.logging", L"Write diagnostic log", L"Local log file helps diagnose hotkey and input timing issues.", settings.logToFile);
-  int level = settings.logLevel;
-  static const std::vector<std::wstring> levels{L"Trace", L"Debug", L"Info", L"Warning", L"Error"};
-  if (ui.Dropdown(Hash("settings.loglevel"), row(L"Log level", L"Select the minimum diagnostic severity written to chatter.log."), &level, levels)) {
-    settings.logLevel = level;
+  if (guide(Hash("help.overlay"), L"My controller overlay isn't showing", L"hidden invisible missing overlay not showing",
+            L"Open Overlay under Controller. Turn it on, move it into view and return to the game. Try borderless mode if fullscreen hides it.",
+            L"Open overlay")) ctx.host.OpenController(ControllerTab::Overlay);
+  if (guide(Hash("help.drift"), L"My stick drifts", L"controller drift drifting stick moves on its own",
+            L"Let the stick rest before starting calibration. For a quick adjustment, choose Steady under Stick sensitivity.",
+            L"Open calibration")) ctx.host.OpenController(ControllerTab::Calibration);
+}
+
+void DrawAdvanced(Rows& rows) {
+  auto& ui = rows.ui;
+  auto& ctx = rows.ctx;
+  auto& s = ctx.config.settings();
+  rows.Group(L"Typing", L"timing speed lag slow fast dropped letters compatibility balanced custom delay preset");
+  int preset = static_cast<int>(s.timingPreset);
+  static const std::vector<std::wstring> speeds{L"Fast", L"Balanced", L"Compatibility", L"Custom"};
+  if (ui.Dropdown(Hash("settings.preset"), rows.Field(L"Typing speed", L"Balanced is recommended. Try Compatibility for missing letters.", 206), &preset, speeds)) {
+    SetTiming(s, static_cast<TimingPreset>(preset));
+    ctx.host.ConfigChanged(false);
+  }
+  static const std::vector<std::wstring> modes{L"Auto", L"Unicode"};
+  int mode = static_cast<int>(s.typingMode);
+  if (ui.Dropdown(Hash("settings.typing"), rows.Field(L"Typing mode", L"Auto uses your keyboard layout. Unicode sends characters directly.", 206, L"input language"),
+                  &mode, modes)) {
+    s.typingMode = static_cast<TypingMode>(mode);
     ctx.host.ConfigChanged(false);
   }
 
-  if (matchGroup || matches(L"Reset settings")) {
-    if (ui.Button(Hash("settings.reset"), {area.x, y + 12, 142, 30}, L"Reset settings…", {.variant = ButtonVariant::Danger})) {
-      confirmReset_ = true;
-      ui.ClearFocus();
+  rows.Group(L"Typing delays", L"pacing timing custom keystrokes");
+  rows.Number(Hash("settings.char"), L"Character delay", L"Wait between letters. Recommended: 22 ms.", s.charDelayMs, 0, 1000, 1, L" ms", true);
+  rows.Number(Hash("settings.open"), L"Delay after opening chat", L"Give the chat box time to open. Recommended: 150 ms.", s.chatOpenDelayMs, 0, 5000, 5, L" ms", true);
+  rows.Number(Hash("settings.send"), L"Delay before sending", L"Wait before pressing Enter. Recommended: 60 ms.", s.sendDelayMs, 0, 5000, 5, L" ms", true);
+  rows.Toggle(Hash("settings.randomize"), L"Vary typing speed", L"Allow small changes in the delay between letters.", s.randomizeTyping, L"randomize pacing variation jitter range");
+  if (s.randomizeTyping)
+    rows.Number(Hash("settings.jitter"), L"Delay variation", L"Vary each delay by up to this amount. Recommended: 35% jitter.", s.charJitterPercent, 0, 100, 5, L"%", true);
+  rows.Toggle(Hash("settings.adaptive"), L"Pause after punctuation", L"Allow extra time for punctuation and complex characters.", s.adaptiveTyping, L"adaptive unicode");
+  rows.Number(Hash("settings.focusstable"), L"Wait for game focus", L"Check focus before opening chat and sending. Recommended: 45 ms.", s.focusStabilityMs, 0, 500, 5, L" ms", true);
+  rows.Toggle(Hash("settings.retrykey"), L"Retry a rejected character once", L"Only retry if Windows refused the key and the game is still in front.", s.retryFailedKeystroke);
+
+  rows.Group(L"Stick tuning", L"sensitivity selection radial deadzone dead zone drift joystick aim threshold");
+  rows.Number(Hash("settings.radial.enterdz"), L"Selection deadzone", L"How far to move the stick to select a message. Recommended: 8000.", s.radial.enterDeadzone, 1000, 30000, 500, L"");
+  rows.Number(Hash("settings.radial.exitdz"), L"Release deadzone", L"How close to center to clear the selection. Recommended: 5200.", s.radial.exitDeadzone, 500, 29750, 500, L"");
+  rows.Number(Hash("settings.radial.hysteresis"), L"Switching angle", L"Increase hysteresis for a steadier selection. Recommended: 7°.", s.radial.hysteresisDeg, 0, 20, 1, L"°");
+  rows.Number(Hash("settings.radial.snap"), L"Snap assist", L"Snap to a nearby message. Recommended: 12°. Set to 0 to turn off.", s.radial.snapDeg, 0, 22, 1, L"°");
+  if (!rows.pending) {
+    const auto* profile = ctx.config.activeProfile();
+    if (profile && profile->radial.overrideTuning)
+      rows.Paragraph(L"Your active profile uses its own stick settings. Edit them in My wheels under Profiles.", theme::kWarning);
+  }
+
+  rows.Group(L"Sending limits", L"safety spam cooldowns queue wait");
+  const auto locked = rows.Field(L"Only send when Rocket League is in front", L"Always on. Switching windows stops typing.", 48, L"foreground focus");
+  if (!locked.empty()) {
+    bool always = true;
+    ui.Toggle(Hash("settings.foreground"), locked, &always, false);
+  }
+  rows.Number(Hash("settings.global"), L"Global cooldown", L"Wait between any two messages. Recommended: 600 ms.", s.globalCooldownMs, 250, 60000, 50);
+  rows.Number(Hash("settings.permessage"), L"Repeat cooldown", L"Wait before using the same message again. Recommended: 1500 ms.", s.perMessageCooldownMs, 500, 300000, 100);
+  rows.Toggle(Hash("settings.queue"), L"Queue messages while busy", L"Leave off to ignore new requests while typing.", s.queueMessages, L"maximum queue length busy limit");
+  if (s.queueMessages)
+    rows.Number(Hash("settings.queue.length"), L"Maximum queue length", L"How many messages can wait. Recommended: 3.", s.maxQueueLength, 1, 20, 1, L"");
+  rows.Number(Hash("settings.length"), L"Maximum message length", L"Reject longer messages. Recommended: 180 characters.", s.maxMessageLength, 1, 500, 10, L"");
+
+  DrawHelp(rows);
+
+  rows.Group(L"Diagnostics", L"technical troubleshooting");
+  rows.Number(Hash("settings.detect"), L"Game detection frequency", L"Check for Rocket League this often. Recommended: 1000 ms.", s.detectIntervalMs, 100, 10000, 100);
+  rows.Toggle(Hash("settings.logging"), L"Keep a local log", L"Record information about shortcuts and typing on this PC.", s.logToFile,
+              L"logging file level trace debug info warning error severity");
+  if (s.logToFile) {
+    static const std::vector<std::wstring> levels{L"Trace", L"Debug", L"Info", L"Warning", L"Error"};
+    if (ui.Dropdown(Hash("settings.loglevel"), rows.Field(L"Log level", L"Record events at this level and above. Recommended: Info.", 180, L"trace debug warning error severity"),
+                    &s.logLevel, levels)) ctx.host.ConfigChanged(false);
+  }
+  if (rows.Button(Hash("settings.diag.copy"), L"Diagnostics report", L"Includes file paths, profile name and game window title. Review before sharing.", L"Copy diagnostics", L"clipboard system report"))
+    ctx.host.CopyToClipboard(BuildDiagnosticsReport(ctx));
+  if (rows.Button(Hash("settings.files"), L"Logs and backups", L"View local files, export a backup or restore your configuration.", L"Open About", L"import profile folder"))
+    ctx.host.NavigateTo(PageId::About);
+}
+
+void ResetSection(PageContext& ctx, int section) {
+  auto& s = ctx.config.settings();
+  const Settings d;
+  const bool all = section == All;
+  if (all || section == General) {
+    s.startMinimized = d.startMinimized;
+    s.minimizeToTray = d.minimizeToTray;
+    s.closeToTray = d.closeToTray;
+    s.notifyOnSend = d.notifyOnSend;
+    s.autoCheckUpdates = d.autoCheckUpdates;
+  }
+  if (all || section == Chat) {
+    s.enableRadialMenu = d.enableRadialMenu;
+    s.radialHotkey = d.radialHotkey;
+    s.radial = d.radial;
+    s.allChatKey = d.allChatKey;
+    s.teamChatKey = d.teamChatKey;
+    s.partyChatKey = d.partyChatKey;
+    s.cancelHotkey = d.cancelHotkey;
+    s.nextProfileHotkey = d.nextProfileHotkey;
+    s.prevProfileHotkey = d.prevProfileHotkey;
+    s.radialNextWheelButtons = d.radialNextWheelButtons;
+    s.radialPrevWheelButtons = d.radialPrevWheelButtons;
+    s.radialConfirmButtons = d.radialConfirmButtons;
+    s.variantMode = d.variantMode;
+    s.rumbleEnabled = d.rumbleEnabled;
+    s.rumbleStrengthPercent = d.rumbleStrengthPercent;
+    s.controllerNamingStyle = d.controllerNamingStyle;
+    s.preferredController = d.preferredController;
+    ctx.hotkeys.SetPreferredController(s.preferredController);
+  }
+  if (all || section == Appearance) {
+    s.radialScalePercent = d.radialScalePercent;
+    s.radialPositionMode = d.radialPositionMode;
+    s.radialOffsetX = d.radialOffsetX;
+    s.radialOffsetY = d.radialOffsetY;
+    s.radialShowCooldowns = d.radialShowCooldowns;
+    ResetAppearanceOptions(ctx);
+    if (!all) return;
+  }
+  if (all || section == Privacy) {
+    s.compareOwnMmr = false;
+    // Restoring defaults must never opt someone back into sharing data.
+    if (!all && UsageAnalytics::Get().Enabled()) ctx.host.SetUsageConsent(false);
+  }
+  if (all || section == Advanced) {
+    const auto stick = s.radial.stick;
+    s.radial = d.radial;
+    s.radial.stick = stick;
+    SetTiming(s, d.timingPreset);
+    s.typingMode = d.typingMode;
+    s.randomizeTyping = d.randomizeTyping;
+    s.adaptiveTyping = d.adaptiveTyping;
+    s.focusStabilityMs = d.focusStabilityMs;
+    s.retryFailedKeystroke = d.retryFailedKeystroke;
+    s.globalCooldownMs = d.globalCooldownMs;
+    s.perMessageCooldownMs = d.perMessageCooldownMs;
+    s.queueMessages = d.queueMessages;
+    s.maxQueueLength = d.maxQueueLength;
+    s.maxMessageLength = d.maxMessageLength;
+    s.detectIntervalMs = d.detectIntervalMs;
+    s.logToFile = d.logToFile;
+    s.logLevel = d.logLevel;
+  }
+  if (all || section == General) {
+    if (ctx.host.startWithWindowsActive()) {
+      ctx.host.ApplyStartWithWindows(false);
+      return;
     }
-    y += 46;
+    s.startWithWindows = false;
+  }
+  ctx.host.ConfigChanged(all || section == Chat);
+}
+
+constexpr const wchar_t* resetNotes[] = {
+    L"Restore the default startup, tray, notification and update settings. Bindly will no longer start with Windows.",
+    L"Reset wheel buttons, chat keys, shortcuts, stick tuning, message order and vibration. Bindly will choose a controller automatically. Your profiles and messages stay the same.",
+    L"Restore the app theme and wheel style, size and position. Keep your saved looks, controller skins and profile settings.",
+    L"Turn off usage reports and comparisons using your player ID. This won't delete past reports or stop opponent rank lookups.",
+    L"Restore the default typing speed, stick sensitivity, sending limits, game detection and logging settings. Keep your selected stick and shortcuts.",
+    L"Reset all five sections, including shortcuts, wheel style and timing. Turn off Windows startup and MMR comparison. Keep your profiles, messages, saved looks, controller mappings and usage reporting choice."
+};
+
+}  // namespace
+
+bool SettingsPage::modalOpen() const {
+  return resetSection_ >= 0 || AccentPickerOpen();
+}
+
+void SettingsPage::Show(Context& ui, int section, std::wstring_view query) {
+  section_ = section;
+  query_ = query;
+  contentHeight_ = 0;
+  ui.ScrollTo(scrollId, 0);
+  ui.ClearFocus();
+}
+
+void SettingsPage::OpenControls(Context& ui) {
+  Show(ui, Chat);
+}
+
+void SettingsPage::FocusSearch(Context& ui) {
+  ui.SetFocus(searchId, true);
+}
+
+void SettingsPage::OpenTroubleshooting(Context& ui) {
+  Show(ui, Advanced, L"Fix a problem");
+}
+
+void SettingsPage::OpenUpdates(Context& ui) {
+  Show(ui, General, L"Updates");
+}
+
+void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
+  const bool accent = AccentPickerOpen();
+  const bool modal = accent || resetSection_ >= 0;
+  if (modal) ui.BeginInert();
+  Rect area = body.inset(theme::kPagePadding);
+  area.w = std::min(area.w, 1000.0f);
+  Rect bar = area.CutTop(38);
+  if (ui.Button(Hash("settings.help"), bar.CutRight(158), L"Fix a problem", {.icon = icon::kInfo}))
+    OpenTroubleshooting(ui);
+  bar.CutRight(10);
+  if (!query_.empty()) {
+    if (ui.Button(Hash("settings.clear"), bar.CutRight(70), L"Clear")) {
+      Show(ui, section_);
+      FocusSearch(ui);
+    }
+    bar.CutRight(8);
+  }
+  if (ui.TextBox(searchId, bar, &query_, {.placeholder = L"Search all settings", .maxLength = 80,
+                                         .tooltip = L"Search settings (Ctrl+F)", .icon = icon::kSearch})) {
+    contentHeight_ = 0;
+    ui.ScrollTo(scrollId, 0);
+  }
+  if (!query_.empty() && ui.ConsumeKey(VK_ESCAPE)) Show(ui, section_);
+  area.CutTop(10);
+  auto query = Trim(query_);
+  int selected = query.empty() ? section_ : -1;
+  if (ui.Segmented(Hash("settings.tabs"), area.CutTop(40), &selected, sections)) {
+    Show(ui, selected);
+    query.clear();
+  }
+  area.CutTop(12);
+  const float scroll = ui.BeginScroll(scrollId, area, contentHeight_);
+  Rows rows{ui, ctx, area.withW(area.w - 14).offset(0, -scroll), query};
+  for (int section = General; section < All; ++section) {
+    if (query.empty() && section != section_) continue;
+    rows.section = section;
+    switch (section) {
+      case General: DrawGeneral(rows); break;
+      case Chat: DrawChat(rows); break;
+      case Appearance: DrawAppearance(rows); break;
+      case Privacy: DrawPrivacy(rows); break;
+      case Advanced: DrawAdvanced(rows); break;
+    }
+
+    rows.Group(L"Reset", L"defaults restore settings");
+    if (rows.Matches(section == Advanced ? L"Reset section or all settings" : L"Reset section")) {
+      rows.height += 16;
+      Rect actions = rows.Take(38);
+      if (ui.Button(Id2("settings.section.reset", section), actions.CutLeft(222), L"Reset " + sections[section] + L"...",
+                    {.variant = ButtonVariant::Outline, .tooltip = resetNotes[section]}))
+        resetSection_ = section;
+      if (section == Advanced &&
+          ui.Button(Hash("settings.reset"), actions.CutRight(182), L"Reset all settings...", {.variant = ButtonVariant::Danger}))
+        resetSection_ = All;
+    }
   }
   ui.EndScroll();
-  if (y == start) ui.EmptyState(area, icon::kSearch, L"No matching settings", L"Try a shorter search or clear the filter.");
-  if (contentHeight_ != y - start) {
-    contentHeight_ = y - start;
+  if (!rows.height) ui.EmptyState(area, icon::kSearch, L"No matching settings", L"Try a word like button, vibration or lag.");
+  if (rows.height != contentHeight_) {
+    contentHeight_ = rows.height;
     ui.RequestRepaint();
   }
-  if (modal) ui.EndInert();
-  if (!modal) return;
-  Rect inner = ui.Modal(body, 480, 236, L"Reset settings?");
-  ui.Text(inner.CutTop(108),
-          L"Restore default timing, chat keys, safety and Windows behavior. Your profiles and messages are kept. Global bindings reset. Start with Windows will be turned off.",
-          {FontRole::Body, theme::kTextDim, Align::Left, true, true});
-  Rect buttons = inner.CutBottom(36);
-  if (ui.Button(Hash("settings.reset.cancel"), buttons.CutLeft(110), L"Cancel")) confirmReset_ = false;
-  if (ui.Button(Hash("settings.reset.confirm"), buttons.CutRight(152), L"Reset settings", {.variant = ButtonVariant::Danger})) {
-    Settings def;
-    def.startWithWindows = false;
-    ctx.host.ApplyStartWithWindows(false);
-    settings = def;
-    ctx.host.ConfigChanged(true);
-    confirmReset_ = false;
+  if (rows.jump) Show(ui, rows.jumpSection, rows.jump);
+
+  if (!modal) {
+    if (modalOpen()) {
+      ui.ClearFocus();
+      ui.RequestRepaint();
+    }
+    return;
+  }
+  ui.EndInert();
+  if (accent) {
+    ui.Defer([&ui, ctx]() mutable { DrawAccentDialog(ui, ctx); });
+    return;
+  }
+
+  const bool all = resetSection_ == All;
+  const std::wstring title = all ? L"Reset all settings?" : L"Reset " + sections[resetSection_] + L"?";
+  Rect dialog = ui.Modal(body, 510, 252, title);
+  Rect buttons = dialog.CutBottom(38);
+  ui.Text(dialog, resetNotes[resetSection_], {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
+  const bool cancel = ui.Button(Hash("settings.reset.cancel"), buttons.CutLeft(112), L"Cancel") || ui.ConsumeKey(VK_ESCAPE);
+  const bool confirm = ui.Button(Hash("settings.reset.confirm"), buttons.CutRight(158),
+                                 all ? L"Reset all settings" : L"Reset section", {.variant = ButtonVariant::Danger});
+  if (confirm && !cancel) ResetSection(ctx, resetSection_);
+  if (confirm || cancel) {
+    resetSection_ = -1;
     ui.ClearFocus();
-    ctx.host.Toast(L"Settings reset to defaults.", ToastKind::Info);
+    ui.RequestRepaint();
   }
 }
 

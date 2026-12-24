@@ -269,7 +269,14 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   const auto& s = app_.config().settings();
   const auto* profile = app_.config().activeProfile();
 
-  theme::ApplyTheme(s.appTheme);
+  // A global hotkey must not turn a placement gesture into a live selection.
+  if (visible_ && previewMode_ && !previewMode) return;
+  ReleasePointer();
+  theme::ApplyTheme(s);
+  if (appearance_ != s.radialAppearance) {
+    ApplyAppearance(s.radialAppearance);
+    SetOpacity(opacity_);
+  }
   previewMode_ = previewMode;
   practice_ = app_.chat().testMode();
   pointerSector_ = previewMode ? 0 : kRadialNoSector;

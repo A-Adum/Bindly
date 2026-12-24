@@ -52,6 +52,15 @@ class MainWindow : public IAppHost {
 
   // ---- IAppHost ----
   void   NavigateTo(PageId page) override;
+  void OpenController(ControllerTab tab) override {
+    if (tab == ControllerTab::Buttons) return NavigateTo(PageId::Mapping);
+    calibration_.OpenTab(tab);
+    NavigateTo(PageId::Calibration);
+  }
+  void OpenControls() override {
+    NavigateTo(PageId::Settings);
+    settings_.OpenControls(ui_);
+  }
   PageId currentPage() const override { return page_; }
   void   EditSlot(uint32_t slotId) override;
   void   Toast(std::wstring text, ToastKind kind = ToastKind::Info) override;

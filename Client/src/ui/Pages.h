@@ -127,16 +127,19 @@ void DrawWheelControl(Context& ui, Rect control, PageContext& ctx, Id id, uint32
 
 class SettingsPage {
  public:
-  void DrawSearch(Context& ui, Rect bar);
-  bool modalOpen() const { return confirmReset_; }
+  void FocusSearch(Context& ui);
+  void OpenControls(Context& ui);
+  void OpenTroubleshooting(Context& ui);
+  void OpenUpdates(Context& ui);
+  bool modalOpen() const;
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
+  void Show(Context& ui, int section, std::wstring_view query = {});
   std::wstring query_;
   float contentHeight_ = 0;
-  bool confirmReset_ = false;
-  bool showAdvancedTiming_ = false;
-  bool showRadialAdvanced_ = false;
+  int section_ = 0;
+  int resetSection_ = -1;
 };
 
 class CalibrationPage {
@@ -206,7 +209,12 @@ class TestPage {
 
 class AboutPage {
  public:
+  bool modalOpen() const { return !pendingImport_.empty(); }
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  static void DrawUpdateRow(Context& ui, Rect area, PageContext& ctx, const net::UpdateInfo& update);
+
+ private:
+  std::wstring pendingImport_;
 };
 
 }  // namespace chatter::ui

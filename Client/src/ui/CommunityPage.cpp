@@ -576,6 +576,7 @@ void CommunityPage::DrawInstalled(Context& ui, Rect area, PageContext& ctx) {
       if (!profile) {
         config.settings.controllerNamingStyle = style;
         ctx.host.AppearanceChanged();
+        ctx.host.OpenController(ControllerTab::Appearance);
       } else if (active) ctx.host.NavigateTo(PageId::QuickChats);
       else if (ctx.config.SetActiveProfile(profile->id)) ctx.host.ConfigChanged(true);
       return true;
