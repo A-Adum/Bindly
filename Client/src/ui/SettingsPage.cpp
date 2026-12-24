@@ -81,7 +81,7 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   if (padCount > 0) {
     r += L"Model: " + ctx.hotkeys.ConnectedGamepadName() + L"\n";
   }
-  r += L"Naming Style: " + std::wstring(ctx.config.settings().controllerNamingStyle == 1 ? L"PlayStation" : L"Xbox") + L"\n";
+  r += L"Controller model: " + std::wstring(kControllerNames[ctx.config.settings().controllerNamingStyle]) + L"\n";
   r += L"\n";
 
   // Timing
@@ -395,10 +395,10 @@ void DrawDevice(Rows& rows) {
       ctx.host.ConfigChanged(false);
     }
   }
-  static const std::vector<std::wstring> naming{L"Xbox", L"PlayStation"};
-  if (rows.ui.Dropdown(Hash("settings.pad.naming"), rows.Field(L"Button labels", L"Match the button names and overlay to your controller.", 200,
-                                                             L"xbox playstation dualsense icons naming style"),
-                       &s.controllerNamingStyle, naming)) ctx.host.ConfigChanged(false);
+  static const std::vector<std::wstring> models(std::begin(kControllerNames), std::end(kControllerNames));
+  if (rows.ui.Dropdown(Hash("settings.pad.naming"), rows.Field(L"Controller model", L"Use this controller's skin, button labels and overlay.", 212,
+                                                             L"xbox playstation dualsense dualshock ps4 ps5 icons naming style"),
+                       &s.controllerNamingStyle, models)) ctx.host.AppearanceChanged();
   if (rows.Button(Hash("settings.launch.calibration"), L"Test and calibrate", L"Measure stick drift or open Diagnostics to test buttons.", L"Open calibration", L"stick sensitivity deadzone"))
     ctx.host.OpenController(ControllerTab::Calibration);
 

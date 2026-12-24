@@ -86,7 +86,9 @@ void ConfigManager::RestoreSetup(bool fresh) {
     if (step >= 0 && step <= 4 && step == progress[L"step"].asDouble()) {
       settings().firstRun = true;
       setup_.step = step;
-      setup_.style = progress[L"style"].asInt() == 1 ? 1 : 0;
+      const double model = progress[L"style"].asDouble();
+      setup_.style = model >= 0 && model < kControllerModelCount && model == static_cast<int>(model)
+          ? static_cast<int>(model) : kXbox;
       FromJson(progress[L"open"], setup_.open);
       for (size_t i = 0; i < setup_.chat.size(); ++i)
         FromJson(progress[L"chat"][i], setup_.chat[i]);
@@ -103,6 +105,7 @@ void ConfigManager::RestoreSetup(bool fresh) {
 bool ConfigManager::SaveSetupProgress(const SetupDraft& draft) {
   if (persistenceBlocked_) return false;
   if (!settings().firstRun) return true;  // Replay never reopens automatically.
+  if (draft.style < 0 || draft.style >= kControllerModelCount) return false;
   auto data = json::Value::Object();
   data.set(L"step", json::Value(draft.step));
   data.set(L"style", json::Value(draft.style));
@@ -119,6 +122,7 @@ bool ConfigManager::FinishSetup(const SetupDraft* changes) {
   if (persistenceBlocked_) return false;
   const bool firstRun = settings().firstRun;
   if (!firstRun && !changes) return true;
+  if (changes && (changes->style < 0 || changes->style >= kControllerModelCount)) return false;
   const SetupDraft before(settings());
   if (changes) changes->Apply(settings());
   settings().firstRun = false;

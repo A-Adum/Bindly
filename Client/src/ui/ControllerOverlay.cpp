@@ -64,8 +64,16 @@ struct ControllerOverlay::Surface {
     Hit pressed = Hit::None;
 
     bool operator==(const Frame&) const = default;
+    RECT ToolbarBounds() const {
+      // At full height the toolbar shares the artwork's bounding box.
+      // Center it between the shoulders or grips, keeping the same drag limits.
+      const bool overlaps = barTop < padTop + padHeight && barTop + kBarHeight > padTop;
+      const int w = overlaps ? std::clamp(width / 3, 156, 282) : width;
+      const int left = (width - w) / 2;
+      return {left, barTop, left + w, barTop + kBarHeight};
+    }
     RECT Button(Hit action) const {
-      const int right = width - (action == Hit::Done ? 6 : 74);
+      const int right = ToolbarBounds().right - (action == Hit::Done ? 6 : 74);
       return {right - 62, barTop + 6, right, barTop + kBarHeight - 6};
     }
     Hit HitTest(POINT pt) const {
@@ -139,7 +147,8 @@ struct ControllerOverlay::Surface {
 
   void Toolbar(const Frame& f) {
     const float y = static_cast<float>(f.barTop);
-    const auto bar = D2D1::RectF(0, y, static_cast<float>(f.width), y + kBarHeight);
+    const auto bar = Box(f.ToolbarBounds());
+    const float barWidth = bar.right - bar.left;
     brush->SetColor(theme::kSurface);
     target->FillRoundedRectangle(D2D1::RoundedRect(bar, 11, 11), brush.get());
     auto label = [&](std::wstring_view text, D2D1_RECT_F rect, D2D1_COLOR_F color) {
@@ -148,12 +157,12 @@ struct ControllerOverlay::Surface {
     };
     brush->SetColor(theme::kTextDim);
     for (int i = 0; i < 6; ++i) {
-      const auto p = D2D1::Point2F(10.f + 5.f * (i % 2), y + 17.f + 5.f * (i / 2));
+      const auto p = D2D1::Point2F(bar.left + 10.f + 5.f * (i % 2), y + 17.f + 5.f * (i / 2));
       target->FillEllipse(D2D1::Ellipse(p, 1.5f, 1.5f), brush.get());
     }
-    if (f.width >= 210) {
-      label(f.width >= 260 ? L"Drag to move" : L"Drag",
-            D2D1::RectF(20, y, bar.right - 136, bar.bottom), theme::kText);
+    if (barWidth >= 210) {
+      label(barWidth >= 260 ? L"Drag to move" : L"Drag",
+            D2D1::RectF(bar.left + 20, y, bar.right - 136, bar.bottom), theme::kText);
     }
     for (Hit action : {Hit::Cancel, Hit::Done}) {
       const bool done = action == Hit::Done;
@@ -171,8 +180,9 @@ struct ControllerOverlay::Surface {
                ControllerDiagnostics&& pad) {
     const auto motion = SkinMotion::Now(next.effect, next.effectSpeed);
     const double now = NowMs();
+    const bool reactive = next.effect == SkinEffect::Ripple || next.effect == SkinEffect::Echo;
     const bool due = motion.moving && now - painted >= kEffectMs &&
-                     (next.effect != SkinEffect::Ripple || art.Rippling(motion.seconds));
+                     (!reactive || art.Rippling(motion.seconds));
     if (!due && frame == next && SameInput(input, pad, next.width)) {
       if (position.x == origin.x && position.y == origin.y) return true;
       if (!SetWindowPos(hwnd, nullptr, position.x, position.y, 0, 0,
@@ -325,9 +335,7 @@ bool ControllerOverlay::Refresh() {
   }
   if (!SetInterval(kLiveMs)) return false;
   const int areaWidth = area.right - area.left, areaHeight = area.bottom - area.top;
-  const int desired = MulDiv(320, std::clamp(settings.controllerOverlayScale, 50, 200), 100);
-  const int width = std::min({desired, areaWidth, MulDiv(areaHeight, 460, 300)});
-  const int height = std::max(1, MulDiv(width, 300, 460));
+  const auto [width, height] = Fit(areaWidth, areaHeight, settings.controllerOverlayScale);
   travel_ = {area.left, area.top, area.right - width, area.bottom - height};
 
   POINT cursor{};

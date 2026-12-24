@@ -187,6 +187,11 @@ void TestKeyNames() {
   assert(padDisplayXbox == L"Pad: View + D-Pad Up");
   std::wstring padDisplayPS = HotkeyDisplay(padHk, 1);
   assert(padDisplayPS == L"Pad: Share + D-Pad Up");
+  assert(HotkeyDisplay(padHk, kDualShock4) == L"Pad: Share + D-Pad Up");
+  assert(GamepadButtonDisplay(Pad::LT | Pad::A, kDualShock4) == L"L2 + Cross");
+  assert(GamepadButtonSingleName(Pad::Start, kDualShock4) == L"Options");
+  assert(GamepadButtonSingleName(Pad::Misc1, kDualSense) == L"Mute");
+  assert(GamepadButtonSingleName(Pad::Misc1, kDualShock4) != L"Mute");
   assert(ValidateHotkey(padHk).empty());
 
   // Complex chord
@@ -535,16 +540,17 @@ void TestSetupResume() {
   const auto original = draft.open;
   draft.step = 3;
   draft.open = {InputDevice::Gamepad, 0, 0, Pad::RightThumb};
-  draft.style = 1;
+  draft.style = kDualShock4;
   assert(first.SaveSetupProgress(draft));
   ConfigManager resumed(path);
   assert(resumed.Load() && resumed.settings().firstRun);
   auto continued = resumed.BeginSetup();
-  assert(continued.step == 3 && continued.open == draft.open && continued.style == 1);
+  assert(continued.step == 3 && continued.open == draft.open && continued.style == kDualShock4);
   assert(resumed.settings().radialHotkey == original);
   assert(resumed.FinishSetup(&continued));
   ConfigManager done(path);
   assert(done.Load() && !done.settings().firstRun && done.settings().radialHotkey == draft.open);
+  assert(done.settings().controllerNamingStyle == kDualShock4);
   const auto id = done.config().activeProfileId;
   auto replay = done.BeginSetup();
   replay.open = original;
@@ -554,7 +560,14 @@ void TestSetupResume() {
   assert(reload.settings().radialHotkey == draft.open);
   const auto other = (dir / L"other.json").wstring();
   ConfigManager skip(other);
-  assert(!skip.Load() && skip.SaveSetupProgress(draft) && skip.FinishSetup(nullptr));
+  assert(!skip.Load());
+  draft.style = kControllerModelCount;
+  assert(!skip.SaveSetupProgress(draft) && !skip.FinishSetup(&draft));
+  assert(WriteBinaryFileAtomic(other + L".setup", R"({"step":2,"style":2.5})"));
+  assert(skip.Load() && skip.BeginSetup().step == 2 && skip.BeginSetup().style == kXbox);
+  draft.style = kDualSense;
+  assert(skip.SaveSetupProgress(draft) && skip.Load() && skip.BeginSetup().style == kDualSense);
+  assert(skip.FinishSetup(nullptr));
   ConfigManager skipped(other);
   assert(skipped.Load() && !skipped.settings().firstRun && skipped.settings().radialHotkey == original);
   std::filesystem::remove_all(dir);
@@ -579,6 +592,50 @@ void TestAppearanceContrast() {
   ui::theme::ApplyTheme(Settings{});
 }
 
+void TestControllerSkinMigration() {
+  Settings settings;
+  FromJson(json::parse(R"({
+    "controllerNamingStyle":1,
+    "xboxSkin":{"preset":5},
+    "playStationSkin":{"preset":-1,"shell":42,"buttons":255,"design":9,"effect":7},
+    "savedPlayStationSkins":[{"name":"Old","shell":123,"design":1,"effect":3}]
+  })"), settings);
+  assert(settings.controllerNamingStyle == kDualSense);
+  assert(settings.controllerSkins[kXbox].preset == 5);
+  const auto& legacy = settings.controllerSkins[kDualSense];
+  assert(legacy.Colors(kDualSense).shell == 42 && legacy.custom.Color(SkinPart::FaceA) == 255);
+  assert(legacy.custom.material == ShellMaterial::Satin && legacy.custom.design == ShellDesign::Ghost);
+  assert(legacy.effect == SkinEffect::Ripple);
+  const auto& library = settings.savedControllerSkins[kDualSense];
+  assert(library.size() == 1 && library.front().skin.custom.shell == 123);
+  assert(library.front().skin.custom.design == ShellDesign::Racing && library.front().skin.effect == SkinEffect::Sweep);
+  assert(settings.savedControllerSkins[kDualShock4].empty());
+  auto& ps4 = settings.controllerSkins[kDualShock4];
+  assert(ps4.custom == kDualShock4Colors && ps4.Colors(kDualShock4) == kDualShock4Colors);
+
+  ps4.custom.details.fill(123);
+  FromJson(json::parse(R"({
+    "controllerNamingStyle":2.5,"controllerOverlayScale":9999,
+    "dualShock4Skin":{"preset":1.2,"design":999,"material":2.5,"effect":-1,"effectSpeed":10,
+      "details":{"faceA":0,"faceB":16777215,"faceX":16777216,"faceY":-1,"dPad":"red","leftStick":2.5}},
+    "savedDualShock4Skins":[{"name":"Old","material":99,"details":{"leftGrip":false,"rightTrigger":12}}]
+  })"), settings);
+  assert(settings.controllerNamingStyle == kXbox && settings.controllerOverlayScale == 600);
+  assert(ps4.preset == 0 && ps4.custom.design == ShellDesign::Clean && ps4.custom.material == ShellMaterial::Satin);
+  assert(ps4.effect == SkinEffect::None && ps4.effectSpeed == 1);
+  assert(ps4.custom.Color(SkinPart::FaceA) == 0 && ps4.custom.Color(SkinPart::FaceB) == 0xFFFFFF);
+  for (size_t i = 2; i < kDetailCount; ++i) assert(ps4.custom.details[i] == kInheritColor);
+  ps4.custom.sticks = 45;
+  assert(ps4.custom.Color(SkinPart::LeftStick) == 45);
+  const auto& saved = settings.savedControllerSkins[kDualShock4];
+  assert(saved.size() == 1 && saved.front().skin.custom.material == ShellMaterial::Satin);
+  assert(saved.front().skin.custom.Color(SkinPart::LeftGrip) == kDualShock4Colors.trim);
+  assert(saved.front().skin.custom.Color(SkinPart::RightTrigger) == 12);
+  assert(library.size() == 1 && library.front().skin.custom.shell == 123);
+  FromJson(json::parse(R"({"controllerNamingStyle":99,"controllerOverlayScale":1})"), settings);
+  assert(settings.controllerNamingStyle == kXbox && settings.controllerOverlayScale == 50);
+}
+
 void TestFullBackupExportImport() {
   std::cout << "[Test] Full Backup Export/Import...\n";
   ConfigManager cm;
@@ -596,7 +653,8 @@ void TestFullBackupExportImport() {
   cm.settings().radialOffsetX = -50;
   cm.settings().radialOffsetY = 80;
   cm.settings().controllerOverlayEnabled = true;
-  cm.settings().controllerOverlayScale = 165;
+  cm.settings().controllerNamingStyle = kDualShock4;
+  cm.settings().controllerOverlayScale = 480;
   cm.settings().controllerOverlayX = 10000;
   cm.settings().controllerOverlayY = 0;
   auto& skins = cm.settings().controllerSkins;
@@ -609,6 +667,15 @@ void TestFullBackupExportImport() {
   skins[0].effect = SkinEffect::Ripple;
   skins[0].effectSpeed = 2;
   cm.settings().savedControllerSkins[0].push_back({L"Away", skins[0]});
+  auto& ps4 = skins[kDualShock4];
+  ps4.preset = -1;
+  ps4.custom.material = ShellMaterial::Translucent;
+  ps4.custom.design = ShellDesign::Kintsugi;
+  ps4.effect = SkinEffect::Echo;
+  for (size_t i = 0; i < kDetailCount; ++i) ps4.custom.details[i] = static_cast<uint32_t>(i * 0x010203);
+  cm.settings().savedControllerSkins[kDualShock4].push_back({L"Away", ps4});
+  ps4.custom.material = ShellMaterial::Brushed;
+  ps4.custom.Field(SkinPart::RightTrigger) = kInheritColor;
   cm.settings().favoriteSkinColors = {0x112233, 0xFFFFFF, 0};
   skins[1].effect = SkinEffect::Count;  // from a newer version, or damaged
   skins[1].effectSpeed = -1;
@@ -637,7 +704,11 @@ void TestFullBackupExportImport() {
   assert(cm2.settings().radialOffsetX == -50);
   assert(cm2.settings().radialOffsetY == 80);
   assert(cm2.settings().controllerOverlayEnabled);
-  assert(cm2.settings().controllerOverlayScale == 165);
+  assert(cm2.settings().controllerNamingStyle == kDualShock4 && cm2.settings().controllerOverlayScale == 480);
+  assert(cm2.settings().controllerSkins[kDualShock4] == ps4);
+  const auto& savedPS4 = cm2.settings().savedControllerSkins[kDualShock4];
+  assert(savedPS4.size() == 1 && savedPS4.front().name == L"Away");
+  assert(savedPS4.front().skin == cm.settings().savedControllerSkins[kDualShock4].front().skin);
   assert(cm2.settings().controllerOverlayX == 10000);
   assert(cm2.settings().controllerOverlayY == 0);
   auto& restored = cm2.settings().controllerSkins;
@@ -2916,6 +2987,7 @@ int wmain() {
   TestJson();
   TestCredentialStore();
   TestKeyNames();
+  TestControllerSkinMigration();
   TestConfigAndProfiles();
   TestDesktopLayout();
   TestSetupResume();

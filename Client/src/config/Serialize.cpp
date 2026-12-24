@@ -33,6 +33,22 @@ void ClampRuleValues(SmartChatRule& rule) {
   rule.playlistId = std::clamp(rule.playlistId, 0, 1024);
 }
 
+// The original PlayStation slot belongs to DualSense, including its named copies.
+constexpr struct {
+  const wchar_t* skin;
+  const wchar_t* saved;
+} kModelKeys[] = {
+    {L"xboxSkin", L"savedXboxSkins"},
+    {L"playStationSkin", L"savedPlayStationSkins"},
+    {L"dualShock4Skin", L"savedDualShock4Skins"}};
+static_assert(std::size(kModelKeys) == kControllerModelCount);
+
+constexpr const wchar_t* kDetailKeys[] = {
+    L"faceA", L"faceB", L"faceX", L"faceY", L"dPad", L"leftStick", L"rightStick",
+    L"leftGrip", L"rightGrip", L"leftRing", L"rightRing", L"leftBumper", L"rightBumper",
+    L"leftTrigger", L"rightTrigger"};
+static_assert(std::size(kDetailKeys) == kDetailCount);
+
 struct SkinField {
   const wchar_t* key;
   uint32_t ControllerColors::* member;
@@ -59,6 +75,13 @@ Value SkinToJson(const ControllerSkin& skin) {
     v.set(field.key, Value(static_cast<int>(skin.custom.*field.member)));
   v.set(L"classicIcons", Value(skin.custom.classicIcons));
   v.set(L"design", Value(static_cast<int>(skin.custom.design)));
+  v.set(L"material", Value(static_cast<int>(skin.custom.material)));
+  auto details = Value::Object();
+  for (size_t i = 0; i < kDetailCount; ++i) {
+    const auto color = skin.custom.details[i];
+    if (color < kInheritColor) details.set(kDetailKeys[i], Value(static_cast<int>(color)));
+  }
+  if (!details.members().empty()) v.set(L"details", std::move(details));
   v.set(L"effect", Value(static_cast<int>(skin.effect)));
   v.set(L"effectSpeed", Value(skin.effectSpeed));
   return v;
@@ -66,20 +89,21 @@ Value SkinToJson(const ControllerSkin& skin) {
 
 void SkinFromJson(const Value& v, ControllerSkin& skin) {
   if (!v.isObject()) return;
-  Read(v, L"preset", skin.preset);
-  if (skin.preset < -1 || skin.preset > static_cast<int>(std::size(kControllerFinishes))) skin.preset = 0;
+  const double preset = v[L"preset"].asDouble(skin.preset);
+  skin.preset = preset >= -1 && preset <= std::size(kControllerFinishes) && std::floor(preset) == preset
+      ? static_cast<int>(preset) : 0;
   for (const auto& field : kSkinFields) ReadRgb(v[field.key], skin.custom.*field.member);
   Read(v, L"classicIcons", skin.custom.classicIcons);
-  int design = 0;
-  Read(v, L"design", design);
-  skin.custom.design = design >= 0 && design < static_cast<int>(ShellDesign::Count)
-      ? static_cast<ShellDesign>(design) : ShellDesign::Clean;
-  int effect = 0;
-  Read(v, L"effect", effect);
-  skin.effect = effect >= 0 && effect < static_cast<int>(SkinEffect::Count)
-      ? static_cast<SkinEffect>(effect) : SkinEffect::None;
-  Read(v, L"effectSpeed", skin.effectSpeed);
-  if (skin.effectSpeed < 0 || skin.effectSpeed >= static_cast<int>(std::size(kSkinEffectRates))) skin.effectSpeed = 1;
+  skin.custom.design = ReadEnum(v[L"design"], ShellDesign::Clean);
+  skin.custom.material = ReadEnum(v[L"material"], ShellMaterial::Satin);
+  const auto& details = v[L"details"];
+  skin.custom.details.fill(kInheritColor);
+  if (details.isObject())
+    for (size_t i = 0; i < kDetailCount; ++i) ReadRgb(details[kDetailKeys[i]], skin.custom.details[i]);
+  skin.effect = ReadEnum(v[L"effect"], SkinEffect::None);
+  const double speed = v[L"effectSpeed"].asDouble(1);
+  skin.effectSpeed = speed >= 0 && speed < std::size(kSkinEffectRates) && std::floor(speed) == speed
+      ? static_cast<int>(speed) : 1;
 }
 
 uint32_t ReadId(const Value& v, uint32_t fallback) {
@@ -327,10 +351,10 @@ Value ToJson(const Settings& settings) {
   v.set(L"logLevel", Value(s.logLevel));
   v.set(L"closeToTray", Value(s.closeToTray));
   v.set(L"controllerNamingStyle", Value(s.controllerNamingStyle));
-  v.set(L"xboxSkin", SkinToJson(s.controllerSkins[0]));
-  v.set(L"playStationSkin", SkinToJson(s.controllerSkins[1]));
-  v.set(L"savedXboxSkins", SavedSkinsToJson(s.savedControllerSkins[0]));
-  v.set(L"savedPlayStationSkins", SavedSkinsToJson(s.savedControllerSkins[1]));
+  for (int model = 0; model < kControllerModelCount; ++model) {
+    v.set(kModelKeys[model].skin, SkinToJson(s.controllerSkins[model]));
+    v.set(kModelKeys[model].saved, SavedSkinsToJson(s.savedControllerSkins[model]));
+  }
   v.set(L"favoriteSkinColors", SwatchesToJson(s.favoriteSkinColors));
   v.set(L"recentSkinColors", SwatchesToJson(s.recentSkinColors));
   v.set(L"controllerOverlayEnabled", Value(s.controllerOverlayEnabled));
@@ -580,11 +604,14 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"startWithWindows",out.startWithWindows); Read(v,L"startMinimized",out.startMinimized);
     Read(v,L"minimizeToTray",out.minimizeToTray); Read(v,L"notifyOnSend",out.notifyOnSend);
     Read(v,L"detectIntervalMs",out.detectIntervalMs); Read(v,L"logToFile",out.logToFile); Read(v,L"logLevel",out.logLevel);
-    Read(v,L"closeToTray",out.closeToTray); Read(v,L"controllerNamingStyle",out.controllerNamingStyle);
-    SkinFromJson(v[L"xboxSkin"], out.controllerSkins[0]);
-    SkinFromJson(v[L"playStationSkin"], out.controllerSkins[1]);
-    SavedSkinsFromJson(v[L"savedXboxSkins"], out.savedControllerSkins[0], kXboxColors);
-    SavedSkinsFromJson(v[L"savedPlayStationSkins"], out.savedControllerSkins[1], kPlayStationColors);
+    Read(v,L"closeToTray",out.closeToTray);
+    const double style = v[L"controllerNamingStyle"].asDouble(out.controllerNamingStyle);
+    out.controllerNamingStyle = style >= 0 && style < kControllerModelCount && std::floor(style) == style
+        ? static_cast<int>(style) : kXbox;
+    for (int model = 0; model < kControllerModelCount; ++model) {
+      SkinFromJson(v[kModelKeys[model].skin], out.controllerSkins[model]);
+      SavedSkinsFromJson(v[kModelKeys[model].saved], out.savedControllerSkins[model], FactoryColors(model));
+    }
     SwatchesFromJson(v[L"favoriteSkinColors"], out.favoriteSkinColors);
     SwatchesFromJson(v[L"recentSkinColors"], out.recentSkinColors);
     Read(v,L"controllerOverlayEnabled",out.controllerOverlayEnabled);
@@ -723,8 +750,8 @@ void ClampSettings(Settings& s) {
     if (preset) ClampAppearance(*preset);
   s.windowWidth = std::clamp(s.windowWidth, 800, 4000);
   s.windowHeight = std::clamp(s.windowHeight, 600, 3000);
-  s.controllerNamingStyle = std::clamp(s.controllerNamingStyle, 0, 1);
-  s.controllerOverlayScale = std::clamp(s.controllerOverlayScale, 50, 200);
+  if (s.controllerNamingStyle < 0 || s.controllerNamingStyle >= kControllerModelCount) s.controllerNamingStyle = kXbox;
+  s.controllerOverlayScale = std::clamp(s.controllerOverlayScale, 50, kMaxControllerScale);
   s.controllerOverlayX = std::clamp(s.controllerOverlayX, 0, 10000);
   s.controllerOverlayY = std::clamp(s.controllerOverlayY, 0, 10000);
   if (static_cast<int>(s.appTheme) < 0 || static_cast<int>(s.appTheme) >= kAppThemeCount) s.appTheme = AppTheme::Crimson;

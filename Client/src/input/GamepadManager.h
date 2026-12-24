@@ -48,6 +48,7 @@ struct GamepadDevice {
   int16_t               rawLt = 0;
   int16_t               rawRt = 0;
   bool                  rumbleSupported = false;
+  int                   detectedModel = -1;
   GamepadStateMachine   stateMachine;
 
   bool IsIdle() const {

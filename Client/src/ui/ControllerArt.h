@@ -11,7 +11,6 @@ namespace chatter::ui {
 
 struct ControllerTexture;
 
-enum class SkinPart { Shell, Fade, Trim, Buttons, Sticks, Shoulders, Center, Lights, Live, Selected, Count };
 
 // Where an animated effect is in its cycle. While `moving` is false it holds a still frame.
 struct SkinMotion {

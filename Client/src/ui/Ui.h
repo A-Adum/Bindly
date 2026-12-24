@@ -205,7 +205,7 @@ class Context {
   // A preview owns its artwork: its texture revisions are unrelated to the live controller.
   bool ControllerPreview(ControllerArt& art, const Rect& area, int style, const ControllerTexture& texture) {
     return rt_ && !area.empty() && art.Draw(rt_, renderer_->dwrite(), area.d2d(), style,
-        style == 1 ? kPlayStationColors : kXboxColors, texture, {});
+        FactoryColors(style), texture, {});
   }
   // One cache per immutable image. Discard it when the preview changes.
   struct ImageCache {

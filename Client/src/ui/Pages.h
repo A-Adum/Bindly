@@ -165,9 +165,11 @@ class CalibrationPage {
   struct History {
     std::vector<Change> undo, redo;
     ControllerSkin last;
+    SkinPart part = SkinPart::Shell;
     bool dragging = false;
   };
   void DrawSkins(Context& ui, Rect area, PageContext& ctx);
+  void DrawPreview(Context& ui, Rect area, PageContext& ctx);
   void DrawSkinDialog(Context& ui, PageContext& ctx);
   void DrawGallery(Context& ui, PageContext& ctx);
   void DrawCalibration(Context& ui, Rect area, PageContext& ctx, const ControllerDiagnostics& diag);
@@ -175,8 +177,8 @@ class CalibrationPage {
   void CloseDialog(Context& ui);
   ControllerTab tab_ = ControllerTab::Appearance;
   Dialog dialog_ = Dialog::None;
-  History history_[2];
-  SkinPart part_ = SkinPart::Shell;
+  History history_[kControllerModelCount];
+  bool expanded_ = false;
   bool colorValues_ = false;
   std::wstring skinHex_, channels_[3], skinName_;
   size_t savedIndex_ = 0;

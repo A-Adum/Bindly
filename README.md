@@ -28,8 +28,10 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 ## Make it yours
 
 - In **My wheels**, pick a slice, edit the message and choose who sees it. Drag to rearrange, right-click for more actions, or press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo. **New wheel** includes starter layouts. **Profiles** manages your sets of wheels. Favorite profiles appear first in the profile switcher.
-- In **Controller → Appearance**, click a part of the controller. Drag the hue strip and the color square to pick a color. **Save as** keeps a named copy of the colors, design and effects. Xbox and PlayStation have separate skins. Imported PNG artwork stays separate from saved palettes.
-- In **Controller → Overlay**, turn on the live controller and choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+- In **Controller → Appearance**, choose Xbox Series, PS5 DualSense or PS4 DualShock 4. Each has its own saved skins and imported PNG. Existing PlayStation skins stay with PS5.
+- Choose **Skins** for a preset or **Expand** to inspect the artwork. Click a controller part, then drag the hue strip and color square. **Use group** makes an individually colored part follow its group again.
+- Choose a material and a printed design, then try **Echo** to see button presses fade after release. **Save as** keeps a named copy. Your PNG replaces the print, not the material or button colors.
+- In **Controller → Overlay**, set the width up to 1,920 pixels (600%) and choose **Position overlay** to drag it into place. Bindly limits the size to fit the game or screen. Use Borderless or Windowed mode if exclusive fullscreen hides it.
 - In **Settings → Appearance**, choose an app theme, set an accent color, or adjust the wheel's colors, opacity and text size. **Preview and move** lets you drag the wheel without opening a game.
 
 ## Live quick chats

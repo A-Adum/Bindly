@@ -498,8 +498,9 @@ void MainWindow::BeginControllerEditor(std::function<void(bool, Hotkey)> done, H
   controllerEditorDone_ = std::move(done);
   controllerEditorChord_ = initial.isGamepad() ? initial.gamepadButtons : 0;
   originalChord_ = controllerEditorChord_;
-  controllerEditorStyle_ = (controllerEditorChord_ & Pad::Touchpad)
-      ? 1 : app_.config().settings().controllerNamingStyle;
+  controllerEditorStyle_ = app_.config().settings().controllerNamingStyle;
+  if ((controllerEditorChord_ & Pad::Touchpad) && !IsPlayStation(controllerEditorStyle_))
+    controllerEditorStyle_ = kDualSense;
   ui_.ClearFocus();
   RequestRepaint();
 }
@@ -959,10 +960,11 @@ void MainWindow::DrawToast(Context& ui, const Rect& body) {
 void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   Rect inner = ui.Modal(bounds, 800, 580);
   Rect head = inner.CutTop(34);
-  static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
-  if (ui.Segmented(Hash("pad.editor.style"), head.CutRight(216), &controllerEditorStyle_, styles) &&
-      controllerEditorStyle_ == 0)
-    controllerEditorChord_ &= ~Pad::Touchpad;
+  static const std::vector<std::wstring> styles(std::begin(kControllerNames), std::end(kControllerNames));
+  if (ui.Segmented(Hash("pad.editor.style"), head.CutRight(440), &controllerEditorStyle_, styles)) {
+    if (!IsPlayStation(controllerEditorStyle_)) controllerEditorChord_ &= ~Pad::Touchpad;
+    if (controllerEditorStyle_ == kDualShock4) controllerEditorChord_ &= ~Pad::Misc1;
+  }
   ui.Text(head, L"Controller binding", Style(FontRole::Title));
 
   inner.CutTop(8.0f);
@@ -1052,33 +1054,20 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   rightCol.CutTop(10.0f);
   ui.SectionLabel(rightCol.CutTop(24.0f), L"Presets");
 
-  struct PresetItem {
-    const wchar_t* name;
-    uint32_t chord;
+  static constexpr uint32_t presets[] = {
+    Pad::Back | Pad::DPadUp, Pad::Back | Pad::DPadDown, Pad::Back | Pad::DPadLeft, Pad::Back | Pad::DPadRight,
+    Pad::Back | Pad::A, Pad::Back | Pad::B, Pad::Back | Pad::X, Pad::Back | Pad::Y,
+    Pad::Back | Pad::LB, Pad::Back | Pad::RB, Pad::LB | Pad::DPadUp, Pad::LB | Pad::A,
   };
-  const PresetItem presets[] = {
-    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Up" : L"View + D-Pad Up", Pad::Back | Pad::DPadUp},
-    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Down" : L"View + D-Pad Down", Pad::Back | Pad::DPadDown},
-    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Left" : L"View + D-Pad Left", Pad::Back | Pad::DPadLeft},
-    {controllerEditorStyle_ == 1 ? L"Share + D-Pad Right" : L"View + D-Pad Right", Pad::Back | Pad::DPadRight},
-    {controllerEditorStyle_ == 1 ? L"Share + Cross" : L"View + A", Pad::Back | Pad::A},
-    {controllerEditorStyle_ == 1 ? L"Share + Circle" : L"View + B", Pad::Back | Pad::B},
-    {controllerEditorStyle_ == 1 ? L"Share + Square" : L"View + X", Pad::Back | Pad::X},
-    {controllerEditorStyle_ == 1 ? L"Share + Triangle" : L"View + Y", Pad::Back | Pad::Y},
-    {controllerEditorStyle_ == 1 ? L"Share + L1" : L"View + LB", Pad::Back | Pad::LB},
-    {controllerEditorStyle_ == 1 ? L"Share + R1" : L"View + RB", Pad::Back | Pad::RB},
-    {controllerEditorStyle_ == 1 ? L"L1 + D-Pad Up" : L"LB + D-Pad Up", Pad::LB | Pad::DPadUp},
-    {controllerEditorStyle_ == 1 ? L"L1 + Cross" : L"LB + A", Pad::LB | Pad::A},
-  };
-
-  const float pScroll = ui.BeginScroll(Hash("pad.editor.preset.scroll"), rightCol, sizeof(presets)/sizeof(presets[0]) * 34.0f);
+  const float pScroll = ui.BeginScroll(Hash("pad.editor.preset.scroll"), rightCol, std::size(presets) * 34.0f);
   float py = rightCol.y - pScroll;
-  for (size_t i = 0; i < sizeof(presets)/sizeof(presets[0]); ++i) {
-    Rect pRect{rightCol.x, py, rightCol.w - 8.0f, 30.0f};
+  for (size_t i = 0; i < std::size(presets); ++i) {
+    Rect pRect{rightCol.x, py, rightCol.w - 12.0f, 30.0f};
     py += 34.0f;
-    if (ui.Button(Id2("pad.preset", i), pRect, presets[i].name,
-                  {.variant = ButtonVariant::Ghost, .active = controllerEditorChord_ == presets[i].chord, .align = Align::Left})) {
-      controllerEditorChord_ = presets[i].chord;
+    if (pRect.intersect(rightCol).empty()) continue;
+    if (ui.Button(Id2("pad.preset", i), pRect, GamepadButtonDisplay(presets[i], controllerEditorStyle_),
+                  {.variant = ButtonVariant::Ghost, .active = controllerEditorChord_ == presets[i], .align = Align::Left})) {
+      controllerEditorChord_ = presets[i];
     }
   }
   ui.EndScroll();
@@ -1129,11 +1118,12 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     onboardingDevice_ = diag.instanceId;
     if (diag.present) {
       const auto named = [&](const wchar_t* text) { return StrStrIW(diag.name.c_str(), text) != nullptr; };
-      if (named(L"DualSense") || named(L"DualShock") || named(L"PlayStation") ||
-          named(L"PS4") || named(L"PS5") || named(L"PS3") || named(L"Sony") ||
-          _wcsicmp(diag.name.c_str(), L"Wireless Controller") == 0)
-        draft.style = 1;
-      else if (named(L"Xbox") || named(L"XInput")) draft.style = 0;
+      if (diag.detectedModel >= 0) draft.style = diag.detectedModel;
+      else if (named(L"DualShock") || named(L"PS4")) draft.style = kDualShock4;
+      else if (named(L"DualSense") || named(L"PS5")) draft.style = kDualSense;
+      else if (named(L"Xbox") || named(L"XInput")) draft.style = kXbox;
+      else if (!IsPlayStation(draft.style) && (named(L"PlayStation") || named(L"Sony") ||
+               _wcsicmp(diag.name.c_str(), L"Wireless Controller") == 0)) draft.style = kDualSense;
       checkpoint();
     }
   }
@@ -1270,9 +1260,9 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     ui.Text(info.CutTop(62), diag.present ? diag.name : L"Plug it in or pair it with Windows over Bluetooth.", copy);
     ui.Text(info.CutTop(62), diag.present ? L"Press a button or move a stick to see it light up."
                                           : L"You can connect it later and use your mouse to practice now.", copy);
-    ui.Text(info.CutTop(38), L"Button labels", {FontRole::BodyStrong});
-    static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
-    if (ui.Segmented(Hash("setup.style"), info.CutTop(40), &draft.style, styles)) checkpoint();
+    ui.Text(info.CutTop(38), L"Controller model", {FontRole::BodyStrong});
+    static const std::vector<std::wstring> styles(std::begin(kControllerNames), std::end(kControllerNames));
+    if (ui.Dropdown(Hash("setup.style"), info.CutTop(40), &draft.style, styles)) checkpoint();
     if (!diag.present) nextLabel = L"Continue without one";
   } else if (draft.step == 2) {
     auto changeKey = [this, checkpoint](Hotkey& target, bool chatKey) {

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace chatter {
@@ -13,6 +14,11 @@ namespace chatter::ui {
 
 class ControllerOverlay {
  public:
+  struct Size { int width, height; };
+  static Size Fit(int areaWidth, int areaHeight, int scale) {
+    const int width = std::min({MulDiv(320, scale, 100), areaWidth, MulDiv(areaHeight, 460, 300)});
+    return {width, std::clamp(MulDiv(width, 300, 460), 1, areaHeight)};
+  }
   explicit ControllerOverlay(App& app);
   ~ControllerOverlay();
 

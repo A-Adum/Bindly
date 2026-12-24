@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cwctype>
 #include <utility>
 
 #include "core/PathUtil.h"
@@ -31,7 +32,7 @@ constexpr Official kOfficial[] = {
   {-22, L"OneVOne", L"One v One"}, {-23, L"FirstNames", L"First Names"}, {-24, L"Hoops", L"Hoops"},
   {-25, L"Rumble", L"Rumble"}, {-26, L"Dropshot", L"Dropshot"}, {-27, L"SnowDay", L"Snow Day"}
 };
-const std::vector<std::wstring> kStyles{L"Xbox", L"PlayStation"};
+const std::vector<std::wstring> kStyles(std::begin(kControllerNames), std::end(kControllerNames));
 
 std::wstring HexDigest(const std::array<uint8_t, 32>& digest) {
   constexpr wchar_t digits[] = L"0123456789abcdef";
@@ -43,13 +44,29 @@ std::wstring HexDigest(const std::array<uint8_t, 32>& digest) {
   return out;
 }
 
-// The catalog only carries titles. Untagged images can be used on either shell.
-bool MatchesController(const std::wstring& title, int filter) {
-  const bool xbox = title.find(L"xbox") != title.npos || title.find(L"x-box") != title.npos;
-  const bool ps = title.find(L"playstation") != title.npos || title.find(L"dualsense") != title.npos ||
-                  title.find(L"dualshock") != title.npos || title.find(L"ps4") != title.npos ||
-                  title.find(L"ps5") != title.npos || title.find(L"ds4") != title.npos;
-  return xbox == ps || (filter == 1 ? xbox : ps);
+// Titles are hints for filtering, never permission to change the install target.
+bool MatchesController(std::wstring_view title, int model) {
+  bool xbox = false, playStation = false, ps4 = false, ps5 = false;
+  std::wstring_view previous;
+  for (size_t pos = 0; pos < title.size();) {
+    if (!std::iswalnum(title[pos])) { ++pos; continue; }
+    const auto start = pos++;
+    while (pos < title.size() && std::iswalnum(title[pos])) ++pos;
+    const auto word = title.substr(start, pos - start);
+    if (word == L"xbox" || (previous == L"x" && word == L"box")) xbox = true;
+    if (word == L"playstation" || word == L"ps" || (previous == L"play" && word == L"station"))
+      playStation = true;
+    const bool generation = previous == L"ps" || previous == L"playstation" || previous == L"ds";
+    if (word == L"ps4" || word == L"ds4" || word == L"playstation4" || word.starts_with(L"dualshock") ||
+        (previous == L"dual" && word.starts_with(L"shock")) || (generation && word == L"4")) ps4 = true;
+    if (word == L"ps5" || word == L"ds5" || word == L"playstation5" || word.starts_with(L"dualsense") ||
+        (previous == L"dual" && word.starts_with(L"sense")) || (generation && word == L"5")) ps5 = true;
+    previous = word;
+  }
+  if (!xbox && !playStation && !ps4 && !ps5) return true;
+  if (model == kXbox) return xbox;
+  if (!ps4 && !ps5) return playStation;
+  return model == kDualShock4 ? ps4 : ps5;
 }
 
 void Gap(Rect& bar) { bar.CutRight(8); }
@@ -303,7 +320,7 @@ void CommunityPage::Filter(const Config& config) {
     if (tab_ == kRecentTab && std::find(config.communityRecent.begin(), config.communityRecent.end(), item.id)
                                 == config.communityRecent.end()) continue;
     const auto title = controller_ || !term.empty() ? ToLower(item.title) : std::wstring{};
-    if (controller_ && !MatchesController(title, controller_)) continue;
+    if (controller_ && !MatchesController(title, controller_ - 1)) continue;
     if (!term.empty() && title.find(term) == std::wstring::npos &&
         !(item.id > 0 && (term == std::to_wstring(item.id) || term == L"#" + std::to_wstring(item.id)))) continue;
     matches_.push_back(i);
@@ -387,7 +404,8 @@ void CommunityPage::Draw(Context& ui, Rect body, PageContext& ctx) {
 void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
   static const std::vector<std::wstring> tabs{L"Discover", L"Favorites", L"Recent", L"Installed"};
   static const std::vector<std::wstring> types{L"All items", L"Chat packs", L"Controller skins", L"Community only", L"Official only"};
-  static const std::vector<std::wstring> controllers{L"All controllers", L"Xbox skins", L"PlayStation skins"};
+  static const std::vector<std::wstring> controllers{
+      L"All controllers", kControllerNames[kXbox], kControllerNames[kDualSense], kControllerNames[kDualShock4]};
   static const std::vector<std::wstring> sort{L"Newest first", L"Most popular", L"Title A–Z"};
   auto& config = ctx.config.config();
   auto& textures = ctx.host.controllerTextures();
@@ -446,9 +464,9 @@ void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
   if (busy() && job_ == Job::Catalog) Note(ui, status, L"Refreshing library…");
   else if (discardDownload_) Note(ui, status, L"Canceling download…");
   else if (!catalogError_.empty()) Note(ui, status, L"Community is unavailable. Open Installed for local copies or refresh to retry.", theme::kWarning);
-  else if (controller_) Note(ui, status, L"Includes skins with no layout in the title. You can try either layout in Preview.");
+  else if (controller_) Note(ui, status, L"Includes skins with no model in the title. Try any controller in Preview.");
   else if (tab_ == kRecentTab) Note(ui, status, L"Your last 24 installs, newest first. Removing a local copy keeps it in this history.");
-  else Note(ui, status, L"Packs create a new active profile. Skins change one controller layout.");
+  else Note(ui, status, L"Packs create a new active profile. Skins change one controller model.");
   if (matches_.empty()) {
     if (busy()) {
       for (float y = area.y; y + kRow <= area.bottom(); y += kRow) {
@@ -470,18 +488,16 @@ void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
     }
     return;
   }
+  const int destination = controller_ ? controller_ - 1 : config.settings.controllerNamingStyle;
+  const auto& target = textures.Get(destination);
   const float offset = ui.BeginScroll(kList, area, matches_.size() * kRow);
   for (size_t i = static_cast<size_t>(offset / kRow); i < matches_.size(); ++i) {
     Rect row{area.x, area.y + i * kRow - offset, area.w - 12, kRow};
     if (row.y >= area.bottom()) break;
     const auto& item = catalog_[matches_[i]];
-    int destination = controller_ ? controller_ - 1 : config.settings.controllerNamingStyle;
-    if (item.skin && !controller_ && textures.Get(destination).marketId != item.id &&
-        textures.Get(1 - destination).marketId == item.id) destination = 1 - destination;
     const auto state = Status(item.id, item.skin ? destination : -1, ctx);
     const bool update = state == State::Update;
     const bool installed = state != State::Available && !update;
-    const auto& target = textures.Get(destination);
     const bool replace = item.skin && (target.pixels || target.unreadable);
     ui.HLine(row.x, row.right(), row.y);
     Rect install = row.CutRight(126).centeredV(40);
@@ -491,7 +507,7 @@ void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
     Rect star = row.CutRight(40).centeredV(40);
     Gap(row);
     std::wstring description = item.id < 0 ? L"Official chat pack" :
-        (item.skin ? L"Skin for " + kStyles[destination] : std::wstring(L"Chat pack")) +
+        (item.skin ? L"Target: " + kStyles[destination] : std::wstring(L"Chat pack")) +
         L"  ·  #" + std::to_wstring(item.id) + L"  ·  " + std::to_wstring(item.downloads) +
         (item.downloads == 1 ? L" download" : L" downloads");
     const bool open = ui.Button(Id2("market.open", item.id), row.centeredV(64), L"",
@@ -510,7 +526,7 @@ void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
         {.variant = installed ? BV::Success : BV::Secondary, .enabled = !busy() && (!item.skin || !textures.busy()),
          .icon = installed ? icon::kCheck : update ? icon::kRefresh : icon::kImport,
          .tooltip = installed ? L"Manage installed items" : update ? L"Review the update" :
-          item.skin ? L"Save a skin for the layout shown" : L"Create and activate a new profile without changing your other profiles"})) {
+          item.skin ? L"Save a skin for the model shown" : L"Create and activate a new profile without changing your other profiles"})) {
       style_ = destination;
       Install(ui, item, ctx);
       break;
@@ -522,7 +538,9 @@ void CommunityPage::DrawLibrary(Context& ui, Rect area, PageContext& ctx) {
 void CommunityPage::DrawInstalled(Context& ui, Rect area, PageContext& ctx) {
   auto& config = ctx.config.config();
   auto& textures = ctx.host.controllerTextures();
-  const auto count = config.communityProfiles.size() + (textures.Get(0).marketId != 0) + (textures.Get(1).marketId != 0);
+  auto count = config.communityProfiles.size();
+  for (int style = 0; style < kControllerModelCount; ++style)
+    if (textures.Get(style).marketId) ++count;
   if (!count) {
     ui.EmptyState(area, icon::kImport, L"No community installs yet", L"Choose Install in Discover to add your first pack or skin.");
     return;
@@ -597,7 +615,7 @@ void CommunityPage::DrawInstalled(Context& ui, Rect area, PageContext& ctx) {
     return false;
   };
   bool done = false;
-  for (int style : {0, 1}) {
+  for (int style = 0; style < kControllerModelCount; ++style) {
     const auto id = textures.Get(style).marketId;
     if (id && draw(id, style, nullptr)) { done = true; break; }
   }
@@ -674,8 +692,8 @@ void CommunityPage::DrawConfirmation(Context& ui, PageContext& ctx) {
   Rect actions = content.CutBottom(40);
   Rect accept = actions.CutRight(156);
   Gap(actions);
-  Note(ui, content, replace ? L"This overwrites the saved image for this layout. You can't undo it. The other layout stays the same." :
-      selected_.skin ? L"This deletes the downloaded image for this layout. The other controller layout stays the same." :
+  Note(ui, content, replace ? L"This overwrites the saved image for this model only. You can't undo it." :
+      selected_.skin ? L"This deletes the downloaded image for this model only. Your other skins stay saved." :
       L"This deletes the local profile and your edits. To keep a copy, cancel and duplicate it in Profiles first.", theme::kWarning);
   if (ui.Button(Hash("market.confirm.cancel"), actions.CutRight(104), L"Cancel") || ui.ConsumeKey(VK_ESCAPE)) {
     confirm_ = Confirm::None;
@@ -714,7 +732,8 @@ void CommunityPage::DrawDetail(Context& ui, Rect area, PageContext& ctx) {
   Rect actions = area.CutBottom(40);
   Rect description = area.CutBottom(52);
   if (selected_.skin) {
-    ui.Segmented(Hash("market.style"), actions.CutLeft(236), &style_, kStyles);
+    if (actions.w >= 760) ui.Segmented(Hash("market.style"), actions.CutLeft(420), &style_, kStyles);
+    else ui.Dropdown(Hash("market.style"), actions.CutLeft(204), &style_, kStyles);
     actions.CutLeft(14);
     preview_.DrawSkin(ui, area, image_, style_);
   } else preview_.DrawPack(ui, area, pack_);
@@ -734,7 +753,7 @@ void CommunityPage::DrawDetail(Context& ui, Rect area, PageContext& ctx) {
       L"Original version unknown. Install a new active profile and keep the old one in Profiles.");
   else if (replacing) Note(ui, description, (update ? L"Update available. " : std::wstring{}) +
       L"Replacing the " + kStyles[style_] + L" skin overwrites its saved image.", theme::kWarning);
-  else if (selected_.skin) Note(ui, description, L"Installs on " + kStyles[style_] + L" only. The other layout stays the same.");
+  else if (selected_.skin) Note(ui, description, L"Installs on " + kStyles[style_] + L" only. Your other skins stay saved.");
   else Note(ui, description, L"Creates a new active profile. Your current profile stays saved.");
   const auto label = current ? L"Manage installed" : copy ? L"Install new copy" :
                      replacing ? L"Replace skin…" : selected_.skin ? L"Install skin" : L"Install pack";
@@ -801,7 +820,8 @@ void CommunityPage::DrawSubmission(Context& ui, Rect area, PageContext& ctx) {
     }
   }
   fields.CutLeft(12);
-  ui.TextBox(Hash("market.title"), fields, &title_, {.placeholder = L"Public title", .maxLength = 80});
+  ui.TextBox(Hash("market.title"), fields, &title_,
+             {.placeholder = uploadSkin_ ? L"Public title (include Xbox, PS5 or PS4)" : L"Public title", .maxLength = 80});
   Note(ui, area.CutTop(48), uploadSkin_ ?
       L"Review the full PNG, including areas hidden by the controller. Approved images are public. No personal details, abuse, ads or links." :
       L"Review every wheel, message and rule. Approved packs are public. No personal details, abuse, ads or links.");

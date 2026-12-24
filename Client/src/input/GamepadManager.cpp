@@ -213,6 +213,7 @@ ControllerDiagnostics Describe(const GamepadDevice& dev, bool isOwner) {
   d.present = true;
   d.instanceId = dev.instanceId;
   d.name = dev.name;
+  d.detectedModel = dev.detectedModel;
   d.leftX = dev.stickState.leftX;
   d.leftY = dev.stickState.leftY;
   d.rightX = dev.stickState.rightX;
@@ -361,6 +362,14 @@ void GamepadManager::HandleControllerAdded(int deviceIndex) {
   dev->instanceId = instanceId;
   dev->name = name;
   dev->controller = gc;
+  // The two Sony generations can both report "Wireless Controller".
+  switch (SDL_GameControllerGetType(gc)) {
+    case SDL_CONTROLLER_TYPE_PS4: dev->detectedModel = kDualShock4; break;
+    case SDL_CONTROLLER_TYPE_PS5: dev->detectedModel = kDualSense; break;
+    case SDL_CONTROLLER_TYPE_XBOX360:
+    case SDL_CONTROLLER_TYPE_XBOXONE: dev->detectedModel = kXbox; break;
+    default: break;
+  }
   dev->stateMachine.SetChordWindowMs(chordResolutionMs_.load(std::memory_order_relaxed));
   // Probed once at connect: SDL reports this per device, and a pad without motors must
   // simply never be asked to rumble rather than failing on every request.

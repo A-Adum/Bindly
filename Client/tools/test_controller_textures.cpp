@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -9,6 +10,7 @@
 
 #include "core/PathUtil.h"
 #include "ui/ControllerArt.h"
+#include "ui/ControllerOverlay.h"
 #include "ui/ControllerTextures.h"
 #include "ui/Renderer.h"
 
@@ -105,6 +107,91 @@ void Render(IWICImagingFactory* wic, ControllerTextures& textures, const char* p
   Finish(textures);
   draw(true);
   assert(pixel(105, 75) == xbox && pixel(105, 375) != ps);
+
+  const auto full = ControllerOverlay::Fit(3840, 2160, 600);
+  const auto qhd = ControllerOverlay::Fit(2560, 1440, 600);
+  const auto hd = ControllerOverlay::Fit(1920, 1080, 600);
+  assert(full.width == 1920 && full.height == 1252);
+  assert(qhd.width == full.width && qhd.height == full.height);
+  assert(hd.width == 1656 && hd.height == 1080);
+  assert(ControllerOverlay::Fit(1280, 720, 50).width == 160);
+
+  const D2D1_RECT_F box{0,0,460,300};
+  assert(ControllerArt::HitTest(box,kXbox,104,124) == Pad::LeftThumb);
+  assert(ControllerArt::HitTest(box,kDualShock4,230,95) == Pad::Touchpad);
+  assert(ControllerArt::HitTest(box,kDualSense,230,201) == Pad::Misc1);
+  assert(ControllerArt::HitTest(box,kDualShock4,230,201) == Pad::None);
+  assert(ControllerArt::HitTest({0,0,1840,1200},kDualShock4,372*4,148*4) == Pad::A);
+
+  auto paint = [&](int model, const ControllerColors& palette, uint32_t pressed = 0, SkinMotion motion = {}) {
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0,0.f));
+    ControllerDiagnostics state;
+    state.buttons = pressed;
+    assert(editor.Draw(target.get(),write.get(),box,model,palette,{},state,0,0,motion));
+    assert(SUCCEEDED(target->EndDraw()));
+  };
+  paint(kDualShock4,kDualShock4Colors);
+  assert(pixel(230,217) == 0);
+  paint(kDualSense,kPlayStationColors);
+  assert(pixel(230,217) != 0);
+  paint(kXbox,kXboxColors);
+  const auto originalA = pixel(364,156), originalB = pixel(396,124);
+  auto custom = kXboxColors;
+  custom.Field(SkinPart::FaceA) = 0xEF4682;
+  paint(kXbox,custom);
+  assert(pixel(364,156) != originalA && pixel(396,124) == originalB);
+  custom.Field(SkinPart::FaceA) = kInheritColor;
+  paint(kXbox,custom);
+  assert(pixel(364,156) == originalA);
+  const auto quiet = pixel(356,181);
+  paint(kXbox,custom,Pad::A,{SkinEffect::Echo,4,true});
+  paint(kXbox,custom,0,{SkinEffect::Echo,4.1,true});
+  assert(pixel(356,181) != quiet && editor.Rippling(4.1));
+  paint(kXbox,custom,0,{SkinEffect::Echo,5.2,true});
+  assert(pixel(356,181) == quiet && !editor.Rippling(5.2));
+
+  // Check a clear area of the shell, away from buttons and screws. Switching
+  // back to a solid finish must not keep the clear brush's opacity.
+  custom.material = ShellMaterial::Translucent;
+  paint(kXbox,custom);
+  const auto glass = pixel(175,95) >> 24;
+  assert(glass > 0 && glass < 255);
+  for (auto finish : {ShellMaterial::Brushed, ShellMaterial::Carbon, ShellMaterial::Satin}) {
+    custom.material = finish;
+    paint(kXbox,custom);
+    assert((pixel(175,95) >> 24) == 255 && pixel(230,260) == 0);
+    assert(pixel(364,156) == originalA);
+  }
+
+  for (const auto& preset : kControllerFinishes) {
+    paint(kDualShock4,preset.colors);
+    assert(pixel(230,256) == 0 && pixel(88,116) != 0);
+  }
+  if (!proof) return;
+  // Inspect the full-size render, not an enlarged thumbnail, on demand.
+  assert(SUCCEEDED(wic->CreateBitmap(full.width, full.height, GUID_WICPixelFormat32bppPBGRA,
+                                     WICBitmapCacheOnLoad, canvas.put())));
+  assert(SUCCEEDED(factory->CreateWicBitmapRenderTarget(canvas.get(), D2D1::RenderTargetProperties(), target.put())));
+  target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  for (int model = 0; model < kControllerModelCount; ++model) {
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0,0.f));
+    assert(editor.Draw(target.get(),write.get(),{0,0,float(full.width),float(full.height)},
+        model,FactoryColors(model),{},{}));
+    assert(SUCCEEDED(target->EndDraw()));
+    SavePng(wic,canvas.get(),fs::path(proof).parent_path() / (L"controller-" + std::to_wstring(model) + L".png"));
+    static constexpr ShellMaterial finishes[]{ShellMaterial::Translucent, ShellMaterial::Brushed, ShellMaterial::Carbon};
+    static_assert(std::size(finishes) == kControllerModelCount);
+    const auto finish = std::find_if(std::begin(kControllerFinishes), std::end(kControllerFinishes),
+        [model](const auto& entry) { return entry.colors.material == finishes[model]; });
+    assert(finish != std::end(kControllerFinishes));
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0,0.f));
+    assert(editor.Draw(target.get(),write.get(),{0,0,float(full.width),float(full.height)},model,finish->colors,{},{}));
+    assert(SUCCEEDED(target->EndDraw()));
+    SavePng(wic,canvas.get(),fs::path(proof).parent_path() / (L"material-" + std::to_wstring(model) + L".png"));
+  }
 }
 
 void TestCommunitySkins(IWICImagingFactory* wic, const fs::path& root) {
@@ -130,8 +217,38 @@ void TestCommunitySkins(IWICImagingFactory* wic, const fs::path& root) {
   textures.ImportBytes(0, png.substr(0, png.size() - 1), marketId + 1);
   Finish(textures, false);
   assert(textures.Get(0).marketId == marketId && textures.Get(0).pixels[19] == 128);
+
+  MakeSkin(wic, source, false, 5);
+  std::string ps5;
+  assert(ReadBinaryFile(source.wstring(), ps5, 4096));
+  textures.ImportBytes(kDualSense, ps5, marketId + 1);
+  Finish(textures);
+  const auto ps5Digest = textures.Get(kDualSense).marketDigest;
+  const auto ps5Revision = textures.Get(kDualSense).revision;
+  MakeSkin(wic, source, true, 6);
+  std::string ps4;
+  assert(ReadBinaryFile(source.wstring(), ps4, 4096));
+  textures.ImportBytes(kDualShock4, ps4, marketId + 2);
+  Finish(textures);
+  assert(textures.Get(kDualSense).revision == ps5Revision);
+  assert(ReadBinaryFile((folder / L"controller-playstation.png").wstring(), local, 4096));
+  assert(ControllerTextures::Preview(local, preview) && preview.width == 5);
+  ControllerTextures allModels(folder.wstring());
+  Finish(allModels);
+  assert(allModels.Get(kXbox).marketId == marketId && allModels.Get(kXbox).width == 4);
+  assert(allModels.Get(kDualSense).marketId == marketId + 1 && allModels.Get(kDualSense).width == 5);
+  assert(allModels.Get(kDualSense).marketDigest == ps5Digest);
+  assert(allModels.Get(kDualShock4).marketId == marketId + 2 && allModels.Get(kDualShock4).width == 6);
+  assert(allModels.Get(kDualShock4).marketDigest == textures.Get(kDualShock4).marketDigest);
+  allModels.Remove(kDualShock4);
+  Finish(allModels);
+  assert(!allModels.Get(kDualShock4).pixels && !allModels.Get(kDualShock4).marketId);
+  assert(allModels.Get(kDualSense).marketId == marketId + 1 && allModels.Get(kXbox).marketId == marketId);
+
   ControllerTextures restored(folder.wstring());
   Finish(restored);
+  assert(!restored.Get(kDualShock4).pixels && !restored.Get(kDualShock4).unreadable);
+  assert(restored.Get(kDualSense).marketId == marketId + 1 && restored.Get(kDualSense).marketDigest == ps5Digest);
   assert(restored.Get(0).marketId == marketId && restored.Get(0).pixels[19] == 128);
   restored.Import(1, installed.wstring());  // a local copy must not inherit provenance
   Finish(restored);
