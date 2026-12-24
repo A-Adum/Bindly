@@ -1,6 +1,7 @@
 #include "ui/Ui.h"
 #include "config/Model.h"
 #include "input/KeyNames.h"
+#include "ui/ControllerTextures.h"
 
 #include <algorithm>
 #include <cmath>
@@ -87,6 +88,7 @@ void Context::BeginFrame(Renderer& renderer, const InputState& input) {
     controller_ = {};
     modalShot_.reset();
     brushes_.clear();
+    pickerWhite_.reset(); pickerBlack_.reset(); pickerHue_.reset();
     formats_.clear();
     rendererGeneration_ = renderer.deviceGeneration();
   }
@@ -120,6 +122,15 @@ void Context::BeginFrame(Renderer& renderer, const InputState& input) {
   // Blended colours and one-off ids accumulate; both caches rebuild on demand.
   if (brushes_.size() > 512) brushes_.clear();
   if (anims_.size() > 2048) std::erase_if(anims_, [this](const auto& a) { return a.second.frame + 1 < frame_; });
+  if (in_.leftPressed || in_.rightPressed) tabFocus_ = false;
+  for (const auto& key : in_.keys) {
+    if (key.vk == VK_TAB && !(key.mods & ~Mod::Shift)) {
+      openDropdown_ = 0;
+      MoveFocus((key.mods & Mod::Shift) != 0);
+    }
+  }
+  tabStops_.clear();
+  focusRect_ = {};
   if (openDropdown_ && in_.leftPressed &&
       !dropdownAnchor_.contains(in_.mouseX, in_.mouseY) &&
       !dropdownPopup_.contains(in_.mouseX, in_.mouseY)) {
@@ -188,11 +199,19 @@ void Context::EndFrame() {
   EndFx();
   while (!clipStack_.empty()) PopClip();
   // Deferred work must own all its data. In particular dropdowns never capture callers.
-  auto overlays = std::move(deferred_);
+  for (size_t i = 0; i < deferred_.size(); ++i) {
+    auto draw = std::move(deferred_[i]);
+    draw();
+    EndFx();
+  }
   deferred_.clear();
-  for (auto& draw : overlays) { draw(); EndFx(); }
   while (!clipStack_.empty()) PopClip();
   UpdateModalExit();
+  if (keyboardFocus() && focusSeen_ && !focusRect_.empty()) {
+    PushClip(focusClip_);
+    StrokeRound(focusRect_.inset(1), theme::kRadiusControl, theme::kAccentText, 2);
+    PopClip();
+  }
   DrawDropdownExit();
   DrawTooltip();
   if (in_.leftPressed && !mouseConsumed_) ClearFocus();
@@ -207,17 +226,17 @@ IDWriteTextFormat* Context::Format(FontRole role) {
   auto found = formats_.find(key);
   if (found != formats_.end()) return found->second.get();
   if (!renderer_ || !renderer_->dwrite()) return nullptr;
-  float size = 13.0f;
+  float size = 14.0f;
   DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
   const wchar_t* family = theme::kFontUi;
   const wchar_t* fallback = theme::kFontUiFallback;
   switch (role) {
     case FontRole::BodyStrong: weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; break;
-    case FontRole::Small: size = 11.5f; break;
-    case FontRole::SmallStrong: size = 11.5f; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; break;
-    case FontRole::Caption: size = 11.5f; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; break;
-    case FontRole::Title: size = 20; weight = DWRITE_FONT_WEIGHT_BOLD; family = theme::kFontDisplay; break;
-    case FontRole::Heading: size = 14.5f; weight = DWRITE_FONT_WEIGHT_BOLD; family = theme::kFontDisplay; break;
+    case FontRole::Small: size = 12.5f; break;
+    case FontRole::SmallStrong:
+    case FontRole::Caption: size = 12.5f; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; break;
+    case FontRole::Title: size = 22; weight = DWRITE_FONT_WEIGHT_BOLD; family = theme::kFontDisplay; break;
+    case FontRole::Heading: size = 16; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; family = theme::kFontDisplay; break;
     case FontRole::Large: size = 26; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; family = theme::kFontDisplay; break;
     case FontRole::Nav: size = 14; weight = DWRITE_FONT_WEIGHT_SEMI_BOLD; break;
     case FontRole::Mono: size = 12.5f; family = theme::kFontMono; fallback = L"Consolas"; break;
@@ -356,9 +375,50 @@ bool Context::Hovered(const Rect& r) const {
       in_.mouseInside && r.contains(in_.mouseX,in_.mouseY) &&
       (clipStack_.empty() || clipStack_.back().contains(in_.mouseX,in_.mouseY));
 }
+bool Context::ConsumeKey(uint32_t vk, uint32_t mods) {
+  if (!interactive() || focusIsText_) return false;
+  auto it = std::find_if(in_.keys.begin(), in_.keys.end(), [&](const KeyPress& key) {
+    return key.vk == vk && key.mods == mods;
+  });
+  if (it == in_.keys.end()) return false;
+  in_.keys.erase(it);
+  RequestRepaint();
+  return true;
+}
+
+void Context::MoveFocus(bool backward) {
+  if (tabStops_.empty()) return;
+  const auto count = tabStops_.size();
+  auto current = std::find_if(tabStops_.begin(), tabStops_.end(), [&](TabStop s) { return s.id == focus_; });
+  const size_t index = current == tabStops_.end() ? (backward ? count - 1 : 0)
+      : (static_cast<size_t>(current - tabStops_.begin()) + (backward ? count - 1 : 1)) % count;
+  const auto next = tabStops_[index];
+  SetFocus(next.id, next.text);
+  tabFocus_ = revealFocus_ = true;
+}
+
+void Context::RegisterTabStop(Id id, const Rect& r, bool text) {
+  if (r.empty() || inert_) return;
+  tabStops_.push_back({id, text});
+  if (focus_ != id) return;
+  focusSeen_ = true;
+  focusRect_ = r;
+  focusClip_ = clipStack_.empty() ? bounds_ : clipStack_.back();
+  if (revealFocus_ && !scrollStack_.empty()) {
+    const Rect& view = scrollViews_.back();
+    auto& st = scrollStates_[scrollStack_.back()];
+    if (r.y < view.y || r.bottom() > view.bottom()) {
+      const float delta = r.y < view.y ? r.y - view.y - 4 : r.bottom() - view.bottom() + 4;
+      st.shown = st.offset = std::clamp(st.shown + delta, 0.0f, std::max(0.0f, st.content - st.view));
+      RequestRepaint();
+    }
+  }
+  revealFocus_ = false;
+}
+
 bool Context::Clicked(Id id, const Rect& r, bool enabled) {
-  if (!enabled || inert_) return false;
-  if (focus_ == id) focusSeen_ = true;
+  if (!enabled || inert_ || r.empty()) return false;
+  RegisterTabStop(id, r, false);
   bool hover = Hovered(r);
   if (hover) { hot_ = id; cursor_ = Cursor::Hand; }
   if (hover && in_.leftPressed) {
@@ -393,6 +453,18 @@ void Context::Controller(const Rect& area, int style, const ControllerSkin& skin
   }
   controller_.Draw(rt_, renderer_->dwrite(), bounds, style, skin.Colors(style), texture, input,
                    selection ? *selection : 0, hovered, SkinMotion::Now(skin.effect, skin.effectSpeed));
+}
+
+bool Context::ImagePreview(ImageCache& cache, const Rect& destination, const ControllerTexture& image) {
+  if (!rt_ || destination.empty() || !image.pixels) return false;
+  if (!cache.bitmap || cache.generation != renderer_->deviceGeneration()) {
+    const auto format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    if (FAILED(rt_->CreateBitmap({image.width, image.height}, image.pixels.get(), image.width * 4,
+                                 D2D1::BitmapProperties(format, 96, 96), cache.bitmap.put()))) return false;
+    cache.generation = renderer_->deviceGeneration();
+  }
+  rt_->DrawBitmap(cache.bitmap.get(), destination.d2d());
+  return true;
 }
 
 void Context::Wheel(float x, float y, float radius, WheelArt::Sectors sectors) {
@@ -435,7 +507,6 @@ bool Context::Button(Id id, const Rect& r, std::wstring_view label, const Button
     case ButtonVariant::Outline:
       fill = opts.active ? theme::kAccentFill : blend(theme::kSurface,theme::kCardHover,theme::kCardActive);
       stroke = opts.active ? theme::kAccent : Mix(theme::kBorderStrong,Rgb(0x5A5F68),hover);
-      if (radius == theme::kRadiusControl) radius = std::min(r.h * 0.5f, 10.0f);
       break;
     case ButtonVariant::Secondary:
     default:
@@ -454,13 +525,18 @@ bool Context::Button(Id id, const Rect& r, std::wstring_view label, const Button
     const FontRole iconFont = r.h < 26 ? FontRole::IconSmall : FontRole::Icon;
     float labelWidth = label.empty() ? 0.0f : Measure(label,font).width;
     float glyph = r.h < 26 ? 12.0f : 16.0f;
-    float total = label.empty() ? glyph : glyph + 7 + labelWidth;
+    float total = label.empty() ? glyph : std::min(content.w, glyph + 7 + labelWidth);
     float x = opts.align == Align::Center ? r.cx() - total/2 : opts.align == Align::Right ? content.right()-total : content.x;
     Text({x,r.y,glyph,r.h},opts.icon,{iconFont,fg,Align::Center});
     content.x = x + glyph + 7; content.w = std::max(0.0f,r.right()-8-content.x);
   }
   if (!label.empty()) Text(content,label,{font,fg,opts.icon ? Align::Left : opts.align});
-  if (opts.tooltip && Hovered(r)) SetTooltip(r,opts.tooltip);
+  if (Hovered(r)) {
+    if (opts.tooltip) SetTooltip(r,opts.tooltip);
+    else if (!label.empty() && Measure(label,font).width > content.w) {
+      hoverTooltip_.assign(label); hoverTooltipAnchor_ = r;
+    }
+  }
   return clicked;
 }
 bool Context::IconButton(Id id, const Rect& r, const wchar_t* glyph, const ButtonOpts& opts) {
@@ -474,7 +550,7 @@ bool Context::Card(Id id, const Rect& r, bool clickable, bool selected, const D2
   FillRound(r,theme::kRadiusCard,Mix(Mix(theme::kCard,theme::kCardHover,hover),theme::kCardActive,on));
   StrokeRound(r.inset(0.5f),theme::kRadiusCard,
               Mix(Mix(theme::kBorder,theme::kBorderStrong,hover),tint ? *tint : theme::kAccent,on));
-  if (tint && !selected) FillRound({r.x+0.5f,r.y+10,2.5f,std::max(0.0f,r.h-20)},1.25f,*tint);
+  if (tint && !selected) FillRound(r.inset(1), theme::kRadiusCard, Opacity(*tint, 0.06f));
   return clicked;
 }
 bool Context::Toggle(Id id, const Rect& r, bool* value, bool enabled) {
@@ -493,6 +569,47 @@ bool Context::Toggle(Id id, const Rect& r, bool* value, bool enabled) {
             Opacity(Mix(theme::kKnobOff,theme::kTextOnAccent,on), enabled ? 1.0f : 0.5f));
   return changed;
 }
+bool Context::Slider(Id id, const Rect& r, int* value, int minV, int maxV,
+                     std::wstring_view suffix, bool enabled) {
+  if (!value || r.empty() || minV >= maxV) return false;
+  const int before = *value;
+  Rect bar = r;
+  const Rect label = bar.CutRight(r.w >= 150 ? 62 : 0);
+  const Rect track = bar.inset(9, 0).centeredV(5);
+  const bool hover = enabled && Hovered(bar);
+  if (enabled && !inert_) {
+    RegisterTabStop(id, bar, false);
+    if (hover && in_.leftPressed) {
+      SetFocus(id, false);
+      active_ = id;
+      in_.leftPressed = false;
+      mouseConsumed_ = true;
+    }
+    if (hover || Pressed(id)) cursor_ = Cursor::Hand;
+    if (Pressed(id) && (in_.leftDown || in_.leftReleased) && track.w > 0) {
+      *value = minV + static_cast<int>(std::lround(Clamp01((in_.mouseX - track.x) / track.w) * (maxV - minV)));
+      if (in_.leftReleased) { in_.leftReleased = false; active_ = 0; }
+    }
+    if (HasFocus(id)) {
+      if (ConsumeKey(VK_LEFT) || ConsumeKey(VK_DOWN)) *value = std::max(minV, *value - 1);
+      if (ConsumeKey(VK_RIGHT) || ConsumeKey(VK_UP)) *value = std::min(maxV, *value + 1);
+      if (ConsumeKey(VK_HOME)) *value = minV;
+      if (ConsumeKey(VK_END)) *value = maxV;
+    }
+  }
+  const float t = Clamp01(float(*value - minV) / (maxV - minV));
+  const auto color = enabled ? theme::kAccent : theme::kKnobOff;
+  FillRound(track, 3, theme::kToggleOff);
+  FillRound(track.withW(t * track.w), 3, color);
+  const float x = track.x + t * track.w;
+  FillCircle(x, track.cy(), hover || Pressed(id) ? 9 : 8, theme::kText);
+  FillCircle(x, track.cy(), 6, color);
+  if (!label.empty()) Text(label, std::to_wstring(*value).append(suffix),
+                           {FontRole::BodyStrong, theme::kText, Align::Right});
+  if (before != *value) RequestRepaint();
+  return before != *value;
+}
+
 bool Context::Checkbox(Id id, const Rect& r, bool* value, std::wstring_view label, bool enabled) {
   if (!value || r.empty()) return false;
   bool changed = Clicked(id,r,enabled);
@@ -517,6 +634,8 @@ void Context::SetFocus(Id id, bool text) {
 void Context::ClearFocus() {
   if (focus_) RequestRepaint();
   focus_ = 0; focusIsText_ = false;
+  tabFocus_ = revealFocus_ = false;
+  openDropdown_ = 0;
 }
 float Context::CaretPhase() const { return ((frameMs_ - focusChangedMs_) / 500) % 2 ? 0.0f : 1.0f; }
 
@@ -619,7 +738,7 @@ bool Context::TextBox(Id id, const Rect& r, std::wstring* text, const TextBoxOpt
   if (opts.icon) inner = inner.insetLTRB(20,0,0,0);
   st.layoutWidth = std::max(1.0f,inner.w);
   bool hover = opts.enabled && Hovered(r);
-  if (HasFocus(id) && opts.enabled && !inert_) focusSeen_ = true;
+  if (opts.enabled) RegisterTabStop(id, r, true);
   if (hover) { cursor_ = Cursor::Text; if (opts.tooltip) SetTooltip(r,opts.tooltip); }
   std::wstring displayText;
   if (opts.password && !text->empty()) displayText.assign(text->size(), L'\x2022');
@@ -786,7 +905,7 @@ bool Context::Dropdown(Id id, const Rect& r, int* index, const std::vector<std::
         for (size_t n=0;n<labels.size();++n) {
           Rect item{popup.x,popup.y+static_cast<float>(n)*30,popup.w,30};
           int position=first+static_cast<int>(n);
-          if (position==hovered) FillRound(item.inset(0,1),5,Rgb(0xFFFFFF,0.07f));
+          if (position==hovered) FillRound(item.inset(0,1),5,theme::kHover);
           if (position==selected) Text({item.right()-26,item.y,18,item.h},icon::kCheck,{FontRole::IconSmall,theme::kAccentText,Align::Center});
           Text({item.x+10,item.y,item.w-40,item.h},labels[n],{FontRole::Body,position==selected ? theme::kText : theme::kTextDim});
         }
@@ -847,6 +966,8 @@ bool Context::Segmented(Id id, const Rect& r, int* index, const std::vector<std:
     const bool on=*index==static_cast<int>(i);
     const float hover=Hover(segId,enabled && !on && Hovered(seg));
     if (hover>0) FillRound(seg.inset(3),theme::kRadiusControl-2,Opacity(theme::kHover,hover));
+    if (enabled && Hovered(seg) && Measure(items[i], FontRole::BodyStrong).width > seg.w - 12)
+      SetTooltip(seg, items[i].c_str());
     const float lit=std::max(hover,Smooth(Animate(Id2("seg.text",segId),on ? 1.0f : 0.0f,130)));
     Text(seg.inset(6,0),items[i],{r.h<26 ? FontRole::SmallStrong : FontRole::BodyStrong,
          enabled ? Mix(theme::kTextDim,theme::kText,lit) : theme::kTextMuted,Align::Center});
@@ -870,7 +991,6 @@ void Context::NavHighlight() {
   Rect pill=navTarget_;
   pill.y=Glide(Hash("nav.pill"),navTarget_.y,0.3f);
   FillRound(pill,theme::kRadiusControl,theme::kAccentFill);
-  StrokeRound(pill.inset(0.5f),theme::kRadiusControl,theme::kAccent);
 }
 bool Context::NavItem(Id id, const Rect& r, const wchar_t* glyph, std::wstring_view label,
                        bool active, std::wstring_view trailingBadge) {
@@ -882,9 +1002,14 @@ bool Context::NavItem(Id id, const Rect& r, const wchar_t* glyph, std::wstring_v
   }
   if (hover>0) FillRound(r,theme::kRadiusControl,Opacity(theme::kHover,hover));
   Rect content=r.insetLTRB(10,0,8,0);
-  const D2D1_COLOR_F fg=active ? theme::kText : Mix(Rgb(0xD9DBDF),theme::kText,hover);
+  const D2D1_COLOR_F fg=active ? theme::kText : Mix(theme::kTextDim,theme::kText,hover);
+  if (glyph && r.w < 70) {
+    Icon(r, glyph, active ? theme::kAccentText : fg);
+    if (Hovered(r)) { hoverTooltip_.assign(label); hoverTooltipAnchor_ = r; }
+    return clicked;
+  }
   if (glyph) {
-    Text({content.x,r.y,16,r.h},glyph,{FontRole::Icon,active ? theme::kText : theme::kTextDim,Align::Center});
+    Text({content.x,r.y,16,r.h},glyph,{FontRole::Icon,active ? theme::kAccentText : fg,Align::Center});
     content=content.insetLTRB(26,0,0,0);
   }
   if (!trailingBadge.empty()) {
@@ -967,6 +1092,8 @@ Rect Context::Modal(const Rect& bounds, float width, float height, std::wstring_
   width=std::min(width,bounds.w-32); height=std::min(height,bounds.h-32);
   Rect card{std::floor(bounds.cx()-width*0.5f),std::floor(bounds.cy()-height*0.5f),width,height};
   modals_.push_back({id,card,clipStack_.empty() ? bounds_ : clipStack_.back()});
+  // Tab stays inside the topmost dialog, even when title-bar controls work.
+  tabStops_.clear();
   // Covers whatever the caller draws into the card; unwound with the page or overlay.
   BeginFx(t,0,14*(1-t),0.97f+0.03f*t,card.cx(),card.cy());
   Shadow(card,10,22,0.5f);
@@ -1075,7 +1202,7 @@ float Context::BeginScroll(Id id, const Rect& view, float contentHeight) {
 void Context::DrawScrollbar(const Rect& view, ScrollState& st, Id id) {
   float maxOffset=std::max(0.0f,st.content-st.view);
   if (maxOffset<=0 || view.h<=0) { st.dragging=false; return; }
-  Rect track{view.right()-8,view.y+2,6,std::max(0.0f,view.h-4)};
+  Rect track{view.right()-11,view.y+2,11,std::max(0.0f,view.h-4)};
   float thumbHeight=std::min(track.h,std::max(24.0f,track.h*st.view/st.content));
   float travel=track.h-thumbHeight;
   Rect thumb{track.x,track.y+(travel>0 ? st.offset/maxOffset*travel : 0),track.w,thumbHeight};
@@ -1098,17 +1225,15 @@ void Context::EndScroll() {
   scrollStack_.pop_back(); scrollViews_.pop_back(); PopClip();
   auto& st=scrollStates_[id];
   if (st.content<=st.view || view.h<=4) return;
-  Rect track{view.right()-8,view.y+2,6,view.h-4};
+  Rect track{view.right()-11,view.y+2,11,view.h-4};
   float height=std::min(track.h,std::max(24.0f,track.h*st.view/st.content));
   Rect thumb{track.x,track.y+(track.h-height)*st.shown/(st.content-st.view),track.w,height};
   const bool hot=st.dragging || Hovered(track);
-  FillRound(hot ? thumb : thumb.insetLTRB(1.5f,0,0,0),3,hot ? Rgb(0xFFFFFF,0.28f) : Rgb(0xFFFFFF,0.14f));
+  FillRound(thumb.inset(hot ? 1.0f : 2.5f, 0), 4, Opacity(theme::kTextDim, hot ? 0.86f : 0.48f));
 }
 void Context::ScrollTo(Id id, float offset) { scrollStates_[id].offset=std::max(0.0f,offset); RequestRepaint(); }
 void Context::BeginInert() {
   ++inert_;
-  // A newly opened modal owns focus; stale page dropdowns cannot overlay it.
-  if (openDropdown_) { openDropdown_=0; RequestRepaint(); }
 }
 void Context::EndInert() { if (inert_>0) --inert_; }
 void Context::DimBackground(float alpha) { FillRect(bounds_,Rgb(0x07080A,std::clamp(alpha*0.85f,0.0f,1.0f))); }

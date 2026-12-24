@@ -95,13 +95,13 @@ struct InputState {
 
 // ---------------------------------------------------------------- text -----
 enum class FontRole {
-  Body,         // 13 regular — default text, control labels
-  BodyStrong,   // 13 semibold — row titles, button labels
-  Small,        // 11.5 regular — row descriptions, secondary text
-  SmallStrong,  // 11.5 semibold — badges, compact labels
-  Caption,      // 11.5 semibold — nav group labels and small section labels (dim)
-  Title,        // 20 bold — page title in the header bar
-  Heading,      // 14.5 bold — section heading inside a page ("Display mode")
+  Body,         // Default text and control labels
+  BodyStrong,   // Row titles and button labels
+  Small,        // Descriptions and secondary text
+  SmallStrong,  // Badges and compact labels
+  Caption,      // Short section labels
+  Title,        // Page and dialog titles
+  Heading,      // Section headings
   Large,        // 26 semibold — big numbers
   Mono,         // 12.5 monospace
   MonoSmall,    // 11 monospace
@@ -159,7 +159,13 @@ class Context {
   // Raw pointer and button state, for surfaces that hit-test themselves instead of using
   // the rect-based widgets (the radial wheel editor). Read-only on purpose: the widget
   // layer still owns hot/active/focus arbitration.
-  const InputState& input() const { return in_; }
+  const InputState& input() const {
+    static const InputState blocked{};
+    return inert_ ? blocked : in_;
+  }
+  bool interactive() const { return !inert_ && !openDropdown_; }
+  bool ConsumeKey(uint32_t vk, uint32_t mods = 0);
+  bool keyboardFocus() const { return focus_ && tabFocus_; }
 
   // Repaint bookkeeping. The window asks these after EndFrame().
   void RequestRepaint() { repaint_ = true; }
@@ -201,6 +207,12 @@ class Context {
     return rt_ && !area.empty() && art.Draw(rt_, renderer_->dwrite(), area.d2d(), style,
         style == 1 ? kPlayStationColors : kXboxColors, texture, {});
   }
+  // One cache per immutable image. Discard it when the preview changes.
+  struct ImageCache {
+    ComPtr<ID2D1Bitmap> bitmap;
+    uint64_t generation = 0;
+  };
+  bool ImagePreview(ImageCache& cache, const Rect& destination, const ControllerTexture& image);
   // Ring progress indicator, t in [0,1]; used for the cooldown badge.
   void Ring(float cx, float cy, float radius, float thickness, float t,
             const D2D1_COLOR_F& track, const D2D1_COLOR_F& fill);
@@ -217,6 +229,8 @@ class Context {
   bool Card(Id id, const Rect& r, bool clickable, bool selected = false,
             const D2D1_COLOR_F* tint = nullptr);
   bool Toggle(Id id, const Rect& r, bool* value, bool enabled = true);
+  bool Slider(Id id, const Rect& r, int* value, int minV, int maxV,
+              std::wstring_view suffix = L"", bool enabled = true);
   // Returns true when `text` was modified this frame.
   bool TextBox(Id id, const Rect& r, std::wstring* text, const TextBoxOpts& opts = {});
   bool Dropdown(Id id, const Rect& r, int* index, const std::vector<std::wstring>& items,
@@ -294,6 +308,16 @@ class Context {
   bool tooltipPending() const { return tooltipPending_; }
 
  private:
+  friend bool DrawColorPicker(Context&, Id, Rect, uint32_t&);
+  friend class CalibrationPage;
+  struct TabStop { Id id; bool text; };
+  void RegisterTabStop(Id id, const Rect& r, bool text);
+  void MoveFocus(bool backward);
+  std::vector<TabStop> tabStops_;
+  bool tabFocus_ = false;
+  bool revealFocus_ = false;
+  Rect focusRect_{};
+  Rect focusClip_{};
   struct TextState {
     size_t caret = 0;
     size_t anchor = 0;
@@ -401,6 +425,7 @@ class Context {
   std::unordered_map<Id, ScrollState>    scrollStates_;
   std::unordered_map<Id, AnimState>      anims_;
   std::vector<FxState>                   fx_;
+  ComPtr<ID2D1LinearGradientBrush> pickerWhite_, pickerBlack_, pickerHue_;
   std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes_;
   std::unordered_map<int, ComPtr<IDWriteTextFormat>>         formats_;
 };

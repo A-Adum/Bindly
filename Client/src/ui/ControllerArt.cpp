@@ -365,7 +365,8 @@ struct ControllerArt::Resources {
 
   bool ApplyColors(const ControllerColors& next) {
     if (shades[Shell] && palette == next) return true;
-    if (!TintEffects(next)) return false;
+    if ((!band || palette.lights != next.lights || palette.live != next.live || palette.selected != next.selected) &&
+        !TintEffects(next)) return false;
     const Tones materials[FinishCount] = {
         {next.shell, Mix(next.shell, next.fade, Light(next.shell) ? 30 : 50), next.fade},
         Bevel(next.trim), Bevel(next.buttons), Bevel(next.shoulders), Bevel(next.center),
@@ -784,6 +785,70 @@ uint32_t ControllerArt::HitTest(D2D1_RECT_F bounds, int style, float x, float y)
   const float px = (x-fit.x) / fit.scale, py = (y-fit.y) / fit.scale;
   for (const auto& c : Buttons(style == 1)) if (c.Contains(px, py)) return c.bit;
   return Pad::None;
+}
+
+SkinPart ControllerArt::HighlightPart(D2D1_RECT_F bounds, int style, float x, float y, D2D1_COLOR_F accent) {
+  const auto fit = Fit(bounds);
+  if (!resources_ || fit.scale <= 0) return SkinPart::Count;
+  const bool ps = style == 1;
+  const float px = (x - fit.x) / fit.scale, py = (y - fit.y) / fit.scale;
+  auto& art = *resources_;
+  auto* rt = art.rt.get();
+  D2D1_MATRIX_3X2_F saved;
+  rt->GetTransform(&saved);
+  const auto placement = D2D1::Matrix3x2F::Scale(fit.scale, fit.scale) *
+                         D2D1::Matrix3x2F::Translation(fit.x, fit.y) * saved;
+  const float width = 2.0f / fit.scale;
+  auto* ink = art.solid.get();
+  const auto outline = [&](auto draw) {
+    ink->SetColor(D2D1::ColorF(0u, 0.85f));
+    draw(width * 2);
+    ink->SetColor(accent);
+    draw(width);
+  };
+  for (const auto& c : Buttons(ps)) {
+    if (!c.Contains(px, py)) continue;
+    rt->SetTransform(placement);
+    outline([&](float w) { rt->DrawRoundedRectangle(c.Shape(3), ink, w); });
+    rt->SetTransform(saved);
+    if (c.bit == Pad::LeftThumb || c.bit == Pad::RightThumb) {
+      const float dx = px - c.x, dy = py - c.y;
+      return dx * dx + dy * dy > 32 * 32 ? SkinPart::Lights : SkinPart::Sticks;
+    }
+    if (c.bit == (ps ? Pad::Touchpad : Pad::Guide)) return SkinPart::Center;
+    return (c.bit & (kDpad | kFace)) ? SkinPart::Buttons : SkinPart::Shoulders;
+  }
+
+  auto* shell = ps ? art.dual.get() : art.xbox.get();
+  auto* trim = ps ? art.inset.get() : art.grip.get();
+  const bool mirror = !ps && px > 230;
+  const D2D1_POINT_2F p{mirror ? 460 - px : px, py};
+  BOOL inside = FALSE;
+  if (FAILED(shell->FillContainsPoint(p, nullptr, &inside)) || !inside) return SkinPart::Count;
+  const bool ghost = !art.images[ps] && art.palette.design == ShellDesign::Ghost;
+  const bool overTrim = !ghost && SUCCEEDED(trim->FillContainsPoint(p, nullptr, &inside)) && inside;
+  const bool lights = ps && (std::abs(std::abs(px - 230) - 69.5f) < 5 && py >= 64 && py <= 116);
+  const bool dpad = !ps && !ghost && (px - 161) * (px - 161) + (py - 183) * (py - 183) <= 37 * 37;
+  rt->SetTransform(placement);
+  SkinPart part;
+  if (lights) {
+    outline([&](float w) {
+      for (float u : {160.5f, 299.5f}) rt->DrawLine({u, 67}, {u, 112}, ink, w);
+    });
+    part = SkinPart::Lights;
+  } else if (dpad) {
+    outline([&](float w) { rt->DrawEllipse({{161, 183}, 39, 39}, ink, w); });
+    part = SkinPart::Buttons;
+  } else if (overTrim) {
+    if (mirror) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, {230, 0}) * placement);
+    outline([&](float w) { rt->DrawGeometry(trim, ink, w); });
+    part = SkinPart::Trim;
+  } else {
+    outline([&](float w) { rt->DrawGeometry(shell, ink, w); });
+    part = ghost ? SkinPart::Lights : py > 185 ? SkinPart::Fade : SkinPart::Shell;
+  }
+  rt->SetTransform(saved);
+  return part;
 }
 
 bool ControllerArt::Rippling(double seconds) const {
