@@ -42,11 +42,11 @@ for %%F in (%SRCS%) do (
   set "OBJECTS=!OBJECTS! build\mingw\%%~nF.o"
 )
 
-echo [Chatter] Linking build\Chatter.exe...
-"%CXX%" %OBJECTS% third_party\sdl2\lib\libSDL2.a -o build\Chatter.exe -municode -mwindows -static -static-libgcc -static-libstdc++ -s -ld2d1 -ldwrite -lwindowscodecs -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid -lwinmm -limm32 -loleaut32 -lversion -lsetupapi -ldinput8 -lwininet -lwinhttp -lbcrypt -lcrypt32 -ldbghelp -lws2_32
+echo [Chatter] Linking build\Bindly.exe...
+"%CXX%" %OBJECTS% third_party\sdl2\lib\libSDL2.a -o build\Bindly.exe -municode -mwindows -static -static-libgcc -static-libstdc++ -s -ld2d1 -ldwrite -lwindowscodecs -ld3d11 -ldxgi -ldwmapi -lshcore -lole32 -lshell32 -lshlwapi -luser32 -lgdi32 -lcomctl32 -ladvapi32 -luxtheme -luuid -lwinmm -limm32 -loleaut32 -lversion -lsetupapi -ldinput8 -lwininet -lwinhttp -lbcrypt -lcrypt32 -ldbghelp -lws2_32
 if errorlevel 1 goto :failed
 
-echo [Chatter] Build successful: %CD%\build\Chatter.exe
+echo [Chatter] Build successful: %CD%\build\Bindly.exe
 popd
 exit /b 0
 

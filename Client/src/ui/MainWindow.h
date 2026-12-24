@@ -74,6 +74,8 @@ class MainWindow : public IAppHost {
   void   SetUsageConsent(bool enabled) override;
   void   ApplyStartWithWindows(bool enabled) override;
   bool   startWithWindowsActive() const override;
+  // Repoints "Start with Windows" after the program file was renamed or moved.
+  void   MoveStartupEntry();
 
   static constexpr int kMinWidth = 1000;
   static constexpr int kMinHeight = 680;

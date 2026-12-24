@@ -70,6 +70,7 @@ set_property(SOURCE res/Chatter.rc APPEND PROPERTY OBJECT_DEPENDS
 )
 target_compile_features(Chatter PRIVATE cxx_std_20)
 set_target_properties(Chatter PROPERTIES
+    OUTPUT_NAME Bindly
     CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )

@@ -18,7 +18,7 @@ cmake -S . -B build\msvc -G "%GENERATOR%" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX
 if errorlevel 1 goto :failed
 cmake --build build\msvc --config Release --parallel
 if errorlevel 1 goto :failed
-echo Built: %CD%\build\msvc\Chatter.exe
+echo Built: %CD%\build\msvc\Bindly.exe
 popd
 exit /b 0
 

@@ -14,7 +14,7 @@ $version = $Matches[1]
 [xml]$manifest = Get-Content (Join-Path $client 'res/Chatter.manifest') -Raw
 if ($manifest.assembly.assemblyIdentity.version -ne "$version.0" -or
     $exe.VersionInfo.ProductVersion -ne $version -or $exe.VersionInfo.FileVersion -ne "$version.0" -or
-    $exe.VersionInfo.ProductName -ne 'Bindly' -or $exe.Name -ne 'Chatter.exe') {
+    $exe.VersionInfo.ProductName -ne 'Bindly' -or $exe.Name -ne 'Bindly.exe') {
     throw "Inconsistent executable or manifest metadata for Bindly $version."
 }
 if ($Tag -and $Tag -cne "v$version") { throw "Tag $Tag does not match v$version." }

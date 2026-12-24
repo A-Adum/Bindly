@@ -18,7 +18,7 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.6.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Bindly.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.6.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
@@ -63,13 +63,13 @@ Run the commands below inside `Client` on Windows x64. Place the matching [SDL 2
 | MinGW-w64 GCC 13+ | `libSDL2.a` from the x86_64 MinGW package | `build-mingw.bat` |
 | Visual Studio 2022 + CMake | `SDL2.lib` for x64 | `build-msvc.bat` |
 
-The MinGW script produces `Client\build\Chatter.exe`. To run the release checks with CMake 3.20+ and Ninja on the MinGW toolchain:
+The MinGW script produces `Client\build\Bindly.exe`. To run the release checks with CMake 3.20+ and Ninja on the MinGW toolchain:
 
 ```powershell
 cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ -DCMAKE_RC_COMPILER=windres
 cmake --build build/ci --parallel
 ctest --test-dir build/ci --output-on-failure --no-tests=error
-./tools/verify-release.ps1 -Executable build/ci/Chatter.exe
+./tools/verify-release.ps1 -Executable build/ci/Bindly.exe
 ```
 
 GitHub Actions also launches the packaged executable on a fresh Windows runner. CI artifacts are unsigned test builds, not releases.

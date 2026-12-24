@@ -79,7 +79,7 @@ inline UpdateInfo ParseReleaseResponse(unsigned status, std::string_view respons
   if (info.status != UpdateStatus::UpdateAvailable) return info;
   info.releaseNotes = root[L"body"].asString();
   for (const auto& asset : root[L"assets"].items()) {
-    if (asset[L"name"].asString() != L"Chatter.exe" || asset[L"state"].asString() != L"uploaded") continue;
+    if (asset[L"name"].asString() != L"Bindly.exe" || asset[L"state"].asString() != L"uploaded") continue;
     const std::wstring digest = asset[L"digest"].asString();
     const double size = asset[L"size"].asDouble();
     if (digest.size() != 71 || !digest.starts_with(L"sha256:") ||

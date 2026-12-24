@@ -29,7 +29,7 @@ bool WaitForPreviousVersion(const std::wstring& commandLine) {
 
 bool StartupRequested(const std::wstring& commandLine) {
   int count = 0;
-  const std::wstring full = L"Chatter.exe " + commandLine;
+  const std::wstring full = L"Bindly.exe " + commandLine;
   auto args = CommandLineToArgvW(full.c_str(), &count);
   if (!args) return false;
   bool minimized = false;
@@ -133,6 +133,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
   window_->RestoreUsageConsent();
+  window_->MoveStartupEntry();
   if (restoredBackup || !config_.lastError().empty())
     window_->Toast(restoredBackup ? L"Settings recovered from validated backup; original preserved." :
                    config_.lastError(), ui::ToastKind::Warning);
@@ -247,7 +248,7 @@ void App::FinishUpdate() {
   }
   const std::wstring exe = ExecutablePath();
   if (!net::UpdateChecker::SwapExecutable(exe)) {
-    updateChecker_.InstallFailed(L"Windows did not allow Chatter.exe to be replaced. Your current version still works.");
+    updateChecker_.InstallFailed(L"Windows did not allow the program file to be replaced. Your current version still works.");
     return;
   }
   std::wstring command = L"\"" + exe + L"\" " + kUpdatedArgument + std::to_wstring(GetCurrentProcessId());

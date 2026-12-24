@@ -17,7 +17,7 @@ static std::string Release(const std::string& asset) {
 }
 
 static std::string Asset(const std::string& digest, const char* size = "5", const char* state = "uploaded") {
-  return R"({"name":"Chatter.exe","state":")" + std::string(state) + R"(","size":)" + size +
+  return R"({"name":"Bindly.exe","state":")" + std::string(state) + R"(","size":)" + size +
          R"(,"digest":")" + digest + "\"}";
 }
 

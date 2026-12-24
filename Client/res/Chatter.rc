@@ -29,8 +29,8 @@ BEGIN
             VALUE "CompanyName", "Bindly\0"
             VALUE "FileDescription", "Bindly - Quick Chat Companion\0"
             VALUE "FileVersion", BINDLY_VERSION_STRING ".0\0"
-            VALUE "InternalName", "Chatter\0"
-            VALUE "OriginalFilename", "Chatter.exe\0"
+            VALUE "InternalName", "Bindly\0"
+            VALUE "OriginalFilename", "Bindly.exe\0"
             VALUE "ProductName", "Bindly\0"
             VALUE "ProductVersion", BINDLY_VERSION_STRING "\0"
         END

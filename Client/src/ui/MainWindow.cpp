@@ -117,6 +117,17 @@ ComPtr<ID2D1SvgDocument> LoadLogo(HINSTANCE instance, ID2D1DeviceContext5* conte
 
 std::wstring StartupCommand() { return L"\"" + ExecutablePath() + L"\" --startup"; }
 
+std::wstring StartupEntry() {
+  DWORD type = 0, bytes = 0;
+  if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, &type, nullptr, &bytes) != ERROR_SUCCESS ||
+      bytes < sizeof(wchar_t) || bytes > 65536) return {};
+  std::wstring value(bytes / sizeof(wchar_t), L'\0');
+  if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, &type, value.data(), &bytes) != ERROR_SUCCESS)
+    return {};
+  value.resize(wcsnlen(value.c_str(), value.size()));
+  return value;
+}
+
 // Neither usage consent nor imported artwork should roam with settings or backups.
 std::wstring LocalDirectory() {
   PWSTR local = nullptr;
@@ -448,16 +459,16 @@ void MainWindow::ApplyStartWithWindows(bool enabled) {
   if (result != ERROR_SUCCESS) Toast(L"Windows startup setting could not be changed for this user.", ToastKind::Error);
   ConfigChanged(false);
 }
-bool MainWindow::startWithWindowsActive() const {
-  DWORD type = 0, bytes = 0;
-  if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, &type, nullptr, &bytes) != ERROR_SUCCESS)
-    return false;
-  if (bytes < sizeof(wchar_t) || bytes > 65536) return false;
-  std::wstring value(bytes / sizeof(wchar_t), L'\0');
-  if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, &type, value.data(), &bytes) != ERROR_SUCCESS)
-    return false;
-  value.resize(wcsnlen(value.c_str(), value.size()));
-  return value == StartupCommand();
+bool MainWindow::startWithWindowsActive() const { return StartupEntry() == StartupCommand(); }
+
+void MainWindow::MoveStartupEntry() {
+  const std::wstring entry = StartupEntry(), exe = ExecutablePath();
+  const size_t end = entry.find(L'"', 1);
+  if (entry == StartupCommand() || !entry.starts_with(L'"') || end == entry.npos) return;
+  // Releases before 1.6.0 were named Chatter.exe. Leave a working copy in another folder alone.
+  const std::wstring registered = entry.substr(1, end - 1);
+  const std::wstring formerName = exe.substr(0, exe.find_last_of(L'\\') + 1) + L"Chatter.exe";
+  if (!FileExists(registered) || _wcsicmp(registered.c_str(), formerName.c_str()) == 0) ApplyStartWithWindows(true);
 }
 
 void MainWindow::BeginControllerEditor(std::function<void(bool, Hotkey)> done, Hotkey initial) {

@@ -48,13 +48,13 @@ jobs:
       - name: Check version and launch on a clean profile
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { '' }
-          ./Client/tools/verify-release.ps1 -Executable package/Chatter.exe -Tag $tag -Launch
+          ./Client/tools/verify-release.ps1 -Executable package/Bindly.exe -Tag $tag -Launch
       - name: Run release tests with assertions enabled
         run: ctest --test-dir build --output-on-failure --no-tests=error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unsigned-windows-x64
-          path: package/Chatter.exe
+          path: package/Bindly.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -83,14 +83,14 @@ jobs:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\package\Chatter.exe
+          files: ${{ github.workspace }}\package\Bindly.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: signed-windows-x64
-          path: package/Chatter.exe
+          path: package/Bindly.exe
           if-no-files-found: error
 
   publish:
@@ -109,11 +109,11 @@ jobs:
           path: package
       - name: Require trusted Authenticode and checksum the signed binary
         run: |
-          ./Client/tools/verify-release.ps1 -Executable package/Chatter.exe -Tag $env:GITHUB_REF_NAME -RequireSignature
-          $sha = (Get-FileHash package/Chatter.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -Path package/Chatter.exe.sha256 -Value "$sha  Chatter.exe" -Encoding ascii
+          ./Client/tools/verify-release.ps1 -Executable package/Bindly.exe -Tag $env:GITHUB_REF_NAME -RequireSignature
+          $sha = (Get-FileHash package/Bindly.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path package/Bindly.exe.sha256 -Value "$sha  Bindly.exe" -Encoding ascii
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME --verify-tag --repo $env:GITHUB_REPOSITORY --title "Bindly $env:GITHUB_REF_NAME" --notes-file RELEASE.md package/Chatter.exe package/Chatter.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt
+          gh release create $env:GITHUB_REF_NAME --verify-tag --repo $env:GITHUB_REPOSITORY --title "Bindly $env:GITHUB_REF_NAME" --notes-file RELEASE.md package/Bindly.exe package/Bindly.exe.sha256 LICENSE THIRD-PARTY-NOTICES.txt

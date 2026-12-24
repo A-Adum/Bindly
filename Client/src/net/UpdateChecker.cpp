@@ -141,11 +141,11 @@ std::wstring UpdateChecker::Download(const UpdateInfo& release, const std::wstri
   std::unique_ptr<void, decltype(&CloseHandle)> file(nullptr, CloseHandle);
   const HANDLE created = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (created == INVALID_HANDLE_VALUE)
-    return L"Bindly cannot write to its own folder. Move Chatter.exe to a normal folder, or download the update yourself.";
+    return L"Bindly cannot write to its own folder. Move it to a normal folder, or download the update yourself.";
   file.reset(created);
 
   // The address comes from the validated version, never from the release response.
-  const std::wstring url = std::wstring(RepositoryUrl()) + L"/releases/download/v" + release.latestVersion + L"/Chatter.exe";
+  const std::wstring url = std::wstring(RepositoryUrl()) + L"/releases/download/v" + release.latestVersion + L"/Bindly.exe";
   InternetHandle session(InternetOpenW(kUserAgent, INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0), InternetCloseHandle);
   if (!session) return L"Unable to initialize network subsystem.";
   DWORD timeoutMs = 10000;
@@ -212,6 +212,7 @@ bool UpdateChecker::RestoreExecutable(const std::wstring& exe) {
 std::wstring_view UpdateChecker::GetReleaseNotes(const UpdateInfo& info) {
   if (!info.releaseNotes.empty()) return info.releaseNotes;
   return L"Bindly " BINDLY_VERSION_STRING L" release notes\n\n"
+         L"• The app file is now named Bindly.exe. You can delete the old Chatter.exe.\n"
          L"• Update Bindly from the sidebar with one click. Your settings stay.\n"
          L"• Every download is checked against GitHub's checksum before it is installed.\n"
          L"• Updating waits for chats in progress and stays out of the way of your game.";
