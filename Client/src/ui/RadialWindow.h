@@ -4,6 +4,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -46,6 +47,13 @@ class RadialWindow {
   void Paint();
   void EnsureResources();
   void DiscardResources();
+  // How the wheel leaves the screen. By then the interaction is over: IsOpen() is false,
+  // the message is already queued and the window lets clicks through.
+  enum class Exit { None, Cancel, Sent, Blocked };
+  void BeginExit(Exit exit, std::wstring reason = {});
+  void FinishExit();
+  void SetOpacity(float opacity);
+  void SetClickThrough(bool on);
   // Pointer position -> sector, used only for mouse interaction with the overlay.
   int  SectorFromPointer(float x, float y) const;
   // Applies the settings/profile-resolved tuning to the selector. Cheap; called on Show.
@@ -96,6 +104,24 @@ class RadialWindow {
   CooldownInfo                 globalCooldown_{};
   bool                         showCooldowns_ = true;
   bool                         rumbleEnabled_ = false;
+  // ---- motion (presentation only; times are NowMs()) ----
+  bool                         motion_ = true;
+  bool                         moving_ = false;       // the motion timer is running
+  Exit                         exit_ = Exit::None;
+  std::wstring                 exitReason_;
+  double                       openedAt_ = 0;
+  double                       exitAt_ = 0;
+  double                       hubAt_ = 0;            // hub text last changed
+  double                       pageAt_ = 0;           // wheel last flipped
+  double                       paintedAt_ = 0;
+  float                        pageDirection_ = 1.0f;
+  float                        opacity_ = 0.0f;       // currently applied to the window
+  float                        opacityFrom_ = 0.0f;   // where the current phase started
+  float                        zoom_ = 1.0f;
+  float                        zoomFrom_ = 1.0f;
+  std::array<float, kRadialSectorCount> glow_{};
+  // Frozen on close, so a send does not flip its own sector to "cooldown" on the way out.
+  std::array<SectorStatus, kRadialSectorCount> status_{};
 };
 
 }  // namespace chatter::ui

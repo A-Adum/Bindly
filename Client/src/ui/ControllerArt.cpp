@@ -281,12 +281,13 @@ struct ControllerArt::Resources {
   ControllerColors palette{};
   Tones tones[FinishCount]{};
 
-  void ApplyTexture(bool ps, const ControllerTexture& texture) {
-    if (texture.revision == imageRevisions[ps]) return;
+  bool ApplyTexture(bool ps, const ControllerTexture& texture) {
     auto& image = images[ps];
+    // A freshly decoded texture can have revision zero, just like an empty cache.
+    if (texture.revision == imageRevisions[ps] && bool(image) == bool(texture.pixels)) return true;
     image.reset();
     imageRevisions[ps] = texture.revision;
-    if (!texture.pixels) return;
+    if (!texture.pixels) return true;
 
     // Bitmap brushes are target-bound. Upload once, then let the same shell
     // geometry that paints the factory finish clip a centered cover crop.
@@ -294,10 +295,11 @@ struct ControllerArt::Resources {
     ComPtr<ID2D1Bitmap> bitmap;
     if (FAILED(rt->CreateBitmap({texture.width, texture.height}, texture.pixels.get(), 4 * texture.width,
                                 D2D1::BitmapProperties(format, 96, 96), bitmap.put())) ||
-        FAILED(rt->CreateBitmapBrush(bitmap.get(), image.put()))) return;
+        FAILED(rt->CreateBitmapBrush(bitmap.get(), image.put()))) return false;
     const float scale = std::max(444.0f / texture.width, 240.0f / texture.height);
     image->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
         D2D1::Matrix3x2F::Translation(230 - texture.width * scale / 2, 173 - texture.height * scale / 2));
+    return true;
   }
 
   bool ApplyColors(const ControllerColors& next) {
@@ -583,8 +585,7 @@ bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F 
   }
   const bool ps = style == 1;
   auto* shell = ps ? resources_->dual.get() : resources_->xbox.get();
-  resources_->ApplyTexture(ps, texture);
-  if (!resources_->ApplyColors(colors) ||
+  if (!resources_->ApplyTexture(ps, texture) || !resources_->ApplyColors(colors) ||
       (!resources_->images[ps] && !resources_->prints[ps].Prepare(shell, colors.design))) {
     resources_.reset();
     return false;

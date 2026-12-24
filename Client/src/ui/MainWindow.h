@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "ui/CommunityPage.h"
 #include "ui/ControllerOverlay.h"
 #include "ui/ControllerTextures.h"
 #include "ui/Host.h"
@@ -69,7 +70,7 @@ class MainWindow : public IAppHost {
   bool   PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
                   std::wstring* out, FileKind kind) override;
   ControllerTextures& controllerTextures() override { return textures_; }
-  void   BrowseCommunity() override;
+  void   BrowseCommunity(bool skins) override;
   void   SetUsageConsent(bool enabled) override;
   void   ApplyStartWithWindows(bool enabled) override;
   bool   startWithWindowsActive() const override;
@@ -118,6 +119,7 @@ class MainWindow : public IAppHost {
   DashboardPage  dashboard_;
   QuickChatsPage quickChats_;
   ProfilesPage   profiles_;
+  CommunityPage  community_;
   AccountPage    account_;
   SettingsPage   settings_;
   CalibrationPage calibration_;

@@ -2,6 +2,21 @@
 #include "core/StringUtil.h"
 #include <algorithm>
 namespace chatter {
+#ifndef BINDLY_INPUT_TEST
+namespace input_api {
+  HKL Layout(HWND target) {
+    return GetKeyboardLayout(target ? GetWindowThreadProcessId(target, nullptr) : 0);
+  }
+  bool Foreground(HWND target) { return IsWindow(target) && GetForegroundWindow() == target; }
+  bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+  bool CapsLock() { return (GetKeyState(VK_CAPITAL) & 1) != 0; }
+  UINT Scan(UINT vk, HKL layout) { return MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout); }
+  SHORT Map(wchar_t ch, HKL layout) { return VkKeyScanExW(ch, layout); }
+  uint64_t Now() { return GetTickCount64(); }
+  void Pause(DWORD ms) { Sleep(ms); }
+  UINT Send(UINT count, INPUT* events) { return SendInput(count, events, sizeof(INPUT)); }
+}
+#endif
 namespace {
 constexpr ULONG_PTR kInputTag = 0x43485452;
 bool SameKey(const INPUT& a, const INPUT& b) {
@@ -14,21 +29,24 @@ void InputSender::SetTarget(HWND target, const std::atomic<bool>* cancel) {
   ReleaseHeldModifiers();
   target_ = target;
   cancel_ = cancel;
-  layout_ = GetKeyboardLayout(GetWindowThreadProcessId(target, nullptr));
+  layout_ = input_api::Layout(target);
+  modifierWaitMs_ = 0;
+  usedUnicode_ = false;
+  if (!heldCount_) ClearError();
 }
 bool InputSender::Safe() const {
-  return target_ && IsWindow(target_) && GetForegroundWindow() == target_ &&
+  return target_ && input_api::Foreground(target_) &&
       (!cancel_ || !cancel_->load(std::memory_order_acquire));
 }
 bool InputSender::PhysicalModifiersDown() {
   for (int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
-    if (GetAsyncKeyState(key) & 0x8000) return true;
+    if (input_api::Down(key)) return true;
   return false;
 }
 static INPUT Key(uint32_t vk, bool up, HKL layout) {
   INPUT i{}; i.type = INPUT_KEYBOARD;
   i.ki.wVk = static_cast<WORD>(vk);
-  UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout);
+  UINT scan = input_api::Scan(vk, layout);
   i.ki.wScan = static_cast<WORD>(scan & 0xFF);
   i.ki.dwFlags = KEYEVENTF_SCANCODE | (up ? KEYEVENTF_KEYUP : 0);
   // Some layouts return bare keypad scan codes for the navigation cluster even
@@ -57,26 +75,42 @@ INPUT MappingInput(uint32_t vk, bool down, HKL layout) {
   return event;
 }
 
-bool InputSender::Dispatch(INPUT* events, UINT count) {
-  if (!Safe()) {
-    lastError_ = Fmt(L"Input aborted: Safe() failed (target=%p, isWin=%d, fg=%p, cancel=%d)",
-                     target_, target_ && IsWindow(target_), GetForegroundWindow(),
-                     cancel_ ? cancel_->load(std::memory_order_acquire) : 0);
+bool InputSender::Dispatch(INPUT* events, UINT count, int tapKey) {
+  if (heldCount_) {
+    lastError_ = L"Input aborted: outstanding synthetic key-up cleanup";
     return false;
   }
-  if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
-    uint64_t waitUntil = GetTickCount64() + 60;
-    while ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) {
-      Sleep(4);
-      if (GetTickCount64() >= waitUntil) {
-        lastError_ = L"Input aborted: Ctrl or Alt is physically held";
-        return false;
-      }
+  // A modifier can appear after the opener, even mid-message. Wait for
+  // release instead of synthesizing any key-up for a user's held modifier.
+  constexpr unsigned graceMs = 300;
+  uint64_t start = 0;
+  unsigned elapsed = 0;
+  for (;;) {
+    // A balanced tap would also release the player's key if already held.
+    const bool modifier = PhysicalModifiersDown();
+    const bool blocked = modifier || (tapKey && input_api::Down(tapKey));
+    if (!Safe()) {
+      outcome_ = Outcome::Unsafe;
+      lastError_ = L"Input aborted: target lost focus or send cancelled";
+      return false;
     }
+    if (!blocked) break;
+    if (elapsed >= graceMs) {
+      if (modifier) outcome_ = Outcome::ModifierBlocked;
+      lastError_ = modifier ? L"Input aborted: keyboard modifier still held"
+                            : L"Input aborted: requested keyboard key still held";
+      return false;
+    }
+    if (!elapsed) start = input_api::Now();
+    input_api::Pause(std::min(4u, graceMs - elapsed));
+    const unsigned waited = static_cast<unsigned>(input_api::Now() - start);
+    if (modifier) modifierWaitMs_ += waited - elapsed;
+    elapsed = waited;
   }
   SetLastError(ERROR_SUCCESS);
-  UINT sent = SendInput(count, events, sizeof(INPUT));
-  DWORD error = GetLastError();
+  const UINT sent = input_api::Send(count, events);
+  if (sent == count) return true;  // All batches are balanced.
+  const DWORD error = GetLastError();
   // Account for partially accepted batches; only release keys we actually pressed.
   for (UINT n = 0; n < sent; ++n) {
     if (!(events[n].ki.dwFlags & KEYEVENTF_KEYUP)) {
@@ -87,14 +121,12 @@ bool InputSender::Dispatch(INPUT* events, UINT count) {
       }
     }
   }
-  if (sent != count) {
-    ++errorCount_;
-    lastError_ = Fmt(L"SendInput accepted %u/%u events (Windows error %lu). Check elevation/UIPI.",
-                     sent, count, error);
-    ReleaseHeldModifiers();
-    return false;
-  }
-  return true;
+  ++errorCount_;
+  lastError_ = Fmt(L"SendInput accepted %u/%u events (Windows error %lu). Check elevation/UIPI.",
+                   sent, count, error);
+  if (!sent) outcome_ = Outcome::Rejected;
+  ReleaseHeldModifiers();
+  return false;
 }
 void InputSender::ReleaseHeldModifiers() {
   // Key-ups are the sole permitted cleanup after focus loss. No printable key-down,
@@ -105,11 +137,20 @@ void InputSender::ReleaseHeldModifiers() {
   for (UINT j = 0; j < count; ++j) {
     release[j] = held_[count - j - 1]; release[j].ki.dwFlags |= KEYEVENTF_KEYUP;
   }
-  UINT sent = SendInput(count, release, sizeof(INPUT));
+  SetLastError(ERROR_SUCCESS);
+  const UINT sent = input_api::Send(count, release);
+  const DWORD error = GetLastError();
   heldCount_ -= sent;
-  if (heldCount_) { ++errorCount_; lastError_ = L"Windows refused input cleanup key-up events"; }
+  if (heldCount_) {
+    ++errorCount_;
+    if (outcome_ != Outcome::CleanupFailed) {
+      outcome_ = Outcome::CleanupFailed;
+      lastError_ += Fmt(L" Cleanup accepted %u/%u key-ups (Windows error %lu).", sent, count, error);
+    }
+  }
 }
 bool InputSender::TapKey(uint32_t vk, uint32_t mods) {
+  outcome_ = Outcome::Other;
   if (!vk || vk > 255 || vk == VK_LBUTTON || vk == VK_RBUTTON ||
       vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2) {
     lastError_ = L"Chat opener must be a keyboard key"; return false;
@@ -120,7 +161,7 @@ bool InputSender::TapKey(uint32_t vk, uint32_t mods) {
   for (int j = 0; j < 4; ++j) if (mods & bits[j]) events[n++] = Key(keys[j], false, layout_);
   events[n++] = Key(vk, false, layout_); events[n++] = Key(vk, true, layout_);
   for (int j = 3; j >= 0; --j) if (mods & bits[j]) events[n++] = Key(keys[j], true, layout_);
-  return Dispatch(events, n);
+  return Dispatch(events, n, static_cast<int>(vk));
 }
 bool InputSender::Unicode(const wchar_t* units, UINT count) {
   INPUT events[4]{};
@@ -134,10 +175,12 @@ bool InputSender::Unicode(const wchar_t* units, UINT count) {
   return Dispatch(events, count * 2);
 }
 bool InputSender::LayoutCanType(wchar_t ch) {
-  SHORT mapped = VkKeyScanExW(ch, GetKeyboardLayout(0));
+  SHORT mapped = input_api::Map(ch, input_api::Layout(nullptr));
   return mapped != -1 && (HIBYTE(mapped) & ~1) == 0;
 }
 size_t InputSender::TypeCodePoint(std::wstring_view text, size_t index) {
+  outcome_ = Outcome::Other;
+  usedUnicode_ = false;
   if (index >= text.size()) return 0;
   wchar_t ch = text[index];
   size_t count = CharLengthAt(text, index);
@@ -147,13 +190,14 @@ size_t InputSender::TypeCodePoint(std::wstring_view text, size_t index) {
   }
   // Never manufacture AltGr/Ctrl/Alt shortcuts for text. Unicode handles these
   // characters and all supplementary code points without keyboard-layout assumptions.
-  if (count == 1 && mode_ != TypingMode::Unicode && !(GetKeyState(VK_CAPITAL) & 1)) {
-    SHORT mapped = VkKeyScanExW(ch, layout_);
+  if (count == 1 && mode_ != TypingMode::Unicode && !input_api::CapsLock()) {
+    SHORT mapped = input_api::Map(ch, layout_);
     if (mapped != -1 && (HIBYTE(mapped) & ~1) == 0) {
       uint32_t mods = (HIBYTE(mapped) & 1) ? Mod::Shift : Mod::None;
-      if (TapKey(LOBYTE(mapped), mods)) return count;
+      return TapKey(LOBYTE(mapped), mods) ? count : 0;
     }
   }
+  usedUnicode_ = true;
   return Unicode(text.data() + index, static_cast<UINT>(count)) ? count : 0;
 }
 }

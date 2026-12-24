@@ -17,6 +17,12 @@ namespace {
 constexpr COLORREF kKeyColor = RGB(12, 14, 18);
 constexpr UINT_PTR kInputTimer = 101;
 constexpr UINT_PTR kPreviewTimer = 102;
+constexpr UINT_PTR kMotionTimer = 103;
+
+constexpr double kOpenMs = 150;
+constexpr double kCancelMs = 140;
+constexpr double kSentMs = 430;
+constexpr double kBlockedMs = 900;
 
 // D-pad fallback: the wheel has always been steerable without the analog stick, and a
 // diagonal press has to resolve to the diagonal sector rather than to whichever cardinal
@@ -61,7 +67,7 @@ bool RadialWindow::Create(HINSTANCE instance) {
 
   if (!hwnd_) return false;
 
-  SetLayeredWindowAttributes(hwnd_, kKeyColor, 250, LWA_COLORKEY | LWA_ALPHA);
+  SetOpacity(0);
   EnsureResources();
   return true;
 }
@@ -70,6 +76,7 @@ void RadialWindow::Destroy() {
   if (hwnd_) {
     KillTimer(hwnd_, kInputTimer);
     KillTimer(hwnd_, kPreviewTimer);
+    KillTimer(hwnd_, kMotionTimer);
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -131,6 +138,8 @@ void RadialWindow::DiscardResources() {
 void RadialWindow::NextPage() {
   if (totalPages_ <= 1) return;
   currentPage_ = (currentPage_ + 1) % totalPages_;
+  pageAt_ = NowMs();
+  pageDirection_ = 1;
   // The highlighted sector now belongs to a different slot, so the locked preview no
   // longer describes what a release would send.
   OnSectorChanged(selectedSegment_, selectedSegment_);
@@ -141,6 +150,8 @@ void RadialWindow::NextPage() {
 void RadialWindow::PrevPage() {
   if (totalPages_ <= 1) return;
   currentPage_ = (currentPage_ + totalPages_ - 1) % totalPages_;
+  pageAt_ = NowMs();
+  pageDirection_ = -1;
   OnSectorChanged(selectedSegment_, selectedSegment_);
   if (rumbleEnabled_) app_.hotkeys().RumbleGamepad(RumbleEvent::WheelChange);
   InvalidateRect(hwnd_, nullptr, FALSE);
@@ -203,6 +214,7 @@ void RadialWindow::OnSectorChanged(int previous, int current) {
   if (previewSlotId_ != 0) app_.chat().ReleasePreview(previewSlotId_);
   previewSlotId_ = 0;
   preview_ = {};
+  hubAt_ = NowMs();
 
   const auto* slot = SlotAt(current);
   if (slot && slot->enabled && slot->hasMessage()) {
@@ -240,6 +252,15 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   app_.chat().ReleaseAllPreviews();
   previewSlotId_ = 0;
   preview_ = {};
+
+  // Reopening during an exit picks up from the opacity already on screen.
+  motion_ = MotionEnabled();
+  exit_ = Exit::None;
+  openedAt_ = NowMs();
+  hubAt_ = pageAt_ = 0;
+  opacityFrom_ = opacity_;
+  glow_.fill(0);
+  SetClickThrough(false);
 
   // Size and placement can be overridden per profile.
   const float scale = std::clamp(ResolveRadialScalePercent(s, profile), 60, 200) / 100.0f;
@@ -324,13 +345,45 @@ void RadialWindow::Hide() {
   visible_ = false;
   KillTimer(hwnd_, kInputTimer);
   KillTimer(hwnd_, kPreviewTimer);
-  ShowWindow(hwnd_, SW_HIDE);
   // Nothing was sent, so no lock may survive into the next interaction.
   app_.chat().ReleaseAllPreviews();
   previewSlotId_ = 0;
-  preview_ = {};
   selector_.Reset();
   app_.hotkeys().ClearRadialOwner();
+  BeginExit(Exit::Cancel);
+}
+
+void RadialWindow::SetOpacity(float opacity) {
+  opacity_ = opacity;
+  SetLayeredWindowAttributes(hwnd_, kKeyColor, static_cast<BYTE>(250 * Clamp01(opacity) + 0.5f),
+                             LWA_COLORKEY | LWA_ALPHA);
+}
+
+void RadialWindow::SetClickThrough(bool on) {
+  const LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+  const LONG_PTR wanted = on ? style | WS_EX_TRANSPARENT : style & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+  if (wanted != style) SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, wanted);
+}
+
+void RadialWindow::BeginExit(Exit exit, std::wstring reason) {
+  if (!motion_) { FinishExit(); return; }
+  exit_ = exit;
+  exitReason_ = std::move(reason);
+  exitAt_ = NowMs();
+  opacityFrom_ = opacity_;
+  zoomFrom_ = zoom_;
+  SetClickThrough(true);
+  if (!moving_) moving_ = SetTimer(hwnd_, kMotionTimer, 10, nullptr) != 0;
+  if (!moving_) { FinishExit(); return; }  // never leave a wheel stuck on screen
+  InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void RadialWindow::FinishExit() {
+  exit_ = Exit::None;
+  if (moving_) { KillTimer(hwnd_, kMotionTimer); moving_ = false; }
+  ShowWindow(hwnd_, SW_HIDE);
+  SetOpacity(0);
+  preview_ = {};
 }
 
 int RadialWindow::SectorFromPointer(float x, float y) const {
@@ -425,7 +478,7 @@ void RadialWindow::CloseAndTrigger() {
   // Resolve the slot before Hide(), which tears down the preview lock bookkeeping.
   const auto* slot = SlotAt(choice);
   const uint32_t slotId = (slot && slot->enabled && slot->hasMessage()) ? slot->id : 0;
-  // Hand the lock to Trigger() rather than letting Hide() drop it: the whole point is
+  // Hand the lock to Trigger() rather than dropping it here: the whole point is
   // that the line the user read in the hub is the line that gets typed.
   const uint32_t locked = previewSlotId_;
   previewSlotId_ = 0;
@@ -433,12 +486,19 @@ void RadialWindow::CloseAndTrigger() {
   visible_ = false;
   KillTimer(hwnd_, kInputTimer);
   KillTimer(hwnd_, kPreviewTimer);
-  ShowWindow(hwnd_, SW_HIDE);
   selector_.Reset();
   app_.hotkeys().ClearRadialOwner();
 
+  // The message is queued before anything animates, so motion never delays a send.
+  Exit exit = Exit::Cancel;
+  std::wstring reason;
   if (!preview && slotId != 0) {
     const auto result = app_.chat().Trigger(slotId, TriggerSource::Radial);
+    exit = result.accepted ? Exit::Sent : Exit::Blocked;
+    if (!result.accepted) {
+      reason = result.cooldownRemainingMs > 0 ? L"On cooldown for " + FormatCooldown(result.cooldownRemainingMs)
+                                              : std::wstring(BlockReasonText(result.reason));
+    }
     // Confirm feedback only once the message is genuinely on its way; a refused
     // activation must not feel like a success.
     if (result.accepted && rumbleEnabled_) app_.hotkeys().RumbleGamepad(RumbleEvent::Confirm);
@@ -447,29 +507,74 @@ void RadialWindow::CloseAndTrigger() {
   }
   // Any lock for a sector the user passed through but did not send.
   app_.chat().ReleaseAllPreviews();
-  preview_ = {};
+  BeginExit(exit, std::move(reason));
 }
 
 void RadialWindow::Paint() {
   // A previous frame may have discarded the device; rebuild before bailing out, or the
   // overlay would stay blank for the rest of the session.
+  if (!visible_ && exit_ == Exit::None) return;
   if (!rt_) EnsureResources();
   if (!rt_) return;
+
+  const double now = NowMs();
+  const float step = static_cast<float>(std::min(now - paintedAt_, moving_ ? 50.0 : 16.0));
+  paintedAt_ = now;
+  // The first frame counts as one step in, so opening never shows a blank frame.
+  const float open = motion_ ? EaseOut(Progress(now + 16, openedAt_, kOpenMs)) : 1.0f;
+  const float hubIn = motion_ ? EaseOut(Progress(now + 16, hubAt_, 130)) : 1.0f;
+  const float pageIn = motion_ ? EaseOut(Progress(now + 16, pageAt_, 170)) : 1.0f;
+  const double leaving = now - exitAt_;
+  float opacity = std::max(opacityFrom_, open), flash = 0, shake = 0;
+  zoom_ = 0.9f + 0.1f * open;
+  switch (exit_) {
+    case Exit::None: break;
+    case Exit::Cancel: {
+      const float t = Smooth(Progress(now, exitAt_, kCancelMs));
+      opacity = opacityFrom_ * (1 - t);
+      zoom_ = zoomFrom_ - 0.06f * t;
+      break;
+    }
+    // A flick can send before the wheel has finished opening, so these two complete the
+    // entrance first instead of jumping to full size.
+    case Exit::Sent: {
+      const float in = EaseOut(Progress(now, exitAt_, 70));
+      const float out = Smooth(Progress(now, exitAt_ + 210, kSentMs - 210));
+      opacity = Lerp(opacityFrom_, 1, in) * (1 - out);
+      zoom_ = Lerp(zoomFrom_, 1, in) + 0.05f * out;
+      flash = EaseOut(Progress(now, exitAt_, 80)) * (1 - Smooth(Progress(now, exitAt_ + 100, 260)));
+      break;
+    }
+    case Exit::Blocked: {
+      const float in = EaseOut(Progress(now, exitAt_, 70));
+      opacity = Lerp(opacityFrom_, 1, in) * (1 - Smooth(Progress(now, exitAt_ + kBlockedMs - 200, 200)));
+      zoom_ = Lerp(zoomFrom_, 1, in);
+      shake = 8.0f * static_cast<float>(std::sin(leaving / 26.0) * std::exp(-leaving / 110.0));
+      break;
+    }
+  }
 
   rt_->BeginDraw();
   // Clear with key color -> 100% transparent through Windows colorkey
   rt_->Clear(D2D1::ColorF(12.0f / 255.0f, 14.0f / 255.0f, 18.0f / 255.0f, 1.0f));
 
   // Draw in a fixed coordinate space. Geometry, type and the mouse distances scale together.
-  rt_->SetTransform(D2D1::Matrix3x2F::Scale(currentScale_, currentScale_));
   constexpr float center = 270, radius = 240;
+  rt_->SetTransform(D2D1::Matrix3x2F::Scale(zoom_, zoom_, D2D1::Point2F(center, center)) *
+                    D2D1::Matrix3x2F::Translation(shake, 0) *
+                    D2D1::Matrix3x2F::Scale(currentScale_, currentScale_));
   WheelArt::Sectors segments{};
-  std::array<SectorStatus, kRadialSectorCount> status{};
+  auto& status = status_;
+  bool settling = false;
   for (size_t i = 0; i < segments.size(); ++i) {
-    status[i] = StatusFor(static_cast<int>(i));
+    if (visible_) status[i] = StatusFor(static_cast<int>(i));
     const auto state = status[i].state;
+    const float target = status[i].selected ? 1.0f : 0.0f;
+    glow_[i] = motion_ ? Approach(glow_[i], target, step / 90) : target;
+    settling |= glow_[i] != target;
     segments[i] = {state != SectorState::Empty, state == SectorState::Available,
-                   status[i].selected, state == SectorState::Cooldown};
+                   status[i].selected, state == SectorState::Cooldown, Smooth(glow_[i]),
+                   status[i].selected ? flash : 0.0f};
   }
   if (!formatTitle_ || !formatBody_ || !formatSmall_ || !formatHint_ ||
       !art_.Draw(rt_.get(), center, center, radius, segments)) {
@@ -478,9 +583,18 @@ void RadialWindow::Paint() {
     DiscardResources();
     return;
   }
+  if (exit_ == Exit::Sent) {
+    // A ring runs from the hub out to the rim as the message goes.
+    const float t = EaseOut(Progress(now, exitAt_, 320));
+    const auto ring = D2D1::Ellipse(D2D1::Point2F(center, center), Lerp(100, 236, t), Lerp(100, 236, t));
+    rt_->DrawEllipse(ring, art_.Brush(WithAlpha(theme::kAccentText, 0.85f * (1 - t))), 3);
+  }
+  // Text fades and slides with whichever part of the wheel just changed.
+  float textAlpha = 0.15f + 0.85f * pageIn, slideX = 22 * pageDirection_ * (1 - pageIn), slideY = 0;
   auto label = [&](float x, float y, float w, float h, std::wstring_view value,
                    IDWriteTextFormat* format, D2D1_COLOR_F color) {
     if (value.empty()) return;
+    x += slideX; y += slideY; color.a *= textAlpha;
     const auto box = D2D1::RectF(x - w/2, y - h/2, x + w/2, y + h/2);
     rt_->DrawTextW(value.data(), static_cast<UINT32>(value.size()), format, box,
                    art_.Brush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -515,7 +629,25 @@ void RadialWindow::Paint() {
   const auto* wheel = CurrentWheel();
   const auto* slot = SlotAt(selectedSegment_);
   const std::wstring_view name = wheel && !wheel->name.empty() ? std::wstring_view(wheel->name) : L"Quick chat";
-  if (slot && !previewMode_) {
+  textAlpha = 0.3f + 0.7f * hubIn;
+  slideY = 5 * (1 - hubIn);
+  if (slot && exit_ == Exit::Sent) {
+    // The tick draws itself: a short stroke down, then the long one up.
+    const float t = EaseOut(Progress(now, exitAt_, 200));
+    const auto a = D2D1::Point2F(center-15, center-52), b = D2D1::Point2F(center-4, center-41),
+               c = D2D1::Point2F(center+17, center-64);
+    const float down = Clamp01(t / 0.35f), up = Clamp01((t - 0.35f) / 0.65f);
+    auto* ink = art_.Brush(theme::kSuccess);
+    rt_->DrawLine(a, D2D1::Point2F(Lerp(a.x, b.x, down), Lerp(a.y, b.y, down)), ink, 4);
+    if (up > 0) rt_->DrawLine(b, D2D1::Point2F(Lerp(b.x, c.x, up), Lerp(b.y, c.y, up)), ink, 4);
+    label(center, center-5, 174, 68, preview_.valid ? preview_.text : slot->primaryMessage(),
+          formatBody_.get(), theme::kText);
+    label(center, center+47, 158, 22, app_.chat().testMode() ? L"Simulating" : L"Sending",
+          formatHint_.get(), theme::kSuccess);
+  } else if (slot && exit_ == Exit::Blocked) {
+    label(center, center-46, 156, 24, L"Not sent", formatTitle_.get(), theme::kWarning);
+    label(center, center+6, 170, 68, exitReason_, formatBody_.get(), theme::kText);
+  } else if (slot && !previewMode_) {
     const auto& state = status[static_cast<size_t>(selectedSegment_)];
     label(center, center-56, 146, 22, ChannelDisplayName(slot->channel), formatSmall_.get(), theme::kAccentText);
     // Use the locked variant, never a second roll or a fallback from a different rule.
@@ -562,6 +694,11 @@ void RadialWindow::Paint() {
   if (hr == D2DERR_RECREATE_TARGET) {
     DiscardResources();
   }
+  // After the frame lands, so a fresh opacity never reveals the previous picture.
+  if (opacity != opacity_) SetOpacity(opacity);
+  const bool moving = exit_ != Exit::None || open < 1 || hubIn < 1 || pageIn < 1 || settling;
+  if (moving && !moving_) moving_ = SetTimer(hwnd_, kMotionTimer, 10, nullptr) != 0;
+  else if (!moving && moving_) { KillTimer(hwnd_, kMotionTimer); moving_ = false; }
 }
 
 LRESULT CALLBACK RadialWindow::WndProcThunk(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -581,6 +718,11 @@ LRESULT RadialWindow::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       } else if (wp == kPreviewTimer) {
         Hide();
+        return 0;
+      } else if (wp == kMotionTimer) {
+        const double length = exit_ == Exit::Sent ? kSentMs : exit_ == Exit::Blocked ? kBlockedMs : kCancelMs;
+        if (exit_ != Exit::None && NowMs() - exitAt_ >= length) FinishExit();
+        else InvalidateRect(w, nullptr, FALSE);
         return 0;
       }
       break;
@@ -629,7 +771,8 @@ LRESULT RadialWindow::WndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_LBUTTONUP: {
-      CloseAndTrigger();
+      // A click already queued when the wheel closed must not send a second message.
+      if (visible_) CloseAndTrigger();
       return 0;
     }
     case WM_RBUTTONUP: {

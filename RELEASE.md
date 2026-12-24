@@ -1,15 +1,19 @@
-# Bindly 1.3.0 for Windows x64
+# Bindly 1.4.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **Controller skins:** Choose Xbox or PlayStation, then **Controller → Import skin**. A still PNG up to 2048 × 2048 and 4 MiB appears in the controller preview, binding editor and live overlay. Each layout remembers its own image locally. **Remove skin** restores the built-in design without deleting the original download.
-- **Community library:** Click **Browse community** in Controller or Profiles to [preview and download approved packs and skins](https://bindly.org/community#market). Submit your own work with `/market submit` on [Discord](https://discord.gg/P55K2KwMmy). Every version needs staff approval. Use `/market report` with the item ID to flag a download.
-- **Wheel controls:** New setups use the left-stick click (LS / L3). Hold to open, tilt to select, release to send. Updates keep your existing binding. See [Xbox and Switch wheel setup](https://bindly.org/docs/troubleshooting#controller-wheel).
+- **Community:** Search, filter, sort by downloads and star favorites. Preview every wheel and message or try a controller skin on either layout before installing. Browsing and installing require no account.
+- **Installed:** Packs become new active profiles. Switch or remove them here. Duplicate a profile before removing it if you want to keep your edits. Skins are saved separately for Xbox and PlayStation.
+- **Publish:** Sign in with a bindly.org email code, preview your active profile or original PNG and submit it for staff approval. Use **Preview → Report** to flag community uploads without signing in.
+- **Animations:** The wheel eases open, glides between sectors and confirms a send before fading out. A blocked chat now says why. Menus, tabs, pop-ups and controls animate too. Turn off **Animation effects** in Windows to disable all of it.
+- **Chat reliability:** Balanced timing allows more time for chat to open. Bindly waits for held modifiers and reports failed sends without retrying an entire message.
 
 ## Privacy
+
+Favorites and installed profiles stay in your configuration. Community downloads count toward popularity without a device ID. Only the content you explicitly submit goes to moderators; approved uploads are public. Reports are private. Community sign-in is not saved to disk.
 
 **Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 

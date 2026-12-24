@@ -26,6 +26,11 @@ class ProfileManager {
   // machine-specific hotkeys/window state. Import always creates a fresh profile.
   bool         ExportPack(const std::wstring& id, const std::wstring& path, std::wstring* error);
   std::wstring ImportPack(const std::wstring& path, std::wstring* error);
+  // Community assets are validated off-thread. Only installing the exact preview
+  // mutates the live configuration and allocates a new profile identity.
+  static bool  PreviewPack(const std::string& bytes, Profile& profile, std::wstring& error);
+  std::wstring InstallPack(Profile profile);
+  static bool  EncodePack(const Profile& profile, std::string& bytes, std::wstring& error);
 
   Profile* Find(const std::wstring& id);
   bool     NameTaken(const std::wstring& name, const std::wstring& exceptId = L"") const;

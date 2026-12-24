@@ -3,6 +3,8 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -169,6 +171,8 @@ enum class OpponentTarget : int {
   Random = 6,  // a random opponent per activation; the preview and the send agree
 };
 
+inline constexpr int kBalancedChatOpenMs = 150;
+
 enum class TimingPreset : int {
   Fast = 0,
   Balanced = 1,
@@ -307,7 +311,7 @@ struct Settings {
   int  charDelayMs = 22;          // per character
   int  charJitterPercent = 35;    // +/- variation applied when randomizeTyping
   bool randomizeTyping = true;
-  int  chatOpenDelayMs = 90;      // after pressing the chat key
+  int  chatOpenDelayMs = kBalancedChatOpenMs;
   int  sendDelayMs = 60;          // after the last character, before Enter
   bool adaptiveTyping = true;     // small extra spacing for punctuation / Unicode
   int  focusStabilityMs = 45;     // foreground must remain stable before open/send
@@ -384,6 +388,9 @@ struct Config {
   Settings             settings;
   std::vector<Profile> profiles;
   std::wstring         activeProfileId;
+  // Library metadata belongs to this configuration, never to an exported pack.
+  std::set<int64_t> communityFavorites;
+  std::map<int64_t, std::wstring> communityProfiles;
 };
 
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"

@@ -677,6 +677,60 @@ void TestPackExportImport() {
   std::wstring exportPath = ExecutableDir() + L"\\chatter_test_pack.json";
   std::wstring err;
   const auto activeId = cm.config().activeProfileId;
+  auto& source = *cm.activeProfile();
+  source.radial.overrideScale = true;
+  source.radial.scalePercent = 169;
+  auto& slot = source.wheels.back().slots.back();
+  slot.enabled = false;
+  slot.messages = {L"Fallback", L"Another line"};
+  slot.smartRules = {{SmartRuleCondition::TierAtLeast, 15, 11, {L"Rule one", L"Last line"}},
+                     {SmartRuleCondition::Always, 0, 0, {L"Rule two"}}};
+  std::string bytes;
+  assert(ProfileManager::EncodePack(source, bytes, err));
+  Profile preview;
+  assert(ProfileManager::PreviewPack(bytes, preview, err));
+  assert(preview.id.empty() && !preview.radial.overrideScale && preview.radial.overrideVariantMode);
+  assert(cm.config().activeProfileId == activeId && !cm.dirty());
+  const auto& last = preview.wheels.back().slots.back();
+  assert(!last.enabled && last.messages == slot.messages && last.smartRules.size() == 2);
+  assert(last.smartRules[0].messages == slot.smartRules[0].messages && last.smartRules[0].playlistId == 11);
+  assert(last.smartRules[1].messages.front() == L"Rule two");
+  const auto installed = pm.InstallPack(std::move(preview));
+  assert(!installed.empty() && installed != activeId && cm.config().activeProfileId == installed && cm.dirty());
+  assert(cm.activeProfile()->name != pm.Find(activeId)->name);
+  assert(cm.activeProfile()->wheels.back().slots.back().smartRules[0].messages.back() == L"Last line");
+
+  constexpr int64_t marketId = 9000000001LL;
+  cm.config().communityProfiles[marketId] = installed;
+  cm.config().communityFavorites.insert(marketId);
+  ConfigManager restored;
+  assert(FromJson(json::parse(json::serialize(ToJson(cm.config()))), restored.config()));
+  auto& config = restored.config();
+  assert(config.communityProfiles.at(marketId) == installed && config.communityFavorites.contains(marketId));
+  ProfileManager restoredProfiles(restored);
+  assert(restoredProfiles.Remove(config.communityProfiles.at(marketId)));
+  assert(!config.communityProfiles.contains(marketId) && config.communityFavorites.contains(marketId));
+  assert(restoredProfiles.Find(activeId) && !restoredProfiles.Find(installed));
+
+  // Untrusted packs must fail before config repair can silently change a preview.
+  const auto invalid = [&](const std::string& input) {
+    Profile rejected;
+    assert(!ProfileManager::PreviewPack(input, rejected, err) && !err.empty());
+    assert(rejected.wheels.empty());
+  };
+  invalid(bytes + std::string(256 * 1024, ' '));
+  const auto malformedRule = [&](const std::string& rule) {
+    invalid(R"({"kind":"chatter.pack","version":1,"name":"Sample","variantMode":0,"wheels":[{"name":"One","slots":[{"id":1,"name":"A","channel":0,"enabled":true,"messages":["OK"],"smartRules":[)" +
+            rule + "]}]}]}");
+  };
+  malformedRule(R"({"condition":1,"value":1,"messages":["a","b","c","d","e","f","g","h","extra"]})");
+  malformedRule(R"({"condition":6,"value":23,"messages":["would be clamped"]})");
+  malformedRule(R"({"condition":4,"value":50,"messages":["valid",false]})");
+  malformedRule(R"({"condition":0,"value":0,"messages":["hidden\u0000text"]})");
+  malformedRule(R"({"condition":0,"value":0,"messages":["hidden\u202etext"]})");
+  malformedRule(R"({"condition":0,"value":0,"messages":["ok"],"message":"hidden"})");
+  malformedRule(R"({"condition":0,"value":0,"messages":[")" + std::string(501, 'x') + R"("]})");
+
   assert(pm.ExportPack(activeId, exportPath, &err));
   assert(FileExists(exportPath));
 
@@ -1030,6 +1084,24 @@ void TestSmartChatRules() {
   invalid.messages = {L"Never send invalid condition"};
   assert(!SmartRuleMatches(invalid, {11, true, true, 3002, 22}));
   std::cout << "  -> Smart chat rules OK\n";
+}
+
+void TestChatTimingUpgrade() {
+  Settings settings;
+  assert(settings.chatOpenDelayMs == 150);
+  FromJson(json::parse(R"({"timingPreset":1,"chatOpenDelayMs":90})"), settings);
+  assert(settings.chatOpenDelayMs == 150);
+  for (const auto preset : {TimingPreset::Fast, TimingPreset::Custom, TimingPreset::Compatibility}) {
+    settings.timingPreset = preset;
+    settings.chatOpenDelayMs = 90;
+    Settings loaded;
+    FromJson(ToJson(settings), loaded);
+    assert(loaded.chatOpenDelayMs == 90 && loaded.timingPreset == preset);
+  }
+  FromJson(json::parse(R"({"timingPreset":1,"chatOpenDelayMs":235})"), settings);
+  assert(settings.chatOpenDelayMs == 235);
+  FromJson(json::parse(R"({"timingPreset":1,"charDelayMs":31,"chatOpenDelayMs":90})"), settings);
+  assert(settings.chatOpenDelayMs == 90 && settings.charDelayMs == 31);
 }
 
 void TestQuickChatManagerTestMode() {
@@ -2625,6 +2697,7 @@ int wmain() {
   TestLegacyConfigMigration();
   TestOpponentTemplates();
   TestSmartChatRules();
+  TestChatTimingUpgrade();
   TestQuickChatManagerTestMode();
   TestMessageVariantSelection();
   TestGamepadSystem();

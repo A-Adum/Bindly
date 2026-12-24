@@ -533,6 +533,7 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
     const bool source = drag_.dragging && visibleWheel_ == drag_.dragWheel && drag_.dragSector == int(i);
     sectors[i] = {occupied, occupied && slots[i].enabled && !source, hoverSector_ == int(i), false};
   }
+  const size_t fx = ui.Enter(Id2("qc.wheel.page", visibleWheel_), 24, 0);
   ui.Wheel(g.cx, g.cy, g.outerRadius, sectors);
   for (size_t i = 0; i < sectors.size(); ++i) {
     const auto b = SectorCardBox(g, static_cast<int>(i));
@@ -561,6 +562,7 @@ void QuickChatsPage::DrawWheel(Context& ui, const Rect& box, PageContext& ctx) {
         !occupied ? L"Add a message" : std::wstring_view(slots[index].primaryMessage());
     ui.Text(hub, preview, {FontRole::BodyStrong, theme::kText, Align::Center, true, true});
   }
+  ui.EndFx(fx);
   if (drag_.dragging) {
     // The card under the pointer, painted last so it floats above the panel.
     const auto* dragged = ctx.profiles.FindSlot(drag_.dragSlotId);

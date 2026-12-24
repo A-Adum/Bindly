@@ -26,6 +26,8 @@ class QuickChatsPage {
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
   void OpenEditor(uint32_t slotId);
   bool modalOpen() const { return confirmDelete_ != 0 || wheelModal_ != WheelModal::None; }
+  // Identifies the sub-view on screen, so switching between them animates.
+  uint64_t view() const { return uint64_t{editing_} << 1 | (listView_ ? 1 : 0); }
 
  private:
   void DrawEditor(Context& ui, const Rect& body, PageContext& ctx);
@@ -75,6 +77,7 @@ class ProfilesPage {
 class AccountPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  uint64_t view() const { return static_cast<uint64_t>(mode_); }
 
  private:
   enum class Mode { SignIn, SignUp, ForgotPassword };

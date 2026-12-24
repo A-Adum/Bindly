@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ui/ControllerArt.h"
+#include "ui/Motion.h"
 #include "ui/Renderer.h"
 #include "ui/WheelArt.h"
 
@@ -166,6 +167,21 @@ class Context {
   bool wantsCaretTimer() const { return focus_ != 0 && focusIsText_; }
   // A widget consumed the click, so the window must not start a caption drag etc.
   bool mouseConsumed() const { return mouseConsumed_; }
+
+  // ---- motion ----
+  // State is keyed by id and advances once per frame, repainting until it settles. An id
+  // that was not drawn in the previous frame starts over: at `from` when given, otherwise
+  // at the target, so widgets scrolled into view never replay a transition.
+  float Animate(Id id, float target, float ms, float from = -1.0f);
+  // Exponential follow for positions; settles within `epsilon` of the target.
+  float Glide(Id id, float target, float epsilon);
+  // Draws everything up to the matching EndFx() faded, shifted and scaled about a point.
+  // Returns the depth to hand to EndFx(). Hit testing keeps using untransformed rects.
+  size_t BeginFx(float opacity, float dx, float dy, float zoom = 1.0f, float cx = 0, float cy = 0);
+  void   EndFx(size_t depth = 0);
+  // BeginFx() that eases content in from an offset the first time `id` is drawn.
+  size_t Enter(Id id, float dx, float dy);
+
   // Cursor the window should set for the current pointer position.
   enum class Cursor { Arrow, Hand, Text, SizeWE, SizeNS };
   Cursor cursor() const { return cursor_; }
@@ -176,12 +192,15 @@ class Context {
   void StrokeRound(const Rect& r, float radius, const D2D1_COLOR_F& c, float width = 1.0f);
   void FillCircle(float cx, float cy, float radius, const D2D1_COLOR_F& c);
   void Line(float x0, float y0, float x1, float y1, const D2D1_COLOR_F& c, float width = 1.0f);
-  void Wheel(float x, float y, float radius, const WheelArt::Sectors& sectors) {
-    if (rt_) wheel_.Draw(rt_, x, y, radius, sectors);
-  }
+  void Wheel(float x, float y, float radius, WheelArt::Sectors sectors);
   // A non-null selection turns the live preview into an editable chord.
   void Controller(const Rect& area, int style, const ControllerColors& colors, const ControllerTexture& texture,
                   const ControllerDiagnostics& input, uint32_t* selection = nullptr);
+  // A preview owns its artwork: its texture revisions are unrelated to the live controller.
+  bool ControllerPreview(ControllerArt& art, const Rect& area, int style, const ControllerTexture& texture) {
+    return rt_ && !area.empty() && art.Draw(rt_, renderer_->dwrite(), area.d2d(), style,
+        style == 1 ? kPlayStationColors : kXboxColors, texture, {});
+  }
   // Ring progress indicator, t in [0,1]; used for the cooldown badge.
   void Ring(float cx, float cy, float radius, float thickness, float t,
             const D2D1_COLOR_F& track, const D2D1_COLOR_F& fill);
@@ -217,6 +236,8 @@ class Context {
   // Sidebar item. `glyph` may be null for a text-only item.
   bool NavItem(Id id, const Rect& r, const wchar_t* glyph, std::wstring_view label,
                bool active, std::wstring_view trailingBadge = L"");
+  // The active item's pill, which slides between items. Draw before the NavItems.
+  void NavHighlight();
   // Small dim label above a group of rows or nav items ("Application", "Gameplay").
   void SectionLabel(const Rect& r, std::wstring_view text);
   // Bold in-page section heading ("Display mode"). Draw it in a ~26 DIP strip.
@@ -289,6 +310,22 @@ class Context {
     bool  dragging = false;
     float dragStart = 0.0f;
     float dragOffset = 0.0f;
+    float shown = 0.0f;       // eased position on screen; `offset` is where it is heading
+    uint64_t frame = 0;
+  };
+  struct AnimState {
+    float value = 0.0f;
+    uint64_t frame = 0;
+  };
+  struct FxState {
+    D2D1_MATRIX_3X2_F transform;
+    bool layer;
+    size_t clips;
+  };
+  struct ModalState {
+    Id id = 0;
+    Rect card{};
+    Rect dim{};
   };
 
   IDWriteTextFormat* Format(FontRole role);
@@ -296,6 +333,13 @@ class Context {
   bool  Hovered(const Rect& r) const;   // respects clip stack + inert layer
   void  SetTooltip(const Rect& anchor, const wchar_t* text);
   void  DrawTooltip();
+  AnimState& Track(Id id, float initial, bool* advance);
+  float Hover(Id id, bool hovered) { return Smooth(Animate(Id2("hover", id), hovered ? 1.0f : 0.0f, 110)); }
+  // Popups are described by code that stops running once they close, so their exits replay
+  // the last picture: a paint callback for dropdowns, a bitmap for modals.
+  void  DrawDropdownExit();
+  void  UpdateModalExit();
+  void  CaptureModal(const Rect& card);
   bool  Clicked(Id id, const Rect& r, bool enabled);
   bool  Pressed(Id id) const { return active_ == id; }
   float CaretPhase() const;
@@ -323,6 +367,20 @@ class Context {
   uint64_t    frameMs_ = 0;
   uint64_t    focusChangedMs_ = 0;
   uint64_t rendererGeneration_ = 0;
+  uint64_t    frame_ = 1;
+  double      frameTime_ = 0;
+  float       dt_ = 0;             // animation time this frame advances, ms
+  bool        motion_ = true;
+  bool        moving_ = false;     // something is still in transition this frame
+  bool        inputEvent_ = false; // click or key: widgets may stop drawing mid-frame
+  Rect        navTarget_{};
+  std::function<void()> dropdownPaint_;
+  bool        dropdownPainted_ = false;
+  float       dropdownShift_ = 0;
+  std::vector<ModalState> modals_;
+  ModalState  lastModal_;
+  ComPtr<ID2D1Bitmap> modalShot_;
+  Rect        modalShotRect_{};
   bool focusSeen_ = false;
   bool dropdownSeen_ = false;
   Id interactionOwner_ = 0;
@@ -341,6 +399,8 @@ class Context {
   std::vector<std::function<void()>>     deferred_;
   std::unordered_map<Id, TextState>      textStates_;
   std::unordered_map<Id, ScrollState>    scrollStates_;
+  std::unordered_map<Id, AnimState>      anims_;
+  std::vector<FxState>                   fx_;
   std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes_;
   std::unordered_map<int, ComPtr<IDWriteTextFormat>>         formats_;
 };

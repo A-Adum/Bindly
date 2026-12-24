@@ -18,14 +18,16 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.3.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.4.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
 
 In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
 
-Choose **Browse community** in **Controller** or **Profiles**. Import a downloaded PNG with **Controller → Import skin**, or a `.chatterpack.json` with **Profiles → Import pack**. Xbox and PlayStation keep separate skin images on this PC. On Discord, `/market submit` sends original work to moderators and `/market report` flags an existing upload.
+In **1.4.0**, open **Community** to search approved uploads and official packs. **Preview** shows the wheels, message variants and rules or a controller wearing the skin. **Install** activates a new profile or saves a PNG for one layout. Xbox and PlayStation keep separate images. Star favorites and manage local copies in **Installed**. You can still import downloaded files from Controller or Profiles.
+
+Only **Publish** needs a bindly.org email code. Check the entire active profile or original PNG before sending it for review. Approved submissions are public. Use **Preview → Report** on a community upload to send a private concern to staff without signing in. Community downloads count toward popularity; previews don't.
 
 Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 

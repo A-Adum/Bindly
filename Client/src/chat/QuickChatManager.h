@@ -159,6 +159,8 @@ class QuickChatManager {
 
  private:
   struct Job {
+    uint64_t     id = 0;
+    std::wstring profileName;
     uint32_t     slotId = 0;
     std::wstring slotName;
     std::wstring message;
@@ -194,8 +196,11 @@ class QuickChatManager {
 
   void WorkerMain();
   void Execute(const Job& job);
-  void Finish(const Job& job, bool success, const wchar_t* reason);
-  bool WaitOrAbort(int ms, const Job& job);      // false -> abort requested / focus lost
+  struct DispatchTrace;
+  void Dispatch(const Job& job, DispatchTrace& trace);
+  void Finish(const Job& job, const DispatchTrace& trace);
+  void DropQueuedJobs();  // mutex_ held; these never reached dispatch
+  bool WaitOrAbort(int ms, const Job& job, int pollMs = 8);
   bool WaitForStableFocus(int ms, const Job& job);
   bool StillSafe(const Job& job, const wchar_t** why);
   void Notify(ChatterEvent tag, uint32_t slotId);
@@ -259,6 +264,7 @@ class QuickChatManager {
   std::atomic<HWND> target_{nullptr};
   std::atomic<bool> focusLost_{false};
   uint64_t generation_ = 0; // guarded by mutex_
+  uint64_t nextJobId_ = 1;
 };
 
 }  // namespace chatter

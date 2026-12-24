@@ -74,9 +74,9 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   const auto& image = textures.Get(style);
   Rect files = area.CutTop(34);
   if (ui.Button(Hash("skin.community"), files.CutRight(174), L"Browse community",
-                {.variant = ButtonVariant::Outline, .icon = icon::kOpen,
-                 .tooltip = L"Find approved chat packs and controller skins on bindly.org."}))
-    ctx.host.BrowseCommunity();
+                {.variant = ButtonVariant::Outline, .icon = icon::kPeople,
+                 .tooltip = L"Preview and install controller skins."}))
+    ctx.host.BrowseCommunity(true);
   if (ui.Button(Hash("skin.import"), files.CutLeft(128), L"Import skin",
                 {.variant = ButtonVariant::Primary, .enabled = !textures.busy(), .icon = icon::kImport,
                  .tooltip = L"Choose a PNG up to 2048 × 2048 pixels and 4 MiB. Wide images work best."})) {

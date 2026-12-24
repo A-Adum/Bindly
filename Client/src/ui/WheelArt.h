@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include "ui/Motion.h"
 #include "ui/Renderer.h"
 #include "ui/Theme.h"
 
@@ -16,6 +17,8 @@ class WheelArt {
     bool available = false;
     bool selected = false;
     bool cooling = false;
+    float glow = 0.0f;   // 0..1 highlight strength; callers ease it toward `selected`
+    float flash = 0.0f;  // 0..1 confirmation pulse
   };
   using Sectors = std::array<Sector, kRadialSectorCount>;
 
@@ -33,16 +36,23 @@ class WheelArt {
     disc.radiusX = disc.radiusY = 100;
     rt->FillEllipse(disc, Brush(theme::kBackground));
     rt->DrawEllipse(disc, Brush(theme::kBorder));
-    for (size_t i = 0; i < sectors.size(); ++i) {
+    // Lit sectors go last so their heavier outline and pulse sit above the neighbours.
+    for (size_t n = 0; n < 2 * sectors.size(); ++n) {
+      const size_t i = n % sectors.size();
       const Sector& sector = sectors[i];
-      rt->SetTransform(D2D1::Matrix3x2F::Rotation(45.0f * i) * placement);
-      const auto fill = sector.selected ? theme::kAccentFill : sector.available ? theme::kCardHover :
+      if ((sector.glow > 0) != (n >= sectors.size())) continue;
+      const float grow = 1.0f + 0.035f * sector.flash;
+      rt->SetTransform(D2D1::Matrix3x2F::Scale(grow, grow) *
+                       D2D1::Matrix3x2F::Rotation(45.0f * i) * placement);
+      const auto base = sector.available ? theme::kCardHover :
                         sector.occupied ? theme::kSurface : theme::kBackground;
-      const auto edge = sector.cooling ? theme::kWarning : sector.selected ? theme::kAccent : theme::kBorder;
+      const auto fill = Mix(Mix(base, theme::kAccentFill, sector.glow), theme::kAccent, 0.75f * sector.flash);
+      const auto edge = sector.cooling ? theme::kWarning : Mix(theme::kBorder, theme::kAccent, sector.glow);
       rt->FillGeometry(path_.get(), Brush(fill));
-      rt->DrawGeometry(path_.get(), Brush(edge), sector.selected ? 2.5f : 1.0f);
-      if (sector.selected) {
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(-16,-229,16,-225), 2, 2), Brush(edge));
+      rt->DrawGeometry(path_.get(), Brush(edge), 1.0f + 1.5f * sector.glow);
+      if (sector.glow > 0) {
+        const float half = 16 * sector.glow;
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(-half,-229,half,-225), 2, 2), Brush(edge));
       }
     }
     rt->SetTransform(saved);

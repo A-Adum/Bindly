@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chatter VERSION 1.3.0 LANGUAGES CXX RC)
+project(Chatter VERSION 1.4.0 LANGUAGES CXX RC)
 
 enable_testing()
 
@@ -36,6 +36,7 @@ add_executable(Chatter
     src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp
     src/net/AuthManager.cpp
+    src/net/Community.cpp
     src/net/UpdateChecker.cpp
     src/net/UsageAnalytics.cpp
     src/ui/RadialWindow.cpp
@@ -51,6 +52,8 @@ add_executable(Chatter
     src/ui/DashboardPage.cpp
     src/ui/QuickChatsPage.cpp
     src/ui/ProfilesPage.cpp
+    src/ui/CommunityPage.cpp
+    src/ui/CommunityPreview.cpp
     src/ui/AccountPage.cpp
     src/ui/SettingsPage.cpp
     src/ui/TestPage.cpp
@@ -164,7 +167,7 @@ endif()
 add_executable(test_controller_textures tools/test_controller_textures.cpp
     src/ui/ControllerTextures.cpp src/ui/ControllerArt.cpp src/core/PathUtil.cpp)
 target_compile_definitions(test_controller_textures PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(test_controller_textures PRIVATE windowscodecs ole32 shell32 uuid d2d1 dwrite)
+target_link_libraries(test_controller_textures PRIVATE windowscodecs ole32 shell32 uuid d2d1 dwrite bcrypt)
 if(MINGW)
     target_link_options(test_controller_textures PRIVATE -static -pthread)
 endif()
@@ -177,7 +180,29 @@ target_link_libraries(test_usage_analytics PRIVATE bcrypt)
 foreach(target IN ITEMS Chatter smoke_test)
     target_link_libraries(${target} PRIVATE winhttp bcrypt)
 endforeach()
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics test_controller_textures)
+add_executable(test_community tools/test_community.cpp src/net/Community.cpp src/core/Json.cpp src/core/StringUtil.cpp)
+target_compile_definitions(test_community PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(test_community PRIVATE winhttp crypt32)
+if(MINGW)
+    target_link_options(test_community PRIVATE -static -pthread)
+endif()
+add_executable(test_input_sender tools/test_input_sender.cpp src/input/InputSender.cpp src/core/StringUtil.cpp)
+add_executable(test_chat_pipeline tools/test_chat_pipeline.cpp
+    src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp
+    src/config/Model.cpp src/config/Serialize.cpp src/config/ConfigManager.cpp src/config/ProfileManager.cpp
+    src/input/KeyNames.cpp src/input/InputSender.cpp src/game/OpponentContext.cpp
+    src/chat/QuickChatManager.cpp src/chat/OpponentTemplate.cpp src/chat/SmartChatRules.cpp
+    src/chat/VariantSelector.cpp src/net/UsageAnalytics.cpp)
+target_compile_definitions(test_chat_pipeline PRIVATE BINDLY_CHAT_TEST)
+target_link_libraries(test_chat_pipeline PRIVATE ole32 shell32 uuid wininet ws2_32 winhttp bcrypt)
+foreach(target IN ITEMS test_input_sender test_chat_pipeline)
+    target_compile_definitions(${target} PRIVATE BINDLY_INPUT_TEST _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_libraries(${target} PRIVATE user32)
+    if(MINGW)
+        target_link_options(${target} PRIVATE -static -pthread)
+    endif()
+endforeach()
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

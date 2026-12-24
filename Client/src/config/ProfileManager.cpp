@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <initializer_list>
 #include <unordered_set>
 #include "config/Serialize.h"
 #include "core/Json.h"
@@ -35,10 +36,103 @@ bool PositiveId(const json::Value& value) {
   const auto n = value.asDouble();
   return std::isfinite(n) && n >= 1 && n <= UINT32_MAX && n == std::floor(n);
 }
-bool PlainText(const json::Value& value, size_t max, bool nonempty) {
+bool PlainText(const json::Value& value, size_t max, bool nonempty, bool community = false) {
   if (!value.isString()) return false;
   const auto text = value.asString();
-  return text.size() <= max && (!nonempty || !Trim(text).empty()) && SanitizeMessage(text) == text;
+  return text.size() <= max && (!nonempty || !Trim(text).empty()) && SanitizeMessage(text) == text &&
+         (!community || text.find_first_of(L"\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") == text.npos);
+}
+
+bool Integer(const json::Value& value, int max) {
+  const double n = value.asDouble();
+  return value.isNumber() && n >= 0 && n <= max && std::floor(n) == n;
+}
+
+bool PackFields(const json::Value& value, std::initializer_list<std::wstring_view> allowed) {
+  if (!value.isObject() || value.size() > allowed.size()) return false;
+  for (const auto& member : value.members())
+    if (std::find(allowed.begin(), allowed.end(), member.first) == allowed.end()) return false;
+  return true;
+}
+
+// Check the wire schema before the tolerant config readers can drop variants,
+// spill sectors, repair IDs or clamp a rule into a different condition.
+bool ValidCommunityPack(const json::Value& root) {
+  const auto& wheels = root[L"wheels"];
+  if (!PackFields(root, {L"kind", L"version", L"name", L"variantMode", L"wheels"}) ||
+      !PlainText(root[L"name"], 80, true, true) || !Integer(root[L"variantMode"], 2) ||
+      wheels.size() > 64) return false;
+
+  std::unordered_set<uint32_t> ids;
+  size_t count = 0;
+  bool hasMessage = false;
+  auto variants = [&](const json::Value& list, size_t max) {
+    if (!list.isArray() || list.size() > max || (count += list.size()) > 1024) return false;
+    for (const auto& message : list.items()) {
+      if (!PlainText(message, 500, false, true)) return false;
+      if (!hasMessage && !Trim(message.asString()).empty()) hasMessage = true;
+    }
+    return true;
+  };
+  for (const auto& wheel : wheels.items()) {
+    const auto& slots = wheel[L"slots"];
+    if (!PackFields(wheel, {L"name", L"slots"}) || !PlainText(wheel[L"name"], 40, true, true) ||
+        !slots.isArray() || slots.size() > kRadialSectorCount) return false;
+    for (const auto& slot : slots.items()) {
+      if (!PackFields(slot, {L"id", L"name", L"enabled", L"channel", L"messages", L"variantMode",
+                             L"opponentTarget", L"smartRules"}) ||
+          !PositiveId(slot[L"id"]) || !ids.insert(static_cast<uint32_t>(slot[L"id"].asDouble())).second ||
+          !PlainText(slot[L"name"], 80, true, true) || !slot[L"enabled"].isBool() ||
+          !Integer(slot[L"channel"], 2) || (slot.has(L"variantMode") && !Integer(slot[L"variantMode"], 2)) ||
+          (slot.has(L"opponentTarget") && !Integer(slot[L"opponentTarget"], static_cast<int>(OpponentTarget::Random))) ||
+          !variants(slot[L"messages"], kMaxMessageVariants)) return false;
+      if (!slot.has(L"smartRules")) continue;
+      const auto& rules = slot[L"smartRules"];
+      if (!rules.isArray() || rules.size() > kMaxSmartChatRules) return false;
+      for (const auto& rule : rules.items()) {
+        const auto& condition = rule[L"condition"];
+        if (!PackFields(rule, {L"condition", L"value", L"playlistId", L"messages"}) ||
+            !Integer(condition, static_cast<int>(SmartRuleCondition::TierAtMost)) ||
+            !Integer(rule[L"value"], condition.asInt() >= static_cast<int>(SmartRuleCondition::TierAtLeast) ? 22 : 5000) ||
+            (rule.has(L"playlistId") && !Integer(rule[L"playlistId"], 1024)) ||
+            !variants(rule[L"messages"], kMaxSmartRuleVariants)) return false;
+      }
+    }
+  }
+  return hasMessage;
+}
+
+bool DecodePack(const std::string& bytes, Profile& out, std::wstring& error, bool community) {
+  error.clear();
+  if (community && bytes.size() > 256 * 1024) {
+    error = L"Community packs must be 256 KiB or smaller.";
+    return false;
+  }
+  const auto value = json::parse(bytes, &error);
+  if (!error.empty()) return false;
+  if (value[L"kind"].asString() != L"chatter.pack" || value[L"version"].asDouble() != 1 ||
+      !value[L"wheels"].isArray() || (community && !ValidCommunityPack(value))) {
+    error = L"Not a valid Bindly share pack.";
+    return false;
+  }
+  Profile profile;
+  profile.name = Name(value[L"name"].asString());
+  if (profile.name.empty()) profile.name = L"Imported Pack";
+  profile.wheels.reserve(value[L"wheels"].size());
+  for (const auto& wheel : value[L"wheels"].items()) {
+    if (!FromJson(wheel, profile.wheels.emplace_back())) {
+      error = L"The pack contains an invalid wheel.";
+      return false;
+    }
+  }
+  if (Integer(value[L"variantMode"], 2)) {
+    profile.radial.overrideVariantMode = true;
+    profile.radial.variantMode = static_cast<VariantMode>(value[L"variantMode"].asInt());
+  }
+  SanitizeProfile(profile);
+  if (profile.wheels.empty()) profile.wheels.push_back({DefaultWheelName(0), {}});
+  out = std::move(profile);
+  return true;
 }
 // Accepts both formats: version 2 profiles carry named "wheels", version 1 profiles carry
 // a flat "slots" array that the reader chunks into pages. Legacy per-slot "bind" strings
@@ -175,6 +269,7 @@ bool ProfileManager::Remove(const std::wstring& id) {
   if (it == config.profiles.end()) return false;
   const bool active = config.activeProfileId == id;
   const size_t index = static_cast<size_t>(it - config.profiles.begin());
+  std::erase_if(config.communityProfiles, [&](const auto& entry) { return entry.second == it->id; });
   config.profiles.erase(it);
   if (active) config.activeProfileId = config.profiles[std::min(index,config.profiles.size() - 1)].id;
   config_.MarkDirty();
@@ -210,16 +305,30 @@ std::wstring ProfileManager::Import(const std::wstring& path, std::wstring* erro
     }
     Profile profile;
     if (!FromJson(value,profile)) { if (error) *error = L"Invalid profile structure."; return L""; }
-    profile.id = NewId(config_.config());
-    profile.name = UniqueName(profile.name);
-    const auto id = profile.id;
-    config_.config().profiles.push_back(std::move(profile));
-    config_.config().activeProfileId = id;
-    config_.MarkDirty();
-    return id;
+    return InstallPack(std::move(profile));
   } catch (const std::exception&) {
     if (error) *error = L"Profile could not be imported. No partial profile was added.";
     return L"";
+  }
+}
+
+bool ProfileManager::EncodePack(const Profile& profile, std::string& bytes, std::wstring& error) {
+  error.clear();
+  try {
+    auto root = json::Value::Object();
+    root.set(L"kind", json::Value(L"chatter.pack"));
+    root.set(L"version", json::Value(1));
+    root.set(L"name", json::Value(profile.name));
+    root.set(L"variantMode", json::Value(static_cast<int>(profile.radial.variantMode)));
+    auto wheels = json::Value::Array();
+    for (const auto& wheel : profile.wheels) wheels.push(ToJson(wheel));
+    root.set(L"wheels", std::move(wheels));
+    bytes = json::serialize(root);
+    return true;
+  } catch (const std::exception&) {
+    bytes.clear();
+    error = L"This pack contains invalid text or is too large to export.";
+    return false;
   }
 }
 
@@ -227,63 +336,41 @@ bool ProfileManager::ExportPack(const std::wstring& id, const std::wstring& path
   if (error) error->clear();
   const auto* profile = Find(id);
   if (!profile) { if (error) *error = L"Profile no longer exists."; return false; }
-  try {
-    json::Value root = json::Value::Object();
-    root.set(L"kind", json::Value(L"chatter.pack"));
-    root.set(L"version", json::Value(1));
-    root.set(L"name", json::Value(profile->name));
-    root.set(L"variantMode", json::Value(static_cast<int>(profile->radial.variantMode)));
-    json::Value wheels = json::Value::Array();
-    for (const auto& wheel : profile->wheels) wheels.push(ToJson(wheel));
-    root.set(L"wheels", std::move(wheels));
-    return WriteTextFileAtomic(path, json::serialize(root), error);
-  } catch (const std::exception&) {
-    if (error) *error = L"This pack contains invalid text and could not be exported.";
+  std::string bytes;
+  std::wstring why;
+  if (!EncodePack(*profile, bytes, why)) {
+    if (error) *error = std::move(why);
     return false;
   }
+  return WriteTextFileAtomic(path, bytes, error);
+}
+
+bool ProfileManager::PreviewPack(const std::string& bytes, Profile& profile, std::wstring& error) {
+  return DecodePack(bytes, profile, error, true);
+}
+
+std::wstring ProfileManager::InstallPack(Profile profile) {
+  auto& config = config_.config();
+  profile.id = NewId(config);
+  profile.name = UniqueName(profile.name);
+  const auto id = profile.id;
+  config.profiles.push_back(std::move(profile));
+  config.activeProfileId = id;
+  config_.MarkDirty();
+  return id;
 }
 
 std::wstring ProfileManager::ImportPack(const std::wstring& path, std::wstring* error) {
   if (error) error->clear();
-  try {
-    std::string text;
-    if (!ReadTextFile(path, text)) { if (error) *error = L"Unable to read the pack file."; return L""; }
-    std::wstring why;
-    const auto value = json::parse(text, &why);
-    if (!why.empty() || !value.isObject() || value[L"kind"].asString() != L"chatter.pack" ||
-        !value[L"version"].isNumber() || value[L"version"].asDouble() != 1 || !value[L"wheels"].isArray()) {
-      if (error) *error = why.empty() ? L"Not a valid Bindly share pack." : why;
-      return L"";
-    }
-    Profile profile;
-    profile.id = NewId(config_.config());
-    profile.name = UniqueName(Name(value[L"name"].asString(), 80).empty() ? L"Imported Pack" : value[L"name"].asString());
-    profile.wheels.clear();
-    for (const auto& wv : value[L"wheels"].items()) {
-      QuickChatWheel wheel;
-      if (!FromJson(wv, wheel)) { if (error) *error = L"The pack contains an invalid wheel."; return L""; }
-      profile.wheels.push_back(std::move(wheel));
-    }
-    if (profile.wheels.empty()) profile.wheels.push_back({L"Wheel 1", {}});
-    if (value[L"variantMode"].isNumber()) {
-      int mode = static_cast<int>(value[L"variantMode"].asDouble());
-      if (mode >= 0 && mode <= 2) {
-        profile.radial.overrideVariantMode = true;
-        profile.radial.variantMode = static_cast<VariantMode>(mode);
-      }
-    }
-    SanitizeProfile(profile);
-    // The profile itself receives a fresh identity, so its slot cooldown namespace is
-    // independent from the machine that exported the pack.
-    const auto newId = profile.id;
-    config_.config().profiles.push_back(std::move(profile));
-    config_.config().activeProfileId = newId;
-    config_.MarkDirty();
-    return newId;
-  } catch (const std::exception&) {
-    if (error) *error = L"The pack could not be imported. No partial profile was added.";
+  std::string bytes;
+  if (!ReadTextFile(path, bytes, error)) return L"";
+  Profile profile;
+  std::wstring why;
+  if (!DecodePack(bytes, profile, why, false)) {
+    if (error) *error = std::move(why);
     return L"";
   }
+  return InstallPack(std::move(profile));
 }
 
 QuickChatWheel* ProfileManager::FindWheel(size_t wheelIndex) {

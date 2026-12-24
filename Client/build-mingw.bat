@@ -29,6 +29,7 @@ if not exist "build\mingw" mkdir "build\mingw"
 
 set "SRCS=src\main.cpp src\app\App.cpp src\core\StringUtil.cpp src\core\PathUtil.cpp src\core\Json.cpp src\core\Logger.cpp src\core\CrashHandler.cpp src\core\CredentialStore.cpp src\config\Model.cpp src\config\Serialize.cpp src\config\ConfigManager.cpp src\config\ProfileManager.cpp src\input\KeyNames.cpp src\input\GamepadMatcher.cpp src\input\GamepadState.cpp src\input\RadialSelection.cpp src\input\RadialControls.cpp src\input\ControllerCalibration.cpp src\input\InputSender.cpp src\input\GamepadManager.cpp src\input\HotkeyManager.cpp src\game\RocketLeagueWindow.cpp src\game\OpponentContext.cpp src\chat\QuickChatManager.cpp src\chat\OpponentTemplate.cpp src\chat\SmartChatRules.cpp src\chat\VariantSelector.cpp src\net\AuthManager.cpp src\net\UpdateChecker.cpp src\ui\RadialWindow.cpp src\ui\RadialPresentation.cpp src\ui\WheelEditor.cpp src\ui\Renderer.cpp src\ui\Ui.cpp src\ui\MainWindow.cpp src\ui\Tray.cpp src\ui\DashboardPage.cpp src\ui\QuickChatsPage.cpp src\ui\ProfilesPage.cpp src\ui\AccountPage.cpp src\ui\SettingsPage.cpp src\ui\TestPage.cpp src\ui\CalibrationPage.cpp src\ui\MappingPage.cpp src\ui\AboutPage.cpp"
 set "SRCS=%SRCS% src\ui\ControllerArt.cpp src\ui\ControllerTextures.cpp src\ui\ControllerOverlay.cpp src\net\UsageAnalytics.cpp"
+set "SRCS=%SRCS% src\net\Community.cpp src\ui\CommunityPage.cpp src\ui\CommunityPreview.cpp"
 "%WINDRES%" -i res\Chatter.rc -I res -I src -o build\mingw\Chatter.res.o
 if errorlevel 1 goto :failed
 

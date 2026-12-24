@@ -259,6 +259,17 @@ Value ToJson(const Config& config) {
   auto profiles = Value::Array();
   for (const auto& profile : config.profiles) profiles.push(ToJson(profile));
   v.set(L"profiles", std::move(profiles));
+  auto favorites = Value::Array();
+  for (auto id : config.communityFavorites) favorites.push(Value(static_cast<double>(id)));
+  v.set(L"communityFavorites", std::move(favorites));
+  auto installs = Value::Array();
+  for (const auto& [id, profile] : config.communityProfiles) {
+    auto item = Value::Object();
+    item.set(L"id", Value(static_cast<double>(id)));
+    item.set(L"profile", Value(profile));
+    installs.push(std::move(item));
+  }
+  v.set(L"communityProfiles", std::move(installs));
   return v;
 }
 void FromJson(const Value& v, Hotkey& out) {
@@ -429,6 +440,11 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"charDelayMs",out.charDelayMs);
     Read(v,L"charJitterPercent",out.charJitterPercent); Read(v,L"randomizeTyping",out.randomizeTyping);
     Read(v,L"chatOpenDelayMs",out.chatOpenDelayMs); Read(v,L"sendDelayMs",out.sendDelayMs);
+    // Advanced timing edits select Custom. Upgrade only the old Balanced preset.
+    if (v[L"timingPreset"].asInt(-1) == static_cast<int>(TimingPreset::Balanced) &&
+        v[L"chatOpenDelayMs"].asInt(-1) == 90 && out.charDelayMs == 22 &&
+        out.sendDelayMs == 60 && out.charJitterPercent == 35)
+      out.chatOpenDelayMs = kBalancedChatOpenMs;
     Read(v,L"adaptiveTyping",out.adaptiveTyping); Read(v,L"focusStabilityMs",out.focusStabilityMs);
     Read(v,L"retryFailedKeystroke",out.retryFailedKeystroke);
     Read(v,L"globalCooldownMs",out.globalCooldownMs); Read(v,L"perMessageCooldownMs",out.perMessageCooldownMs);
@@ -503,6 +519,20 @@ bool FromJson(const Value& v, Config& out) {
       do { p.id = L"repaired-" + std::to_wstring(idCounter++); } while (reserved.count(p.id));
       reserved.insert(p.id); seen.insert(p.id);
     }
+  }
+  // Positive IDs come from the marketplace. Official packs use stable negative IDs.
+  auto marketId = [](const Value& value) -> int64_t {
+    const double n = value.asDouble();
+    return std::abs(n) <= 999999999999999.0 && std::trunc(n) == n ? static_cast<int64_t>(n) : 0;
+  };
+  parsed.communityFavorites.clear();
+  for (const auto& value : v[L"communityFavorites"].items())
+    if (const auto id = marketId(value)) parsed.communityFavorites.insert(id);
+  parsed.communityProfiles.clear();
+  for (const auto& item : v[L"communityProfiles"].items()) {
+    const auto id = marketId(item[L"id"]);
+    auto profile = item[L"profile"].asString();
+    if (id && seen.contains(profile)) parsed.communityProfiles.emplace(id, std::move(profile));
   }
   if (std::none_of(parsed.profiles.begin(), parsed.profiles.end(), [&](const Profile& p) { return p.id == parsed.activeProfileId; }))
     parsed.activeProfileId = parsed.profiles.front().id;

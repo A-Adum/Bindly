@@ -139,14 +139,27 @@ void UsageAnalytics::Count(unsigned Session::*field) {
 void UsageAnalytics::Open() { Count(&Session::opens); }
 void UsageAnalytics::Switch() { Count(&Session::switches); }
 void UsageAnalytics::Blocked() { Count(&Session::blocked); }
-void UsageAnalytics::Aborted() { Count(&Session::aborted); }
 void UsageAnalytics::Simulated() { Count(&Session::simulated); }
 
-void UsageAnalytics::Sent(ChatChannel channel) {
-  switch (channel) {
-    case ChatChannel::All: Count(&Session::all); break;
-    case ChatChannel::Team: Count(&Session::team); break;
-    case ChatChannel::Party: Count(&Session::party); break;
+void UsageAnalytics::RecordDispatch(DispatchResult result, ChatChannel channel, unsigned retries,
+                                    unsigned recovered, std::uint64_t elapsedMs) {
+  std::lock_guard lock(mutex_);
+  if (!enabled_) return;
+  session_.retries += retries;
+  session_.recovered += recovered;
+  session_.dispatchMs += elapsedMs;
+  switch (result) {
+    case DispatchResult::Completed:
+      switch (channel) {
+        case ChatChannel::All: ++session_.all; break;
+        case ChatChannel::Team: ++session_.team; break;
+        case ChatChannel::Party: ++session_.party; break;
+      }
+      break;
+    case DispatchResult::Prepare: ++session_.failedPrepare; break;
+    case DispatchResult::Open: ++session_.failedOpen; break;
+    case DispatchResult::Type: ++session_.failedType; break;
+    case DispatchResult::Enter: ++session_.failedEnter; break;
   }
 }
 
@@ -168,13 +181,19 @@ void UsageAnalytics::Observe(bool controller, bool overlay, bool mappings, bool 
 }
 
 std::string UsageAnalytics::Session::Encode(Clock::time_point now) const {
+  const unsigned sent = team + all + party;
+  const unsigned aborted = failedPrepare + failedOpen + failedType + failedEnter;
   std::ostringstream out;
   out.imbue(std::locale::classic());
   out << std::boolalpha << "{\"session\":\"" << id << "\",\"version\":\"" BINDLY_VERSION_STRING "\""
       << ",\"seq\":" << seq << ",\"seconds\":" << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
-      << ",\"opens\":" << opens << ",\"sent\":" << team + all + party
+      << ",\"opens\":" << opens << ",\"sent\":" << sent
       << ",\"team\":" << team << ",\"all\":" << all << ",\"party\":" << party
       << ",\"blocked\":" << blocked << ",\"aborted\":" << aborted << ",\"simulated\":" << simulated
+      << ",\"attempts\":" << sent + aborted << ",\"failedPrepare\":" << failedPrepare
+      << ",\"failedOpen\":" << failedOpen << ",\"failedType\":" << failedType
+      << ",\"failedEnter\":" << failedEnter << ",\"retries\":" << retries
+      << ",\"recovered\":" << recovered << ",\"dispatchMs\":" << dispatchMs
       << ",\"switches\":" << switches << ",\"controller\":" << controller << ",\"overlay\":" << overlay
       << ",\"mappings\":" << mappings << ",\"stats\":" << stats << ",\"profiles\":" << profiles
       << ",\"wheels\":" << wheels << ",\"slots\":" << slots << '}';

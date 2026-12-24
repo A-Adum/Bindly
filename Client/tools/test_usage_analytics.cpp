@@ -43,20 +43,23 @@ int main() {
   usage.Observe(false, false, false, false, 2, 4, 8);
   WaitForReport(1);
   usage.SetEnabled(false);
-  usage.Sent(ChatChannel::All);
+  usage.RecordDispatch(DispatchResult::Completed, ChatChannel::All, 1, 1, 500);
   usage.Observe(true, true, true, true, 10, 10, 10);
   usage.SetEnabled(true);
   usage.Open();
-  usage.Sent(ChatChannel::Team);
+  usage.RecordDispatch(DispatchResult::Completed, ChatChannel::Team, 1, 1, 200);
   usage.SetEnabled(true);
   usage.Observe(true, false, true, false, 3, 5, 11);
   WaitForReport(2);
   usage.Open();
-  usage.Sent(ChatChannel::Team);
-  usage.Sent(ChatChannel::Party);
-  usage.Sent(ChatChannel::All);
+  usage.RecordDispatch(DispatchResult::Completed, ChatChannel::Team, 0, 0, 100);
+  usage.RecordDispatch(DispatchResult::Completed, ChatChannel::Party, 0, 0, 110);
+  usage.RecordDispatch(DispatchResult::Completed, ChatChannel::All, 0, 0, 120);
   usage.Switch();
-  usage.Aborted();
+  usage.RecordDispatch(DispatchResult::Prepare, ChatChannel::All, 0, 0, 10);
+  usage.RecordDispatch(DispatchResult::Open, ChatChannel::Team, 0, 0, 20);
+  usage.RecordDispatch(DispatchResult::Type, ChatChannel::Party, 1, 0, 30);
+  usage.RecordDispatch(DispatchResult::Enter, ChatChannel::Party, 0, 0, 40);
   usage.Simulated();
   usage.Observe(false, true, false, false, 1, 2, 6);
   usage.Shutdown();
@@ -67,7 +70,7 @@ int main() {
   const auto& initial = reports[1];
   const auto& last = reports[2];
   for (const auto& report : reports) {
-    assert(report.members().size() == 20);
+    assert(report.members().size() == 28);
     const auto id = report[L"session"].asString();
     assert(id.size() == 32 && id.find_first_not_of(L"0123456789abcdef") == std::wstring::npos);
     assert(report[L"version"].asString() == kAppVersion);
@@ -82,7 +85,14 @@ int main() {
   assert(initial[L"sent"].asInt() == 1 && initial[L"opens"].asInt() == 1);
   assert(last[L"sent"].asInt() == 4 && last[L"opens"].asInt() == 2);
   assert(last[L"team"].asInt() == 2 && last[L"all"].asInt() == 1 && last[L"party"].asInt() == 1);
-  assert(last[L"blocked"].asInt(-1) == 0 && last[L"aborted"].asInt() == 1);
+  assert(last[L"blocked"].asInt(-1) == 0 && last[L"aborted"].asInt() == 4);
+  assert(old[L"attempts"].asInt(-1) == 0 && old[L"dispatchMs"].asInt(-1) == 0);
+  assert(initial[L"attempts"].asInt() == 1 && initial[L"dispatchMs"].asInt() == 200);
+  assert(initial[L"retries"].asInt() == 1 && initial[L"recovered"].asInt() == 1);
+  assert(last[L"attempts"].asInt() == 8 && last[L"dispatchMs"].asInt() == 630);
+  assert(last[L"retries"].asInt() == 2 && last[L"recovered"].asInt() == 1);
+  for (const auto* stage : {L"failedPrepare", L"failedOpen", L"failedType", L"failedEnter"})
+    assert(last[stage].asInt() == 1);
   assert(last[L"simulated"].asInt() == 1 && last[L"switches"].asInt() == 1);
   assert(last[L"controller"].asBool() && last[L"overlay"].asBool() && last[L"mappings"].asBool());
   assert(!last[L"stats"].asBool());

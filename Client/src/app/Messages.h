@@ -23,6 +23,7 @@ enum class ChatterEvent : WPARAM {
   LogAppended = 6,
   AuthChanged = 7,     // account request/session state changed -> repaint
   OpponentContextChanged = 8, // Stats API roster / rank context changed -> repaint
+  ModifierTimeout = 9,   // a modifier remained down through the input grace period
 };
 
 }  // namespace chatter

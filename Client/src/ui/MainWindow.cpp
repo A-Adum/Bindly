@@ -71,16 +71,17 @@ constexpr PageInfo kPages[] = {
   {PageId::TestMode, L"Test mode", L"Rehearse messages safely. Nothing is typed into the game."},
   {PageId::About, L"About & logs", L"Version, diagnostics and the event log."},
   {PageId::Mapping, L"Button mapping", L"Assign keyboard keys and mouse buttons to your controller across all profiles."},
+  {PageId::Community, L"Community", L"Preview and install chat packs and controller skins. Sign in only to publish."},
 };
 static_assert(sizeof(kPages) / sizeof(kPages[0]) == static_cast<size_t>(PageId::Count));
 
 struct NavGroup {
   const wchar_t* label;
-  PageId         pages[3];
+  PageId         pages[4];
   int            count;
 };
 constexpr NavGroup kNav[] = {
-  {L"Chat", {PageId::Dashboard, PageId::QuickChats, PageId::Profiles}, 3},
+  {L"Chat", {PageId::Dashboard, PageId::QuickChats, PageId::Profiles, PageId::Community}, 4},
   {L"Input & testing", {PageId::Calibration, PageId::Mapping, PageId::TestMode}, 3},
   {L"Application", {PageId::Settings, PageId::Account, PageId::About}, 3},
 };
@@ -243,6 +244,7 @@ void MainWindow::HideToTray() {
 void MainWindow::ToggleVisible() { if (visible()) HideToTray(); else ShowAndFocus(); }
 void MainWindow::NavigateTo(PageId page) {
   if (page < PageId::Dashboard || page >= PageId::Count || page == page_) return;
+  if (page_ == PageId::Community) community_.Leave();
   app_.hotkeys().CancelCapture();
   ui_.ClearFocus();
   input_.ClearTransient();
@@ -260,7 +262,7 @@ void MainWindow::Toast(std::wstring text, ToastKind kind) {
   toastText_ = std::move(text);
   toastKind_ = kind;
   toastUntilMs_ = GetTickCount64() + (kind == ToastKind::Error ? 9000 : 4500);
-  if (!visible() && (kind == ToastKind::Error || kind == ToastKind::Warning))
+  if ((!visible() || GetForegroundWindow() != hwnd_) && (kind == ToastKind::Error || kind == ToastKind::Warning))
     tray_.ShowBalloon(App::kAppName, toastText_, true);
   UpdateTimers();
   RequestRepaint();
@@ -376,10 +378,9 @@ void MainWindow::BeginBindCapture(std::function<void(bool, Hotkey)> done) {
   RequestRepaint();
 }
 
-void MainWindow::BrowseCommunity() {
-  constexpr wchar_t market[] = L"https://bindly.org/community#market";
-  if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", market, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
-    Toast(std::wstring(L"Could not open your browser. Visit ") + market, ToastKind::Error);
+void MainWindow::BrowseCommunity(bool skins) {
+  community_.Browse(skins);
+  NavigateTo(PageId::Community);
 }
 
 bool MainWindow::PickFile(bool save, const wchar_t* title, const std::wstring& suggestedName,
@@ -526,10 +527,17 @@ void MainWindow::OnBackgroundEvent(WPARAM tag, LPARAM) {
   switch (static_cast<ChatterEvent>(tag)) {
     case ChatterEvent::MessageSent:
       if (app_.config().settings().notifyOnSend && !app_.chat().testMode())
-        tray_.ShowBalloon(App::kAppName, L"Quick chat sent.");
+        tray_.ShowBalloon(App::kAppName, L"Quick chat input completed.");
       break;
-    case ChatterEvent::MessageAborted: Toast(L"Message cancelled. Pending messages cleared.", ToastKind::Warning); break;
-    case ChatterEvent::MessageFailed: Toast(L"Message could not be sent. Check the diagnostics log.", ToastKind::Error); break;
+    case ChatterEvent::MessageAborted:
+      Toast(L"Chat cancelled. Close any open game chat before trying again.", ToastKind::Warning);
+      break;
+    case ChatterEvent::ModifierTimeout:
+      Toast(L"Chat stopped. Release Ctrl, Alt, Shift or Win and close any open chat.", ToastKind::Warning);
+      break;
+    case ChatterEvent::MessageFailed:
+      Toast(L"Chat input failed. Close any open game chat and check About & logs.", ToastKind::Error);
+      break;
     case ChatterEvent::AuthChanged: break;
     case ChatterEvent::OpponentContextChanged: break;
     default: break;
@@ -551,7 +559,8 @@ void MainWindow::UpdateTimers() {
   // as an in-flight message; it reuses this timer rather than owning one.
   const bool liveController = (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
-  update(kAnimTimer, textures_.busy() || (shown && (app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
+  update(kAnimTimer, textures_.busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
+      app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
       capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending())), animTimerOn_, 33);
   update(kStatusTimer, shown || UsageAnalytics::Get().Enabled(), statusTimerOn_, 1000);
 }
@@ -594,11 +603,17 @@ void MainWindow::DrawFrame(Context& ui) {
   DrawFooter(ui, footer);
   if (pageModal) ui.EndInert();
   auto ctx = app_.pageContext();
+  // Pages and their sub-views rise into place; the key changes with what is on screen.
+  const uint64_t view = page_ == PageId::QuickChats ? quickChats_.view() :
+                        page_ == PageId::Community ? community_.view() :
+                        page_ == PageId::Account ? account_.view() : 0;
   ui.PushClip(content);
+  const size_t fx = ui.Enter(Id2("page.view", static_cast<uint64_t>(page_) << 40 | view), 0, 12);
   switch (page_) {
     case PageId::Dashboard: dashboard_.Draw(ui, content, ctx); break;
     case PageId::QuickChats: quickChats_.Draw(ui, content, ctx); break;
     case PageId::Profiles: profiles_.Draw(ui, content, ctx); break;
+    case PageId::Community: community_.Draw(ui, content, ctx); break;
     case PageId::Account: account_.Draw(ui, content, ctx); break;
     case PageId::Settings: settings_.Draw(ui, content, ctx); break;
     case PageId::Calibration: calibration_.Draw(ui, content, ctx); break;
@@ -607,6 +622,7 @@ void MainWindow::DrawFrame(Context& ui) {
     case PageId::About: about_.Draw(ui, content, ctx); break;
     default: break;
   }
+  ui.EndFx(fx);
   ui.PopClip();
   if (!onboardingOpen_) DrawToast(ui, content);
   if (hasModal) {
@@ -643,6 +659,7 @@ void MainWindow::DrawFrame(Context& ui) {
     } else if (onboardingOpen_) {
       ui.Defer([this, bounds] {
         DrawOnboardingModal(ui_, bounds);
+        ui_.EndFx();
         if (toastKind_ == ToastKind::Warning || toastKind_ == ToastKind::Error) DrawToast(ui_, bounds);
       });
     }
@@ -671,8 +688,10 @@ void MainWindow::DrawHeader(Context& ui, const Rect& r) {
   const PageInfo& info = kPages[static_cast<size_t>(page_)];
   const float textX = r.x + (logo_ ? theme::kSidebarWidth : 0) + theme::kPagePadding;
   const float textW = std::max(0.0f, r.right() - 3 * kChromeButtonW - theme::kPagePadding - textX);
+  const size_t fx = ui.Enter(Id2("page.title", static_cast<uint64_t>(page_)), -10, 0);
   ui.Text({textX, r.y + 7, textW, 28}, info.title, Style(FontRole::Title));
   ui.Text({textX, r.y + 34, textW, 17}, info.subtitle, Style(FontRole::Small, theme::kTextDim));
+  ui.EndFx(fx);
 
   ButtonOpts chrome; chrome.variant = ButtonVariant::Ghost; chrome.radius = 0;
   const float x = r.right() - 3 * kChromeButtonW;
@@ -700,6 +719,7 @@ void MainWindow::DrawSidebar(Context& ui, const Rect& r) {
     ui.SetFocus(Hash("settings.search"), true);
   }
   list.CutTop(6);
+  ui.NavHighlight();
   for (const auto& group : kNav) {
     ui.SectionLabel(list.CutTop(22).insetLTRB(6, 2, 0, 0), group.label);
     for (int i = 0; i < group.count; ++i) {
@@ -773,7 +793,9 @@ void MainWindow::DrawFooter(Context& ui, const Rect& r) {
 }
 
 void MainWindow::DrawToast(Context& ui, const Rect& body) {
-  if (toastText_.empty() || GetTickCount64() >= toastUntilMs_) return;
+  if (toastText_.empty()) return;
+  const float shown = Smooth(ui.Animate(Hash("toast"), GetTickCount64() < toastUntilMs_ ? 1.0f : 0.0f, 190, 0));
+  if (shown <= 0 && GetTickCount64() >= toastUntilMs_) { toastText_.clear(); return; }
   D2D1_COLOR_F accent = theme::kAccentText;
   const wchar_t* glyph = icon::kInfo;
   if (toastKind_ == ToastKind::Warning) { accent = theme::kWarning; glyph = icon::kWarning; }
@@ -783,11 +805,13 @@ void MainWindow::DrawToast(Context& ui, const Rect& body) {
   const float textH = ui.Measure(toastText_, FontRole::Body, width - 52, true).height;
   const float height = std::max(44.0f, std::ceil(textH) + 24);
   Rect box{body.right() - width - 16, body.bottom() - height - 16, width, height};
+  const size_t fx = ui.BeginFx(shown, 0, 18 * (1 - shown));
   ui.Shadow(box, 8, 16, 0.45f);
   ui.FillRound(box, 8, theme::kSurfaceRaised);
   ui.StrokeRound(box.inset(0.5f), 8, theme::kBorderStrong);
   ui.Icon({box.x + 12, box.y, 20, std::min(box.h, 44.0f)}, glyph, accent);
   ui.Text(box.insetLTRB(40, 12, 14, 12), toastText_, TextStyle{FontRole::Body, theme::kText, Align::Left, false, true, false});
+  ui.EndFx(fx);
 }
 
 void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
@@ -952,6 +976,7 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
       ++onboardingStep_;
   };
 
+  ui.Enter(Id2("onboard.step", static_cast<uint64_t>(onboardingStep_)), 16, 0);
   if (onboardingStep_ == 0) {
     ui.Text(inner.CutTop(32), L"Choose your binds", Style(FontRole::Title));
     ui.Text(inner.CutTop(22), L"Use Set bind to record an input or the gamepad icon to pick buttons. Keep any defaults you like.",

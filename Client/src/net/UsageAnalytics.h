@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -11,6 +12,8 @@
 namespace chatter {
 
 enum class ChatChannel : int;
+// Completed means input dispatch finished, not that the game received the chat.
+enum class DispatchResult { Completed, Prepare, Open, Type, Enter };
 
 class UsageAnalytics {
  public:
@@ -20,9 +23,9 @@ class UsageAnalytics {
   void SetEnabled(bool enabled);
   void Open();
   void Switch();
-  void Sent(ChatChannel channel);
+  void RecordDispatch(DispatchResult result, ChatChannel channel, unsigned retries,
+                      unsigned recovered, std::uint64_t elapsedMs);
   void Blocked();
-  void Aborted();
   void Simulated();
   // First observation makes the session reportable. Flags are sticky; sizes are current.
   void Observe(bool controller, bool overlay, bool mappings, bool stats,
@@ -38,7 +41,10 @@ class UsageAnalytics {
     Clock::time_point start{};
     unsigned seq = 0, opens = 0, switches = 0;
     unsigned team = 0, all = 0, party = 0;
-    unsigned blocked = 0, aborted = 0, simulated = 0;
+    unsigned blocked = 0, simulated = 0;
+    unsigned failedPrepare = 0, failedOpen = 0, failedType = 0, failedEnter = 0;
+    unsigned retries = 0, recovered = 0;
+    std::uint64_t dispatchMs = 0;
     bool controller = false, overlay = false, mappings = false, stats = false;
     unsigned profiles = 0, wheels = 0, slots = 0;
     bool ready = false;

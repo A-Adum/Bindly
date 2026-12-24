@@ -9,7 +9,31 @@
 #include <chrono>
 #include <exception>
 namespace chatter {
+#ifdef BINDLY_CHAT_TEST
+HWND TestForegroundWindow();
+#endif
 namespace {
+HWND ForegroundWindow() {
+#ifdef BINDLY_CHAT_TEST
+  return TestForegroundWindow();
+#else
+  return GetForegroundWindow();
+#endif
+}
+using Clock = std::chrono::steady_clock;
+uint64_t ElapsedMs(Clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+}
+const wchar_t* StageName(DispatchResult result) {
+  switch (result) {
+    case DispatchResult::Prepare: return L"prepare";
+    case DispatchResult::Open: return L"open";
+    case DispatchResult::Type: return L"type";
+    case DispatchResult::Enter: return L"enter";
+    case DispatchResult::Completed: return L"complete";
+  }
+  return L"unknown";
+}
 QuickChatManager* foregroundOwner = nullptr; // installed/called/removed on UI thread
 int Remaining(uint64_t end) {
   uint64_t now = GetTickCount64();
@@ -67,11 +91,13 @@ QuickChatManager::~QuickChatManager() { Stop(); }
 void QuickChatManager::Start(HWND uiWindow) {
   if (worker_.joinable()) return;
   uiWindow_ = uiWindow; stopping_ = false; abort_ = false;
+#ifndef BINDLY_CHAT_TEST
   foregroundOwner = this;
   // Public accessibility window event, delivered out of process; no game function hook.
   foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
       nullptr, ForegroundEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
   if (!foregroundHook_) LogWarn(L"game", L"Foreground event subscription unavailable; real sends disabled");
+#endif
   worker_ = std::thread(&QuickChatManager::WorkerMain, this);
 }
 void QuickChatManager::Stop() {
@@ -86,14 +112,18 @@ void CALLBACK QuickChatManager::ForegroundEvent(HWINEVENTHOOK, DWORD, HWND w, LO
   if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !w) return;
   auto self = foregroundOwner;
   if (!self) return;
-  if (!self->running_) return;
+  std::lock_guard lock(self->mutex_);
   HWND target = self->target_.load(std::memory_order_acquire);
-  if (!target) return;
+  if (!target || (!self->running_ && self->queue_.empty())) return;
   // Crucial: verify with GetForegroundWindow() to avoid false aborts during transient
   // window manager focus handoffs (e.g. radial overlay hiding or caret/IME events).
-  if (w != target && GetForegroundWindow() != target) {
+  if (w != target && ForegroundWindow() != target) {
     self->focusLost_ = true;
-    self->CancelCurrent(false);
+    self->abort_ = true;
+    // If the worker hasn't picked up the activation yet, let it report the
+    // prepare-stage focus abort and discard the rest just like an in-flight job.
+    if (self->running_) self->DropQueuedJobs();
+    self->cv_.notify_all();
   }
 }
 void QuickChatManager::Notify(ChatterEvent tag, uint32_t slot) {
@@ -289,12 +319,6 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   // to the original slot variants, which remain backwards-compatible fallback text.
   const auto pool = BuildPool(*slot, settings);
   if (pool.candidates.empty()) {
-    if (pool.dynamic) {
-      // The generic block reason previously made a missing Stats API, empty
-      // roster and absent rank provider look identical to the user.
-      const auto detail = LiveDataError(*slot, opponents_.Snapshot());
-      LogWarn(L"chat", L"Slot %u (%ls): %ls", slotId, slot->name.c_str(), detail.c_str());
-    }
     return block(pool.dynamic ? BlockReason::DynamicTargetUnavailable : BlockReason::EmptyMessage);
   }
   std::vector<size_t> indices;
@@ -322,8 +346,10 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   EndRandomTarget(slotId);
   HWND window = test ? nullptr : game_.Window();
   if (!test && !window) return block(BlockReason::GameNotRunning);
-  if (!test && (!foregroundHook_ || GetForegroundWindow() != window))
-    return block(BlockReason::GameNotForeground);
+#ifndef BINDLY_CHAT_TEST
+  if (!test && !foregroundHook_) return block(BlockReason::GameNotForeground);
+#endif
+  if (!test && ForegroundWindow() != window) return block(BlockReason::GameNotForeground);
   const auto* profile = config_.activeProfile();
   if (!profile) return block(BlockReason::SlotDisabled);
   std::wstring key = CooldownKey(slotId);
@@ -342,7 +368,9 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
       return block(BlockReason::QueueFull, 0, &lock);
   }
   Job job;
-  job.slotId = slotId; job.slotName = slot->name; job.message = chosen;
+  const uint64_t id = nextJobId_++;
+  job.id = id; job.profileName = profile->name;
+  job.slotId = slotId; job.slotName = slot->name; job.message = std::move(chosen);
   job.channel = slot->channel; job.settings = settings; job.test = test;
   job.source = source; job.cooldownKey = std::move(key);
   job.target = window; job.generation = generation_;
@@ -356,14 +384,21 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
   }
   queue_.push_back(std::move(job));
   lastBlockText_.clear(); lock.unlock();
-  LogInfo(L"chat", L"Activation accepted for slot %u (%ls)", slotId,
-          source == TriggerSource::Radial ? L"radial menu" : L"test button");
+  LogInfo(L"chat", L"#%llu accepted channel=%ls source=%ls mode=%ls", id,
+          ChannelShortName(slot->channel), source == TriggerSource::Radial ? L"radial" : L"UI",
+          test ? L"test" : L"live");
   cv_.notify_one(); Notify(ChatterEvent::StateChanged, slotId);
   return {true, BlockReason::None, 0};
 }
+void QuickChatManager::DropQueuedJobs() {
+  if (queue_.empty()) return;
+  LogInfo(L"chat", L"Cancelled queued jobs #%llu-#%llu before dispatch (%ls)",
+          queue_.front().id, queue_.back().id, focusLost_ ? L"focus lost" : L"cancelled");
+  queue_.clear();
+}
 void QuickChatManager::CancelCurrent(bool) {
   std::lock_guard lock(mutex_);
-  ++generation_; abort_ = true; queue_.clear(); cv_.notify_all();
+  ++generation_; abort_ = true; DropQueuedJobs(); cv_.notify_all();
 }
 void QuickChatManager::SetTestMode(bool enabled) {
   CancelCurrent(false); testMode_.store(enabled); Notify(ChatterEvent::StateChanged, 0);
@@ -402,38 +437,26 @@ bool QuickChatManager::StillSafe(const Job& job, const wchar_t** why) {
   if (stopping_) { if (why) *why = L"Shutdown"; return false; }
   if (focusLost_) { if (why) *why = L"Message aborted because focus changed"; return false; }
   if (abort_) { if (why) *why = L"Message cancelled; close partial game chat manually"; return false; }
-  if (!job.test && (GetForegroundWindow() != job.target || game_.Window() != job.target)) {
+  if (!job.test && (ForegroundWindow() != job.target || game_.Window() != job.target)) {
     focusLost_ = true; abort_ = true;
     if (why) *why = L"Message aborted because focus changed or Rocket League closed";
     return false;
   }
   return true;
 }
-bool QuickChatManager::WaitOrAbort(int ms, const Job& job) {
-  uint64_t until = GetTickCount64() + static_cast<uint64_t>(std::max(0, ms));
+bool QuickChatManager::WaitOrAbort(int ms, const Job& job, int pollMs) {
+  const auto until = Clock::now() + std::chrono::milliseconds(ms);
   for (;;) {
     if (!StillSafe(job, nullptr)) return false;
-    uint64_t now = GetTickCount64();
+    const auto now = Clock::now();
     if (now >= until) return true;
     std::unique_lock lock(mutex_);
-    cv_.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(8, until - now)),
-                 [&] { return stopping_ || abort_; });
+    cv_.wait_until(lock, std::min(until, now + std::chrono::milliseconds(pollMs)),
+                   [&] { return stopping_ || abort_; });
   }
 }
 bool QuickChatManager::WaitForStableFocus(int ms, const Job& job) {
-  if (job.test || ms <= 0) return StillSafe(job, nullptr);
-  // This is intentionally stricter than a single foreground check. Alt-tab transitions
-  // can briefly report the game as active while Windows is still changing ownership.
-  const uint64_t until = GetTickCount64() + static_cast<uint64_t>(ms);
-  for (;;) {
-    if (!StillSafe(job, nullptr)) return false;
-    if (GetForegroundWindow() != job.target) return false;
-    const uint64_t now = GetTickCount64();
-    if (now >= until) return true;
-    std::unique_lock lock(mutex_);
-    cv_.wait_for(lock, std::chrono::milliseconds(std::min<uint64_t>(5, until - now)),
-                 [&] { return stopping_ || abort_; });
-  }
+  return job.test ? StillSafe(job, nullptr) : WaitOrAbort(ms, job, 5);
 }
 void QuickChatManager::WorkerMain() {
   for (;;) {
@@ -448,20 +471,57 @@ void QuickChatManager::WorkerMain() {
       currentChannel_ = job.channel; typed_ = 0;
       total_ = static_cast<int>(CodePointCount(job.message)); phase_ = ExecPhase::OpeningChat;
     }
-    try { Execute(job); }
-    catch (const std::exception&) { Finish(job, false, L"Input worker error; message stopped"); }
-    catch (...) { Finish(job, false, L"Unexpected input error; message stopped"); }
+    Execute(job);
     {
       std::lock_guard lock(mutex_); running_ = false; phase_ = ExecPhase::Idle;
-      if (abort_) queue_.clear();
+      if (abort_) DropQueuedJobs();
       if (queue_.empty()) target_ = nullptr;
     }
     Notify(ChatterEvent::StateChanged, job.slotId);
   }
   sender_.ReleaseHeldModifiers();
 }
+struct QuickChatManager::DispatchTrace {
+  Clock::time_point start = Clock::now();
+  DispatchResult result = DispatchResult::Prepare;
+  enum class Stop { Cancelled, Input, Modifier, Worker } stop = Stop::Cancelled;
+  unsigned retries = 0;
+  unsigned recovered = 0;
+  unsigned unicode = 0;
+  uint64_t prepModifierMs = 0;
+  uint64_t openWaitMs = 0;
+  uint64_t enterWaitMs = 0;
+  bool enterAttempted = false;
+  const wchar_t* failedMethod = L"none";
+};
+
 void QuickChatManager::Execute(const Job& job) {
-  const wchar_t* reason = L"Message cancelled";
+  DispatchTrace trace;
+  try {
+    Dispatch(job, trace);
+  } catch (const std::exception&) {
+    trace.stop = DispatchTrace::Stop::Worker;
+  }
+  // One cleanup and outcome even on an interrupted wait or a worker error.
+  Finish(job, trace);
+}
+
+void QuickChatManager::Dispatch(const Job& job, DispatchTrace& trace) {
+  auto senderFailure = [&] {
+    if (trace.result == DispatchResult::Type)
+      trace.failedMethod = sender_.UsedUnicode() ? L"unicode" : L"layout";
+    if (sender_.SafetyAborted()) {
+      if (!abort_ && !stopping_) focusLost_ = true;
+    } else {
+      trace.stop = sender_.ModifierBlocked() ? DispatchTrace::Stop::Modifier
+                                             : DispatchTrace::Stop::Input;
+    }
+  };
+  if (!job.test) {
+    sender_.ClearError();
+    sender_.SetTarget(job.target, &abort_);
+    sender_.SetTypingMode(job.settings.typingMode);
+  }
   int wait = 0;
   {
     std::lock_guard lock(mutex_);
@@ -469,58 +529,66 @@ void QuickChatManager::Execute(const Job& job) {
     auto it = slotCooldownUntil_.find(job.cooldownKey);
     if (it != slotCooldownUntil_.end()) wait = std::max(wait, Remaining(it->second));
   }
-  if (!WaitOrAbort(wait, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
-  if (!job.test) {
-    uint64_t until = GetTickCount64() + 1500;
-    // Radial activation is a controller chord, so only stuck physical keyboard modifiers
-    // can corrupt the synthetic keystrokes that follow.
-    while (InputSender::PhysicalModifiersDown()) {
-      if (!WaitOrAbort(8, job)) { StillSafe(job, &reason); Finish(job, false, reason); return; }
-      if (GetTickCount64() >= until) { Finish(job, false, L"Release the activation key and modifiers"); return; }
-    }
-    sender_.ClearError(); sender_.SetTarget(job.target, &abort_);
-    sender_.SetTypingMode(job.settings.typingMode);
+  if (!WaitOrAbort(wait, job)) return;
+  if (!job.test && InputSender::PhysicalModifiersDown()) {
+    const auto started = Clock::now();
+    do {
+      const bool safe = WaitOrAbort(8, job);
+      trace.prepModifierMs = ElapsedMs(started);
+      if (!safe) return;
+      if (!InputSender::PhysicalModifiersDown()) break;
+      if (trace.prepModifierMs >= 1500) {
+        trace.stop = DispatchTrace::Stop::Modifier;
+        return;
+      }
+    } while (true);
   }
-  if (!WaitForStableFocus(job.settings.focusStabilityMs, job)) {
-    StillSafe(job, &reason);
-    Finish(job, false, reason);
-    return;
-  }
+  if (!WaitForStableFocus(job.settings.focusStabilityMs, job)) return;
   SetPhase(ExecPhase::OpeningChat);
-  LogInfo(L"chat", L"Message started: slot %u, channel %ls, %ls", job.slotId,
-          ChannelDisplayName(job.channel), job.test ? L"internal test" : L"foreground verified");
+  trace.result = DispatchResult::Open;
   if (job.test) {
     std::lock_guard lock(mutex_);
     test_.active = true; test_.aborted = false; test_.text.clear();
     test_.header = std::wstring(ChannelDisplayName(job.channel)) + L" (" + HotkeyDisplay(job.chatKey) + L")";
-  } else if (!sender_.TapKey(job.chatKey.vk, job.chatKey.mods)) {
-    Finish(job, false, sender_.lastError().c_str()); return;
+  } else {
+    LogInfo(L"chat", L"#%llu focus verified channel=%ls codePoints=%d mode=%ls "
+            L"configuredMs(open/char/send/focus)=%d/%d/%d/%d", job.id,
+            ChannelShortName(job.channel), total_, TypingModeName(job.settings.typingMode),
+            job.settings.chatOpenDelayMs, job.settings.charDelayMs, job.settings.sendDelayMs,
+            job.settings.focusStabilityMs);
+    if (!StillSafe(job, nullptr)) return;
+    if (!sender_.TapKey(job.chatKey.vk, job.chatKey.mods)) return senderFailure();
   }
-  if (job.settings.chatOpenDelayMs > 0 && !WaitOrAbort(job.settings.chatOpenDelayMs, job)) {
-    StillSafe(job, &reason); Finish(job, false, reason); return;
-  }
+  const auto opened = Clock::now();
+  if (!job.test) LogInfo(L"chat", L"#%llu opener dispatched; waiting for typing", job.id);
+  const bool ready = WaitOrAbort(job.settings.chatOpenDelayMs, job);
+  trace.openWaitMs = ElapsedMs(opened);
+  if (!ready) return;
+
+  trace.result = DispatchResult::Type;
   SetPhase(ExecPhase::Typing);
   for (size_t i = 0; i < job.message.size();) {
-    if (!StillSafe(job, &reason)) { Finish(job, false, reason); return; }
+    if (!StillSafe(job, nullptr)) return;
     size_t count = CharLengthAt(job.message, i);
     if (job.test) {
       std::lock_guard lock(mutex_);
       test_.text.append(job.message, i, count);
-    } else if (!sender_.TypeCodePoint(job.message, i)) {
-      const std::wstring firstError = sender_.lastError();
-      bool recovered = false;
-      if (job.settings.retryFailedKeystroke && WaitOrAbort(12, job) && StillSafe(job, nullptr)) {
+    } else {
+      if (!sender_.TypeCodePoint(job.message, i)) {
+        if (!job.settings.retryFailedKeystroke || !sender_.CanRetry()) return senderFailure();
+        if (!trace.retries)
+          LogWarn(L"chat", L"#%llu type rejected after %d/%d code points; retry pending: %ls",
+                  job.id, typed_, total_, sender_.lastError().c_str());
+        if (!WaitOrAbort(12, job) || !StillSafe(job, nullptr)) return;
         sender_.ClearError();
-        recovered = sender_.TypeCodePoint(job.message, i) != 0;
-        if (recovered) LogWarn(L"chat", L"Recovered a rejected keystroke for slot %u", job.slotId);
+        ++trace.retries;
+        if (!sender_.TypeCodePoint(job.message, i)) return senderFailure();
+        ++trace.recovered;
       }
-      if (!recovered) {
-        LogWarn(L"chat", L"Keystroke rejected for slot %u at char %zu of %zu: %ls",
-                job.slotId, i, job.message.size(),
-                sender_.lastError().empty() ? firstError.c_str() : sender_.lastError().c_str());
-        Finish(job, false, sender_.lastError().empty() ? firstError.c_str() : sender_.lastError().c_str());
-        return;
-      }
+      if (sender_.UsedUnicode()) ++trace.unicode;
+      if (!i)
+        LogInfo(L"chat", L"#%llu first code point dispatched via %ls; opener-to-first=%llu ms",
+                job.id, sender_.UsedUnicode() ? L"unicode" : L"layout", ElapsedMs(opened));
     }
     const wchar_t typedChar = job.message[i];
     i += count;
@@ -538,39 +606,57 @@ void QuickChatManager::Execute(const Job& job) {
       delay += RandomInt(-jitter, jitter);
     }
     delay = std::max(0, delay);
-    if (delay > 0 && !WaitOrAbort(delay, job)) {
-      StillSafe(job, &reason); Finish(job, false, reason); return;
-    }
+    if (delay > 0 && !WaitOrAbort(delay, job)) return;
   }
+  trace.result = DispatchResult::Enter;
   SetPhase(ExecPhase::WaitingBeforeSend);
-  if (job.settings.sendDelayMs > 0 && !WaitOrAbort(job.settings.sendDelayMs, job)) {
-    StillSafe(job, &reason); Finish(job, false, reason); return;
-  }
-  if (!WaitForStableFocus(job.settings.focusStabilityMs, job)) {
-    StillSafe(job, &reason); Finish(job, false, reason); return;
-  }
+  const auto waiting = Clock::now();
+  const bool readyToSend = WaitOrAbort(job.settings.sendDelayMs, job) &&
+                           WaitForStableFocus(job.settings.focusStabilityMs, job);
+  trace.enterWaitMs = ElapsedMs(waiting);
+  if (!readyToSend) return;
   SetPhase(ExecPhase::Sending);
-  if (!job.test && !sender_.TapKey(VK_RETURN)) {
-    Finish(job, false, sender_.lastError().c_str()); return;
+  if (!job.test) {
+    if (!StillSafe(job, nullptr)) return;
+    trace.enterAttempted = true;
+    if (!sender_.TapKey(VK_RETURN)) return senderFailure();
   }
-  Finish(job, true, job.test ? L"Simulation completed (no Windows input sent)" : L"Message completed");
+  trace.result = DispatchResult::Completed;
 }
-void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reason) {
-  // Copy before cleanup, which can replace the sender's error string.
-  std::wstring description = reason ? reason : L"";
+void QuickChatManager::Finish(const Job& job, const DispatchTrace& trace) {
+  using Stop = DispatchTrace::Stop;
+  const bool success = trace.result == DispatchResult::Completed;
+  const bool cancelled = !success && trace.stop == Stop::Cancelled;
+  const bool modifier = !success && trace.stop == Stop::Modifier;
   sender_.ReleaseHeldModifiers();
+  const wchar_t* reason = L"Windows input dispatched; game receipt unknown";
+  if (cancelled) {
+    reason = L"Message cancelled";
+    StillSafe(job, &reason);
+  } else if (modifier) {
+    reason = L"Modifier held too long";
+  } else if (!success) {
+    reason = trace.stop == Stop::Worker ? L"Input worker error" : sender_.lastError().c_str();
+  }
+  auto& usage = UsageAnalytics::Get();
   if (job.test) {
-    if (success) ++testSentCount_; else ++testAbortedCount_;
-  } else {
     if (success) {
-      ++sentCount_;
-      LogInfo(L"chat", L"Message completed: slot %u, channel %ls (%ls)",
-              job.slotId, ChannelDisplayName(job.channel), description.c_str());
-    } else {
-      ++abortedCount_;
-      LogWarn(L"chat", L"Message aborted: slot %u, channel %ls, reason: %ls",
-              job.slotId, ChannelDisplayName(job.channel), description.c_str());
-    }
+      ++testSentCount_;
+      reason = L"Simulation completed (no Windows input sent)";
+      usage.Simulated();
+    } else ++testAbortedCount_;
+    LogInfo(L"chat", L"#%llu simulation: %ls", job.id, reason);
+  } else {
+    if (success) ++sentCount_; else ++abortedCount_;
+    const auto elapsed = ElapsedMs(trace.start);
+    usage.RecordDispatch(trace.result, job.channel, trace.retries, trace.recovered, elapsed);
+    Logger::Get().Writef(success ? LogLevel::Info : LogLevel::Warn, L"chat",
+        L"#%llu channel=%ls stage=%ls codePoints=%d/%d unicode=%u retries=%u recovered=%u "
+        L"openWaitMs=%llu preEnterMs=%llu modifierWaitMs=%llu elapsedMs=%llu failedMethod=%ls Enter=%ls: %ls",
+        job.id, ChannelShortName(job.channel), StageName(trace.result), typed_, total_,
+        trace.unicode, trace.retries, trace.recovered, trace.openWaitMs, trace.enterWaitMs,
+        trace.prepModifierMs + sender_.ModifierWaitMs(), elapsed, trace.failedMethod,
+        success ? L"dispatched" : trace.enterAttempted ? L"not confirmed" : L"skipped", reason);
   }
   {
     std::lock_guard lock(mutex_);
@@ -583,30 +669,29 @@ void QuickChatManager::Finish(const Job& job, bool success, const wchar_t* reaso
       }
       slotCooldownUntil_[job.cooldownKey] = now + job.settings.perMessageCooldownMs;
     }
-    if (!success) { abort_ = true; queue_.clear(); }
+    if (!success) { abort_ = true; DropQueuedJobs(); }
     if (job.test) {
       test_.active = false; test_.aborted = !success;
-      test_.notes.push_back(description);
+      test_.notes.emplace_back(reason);
       if (test_.notes.size() > 12) test_.notes.erase(test_.notes.begin());
     }
     SessionActivity act;
     act.time = CurrentTimeStr();
     act.slotName = job.slotName;
-    const auto* prof = config_.activeProfile();
-    act.profileName = prof ? prof->name : L"";
+    act.profileName = job.profileName;
     act.channel = ChannelShortName(job.channel);
-    act.status = success ? (job.test ? L"Simulated" : L"Sent") : (job.test ? L"Test Aborted" : L"Cancelled");
+    act.status = success ? (job.test ? L"Simulated" : L"Dispatched")
+                         : job.test ? L"Test Aborted" : cancelled ? L"Cancelled"
+                         : modifier ? L"Modifier timeout" : L"Input failed";
     act.source = (job.test ? L"Test" : job.source == TriggerSource::Radial ? L"Radial" : L"UI");
-    act.kind = success ? (job.test ? ActivityKind::Simulated : ActivityKind::Sent) : (job.test ? ActivityKind::Aborted : ActivityKind::Cancelled);
+    act.kind = success ? (job.test ? ActivityKind::Simulated : ActivityKind::Sent)
+                       : (!job.test && cancelled ? ActivityKind::Cancelled : ActivityKind::Aborted);
     activityHistory_.push_front(std::move(act));
     if (activityHistory_.size() > 20) activityHistory_.pop_back();
   }
-  auto& usage = UsageAnalytics::Get();
-  if (!success) usage.Aborted();
-  else if (job.test) usage.Simulated();
-  else usage.Sent(job.channel);
   Notify(success ? (job.test ? ChatterEvent::TestOutput : ChatterEvent::MessageSent)
-                 : ChatterEvent::MessageAborted, job.slotId);
+                 : cancelled || job.test ? ChatterEvent::MessageAborted
+                 : modifier ? ChatterEvent::ModifierTimeout : ChatterEvent::MessageFailed, job.slotId);
 }
 
 std::vector<SessionActivity> QuickChatManager::GetActivityHistory() const {

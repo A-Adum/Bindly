@@ -107,11 +107,66 @@ void Render(IWICImagingFactory* wic, ControllerTextures& textures, const char* p
   assert(pixel(105, 75) == xbox && pixel(105, 375) != ps);
 }
 
+void TestCommunitySkins(IWICImagingFactory* wic, const fs::path& root) {
+  const auto folder = root / L"community";
+  const auto source = root / L"manual.png";
+  MakeSkin(wic, source, true);
+  std::string png;
+  assert(ReadBinaryFile(source.wstring(), png, 4096));
+  ControllerTexture preview;
+  assert(ControllerTextures::Preview(png, preview));
+  assert(preview.pixels[18] == 128 && preview.pixels[19] == 128);
+  constexpr int64_t marketId = 9000000001LL;
+  ControllerTextures textures(folder.wstring());
+  Finish(textures);
+  textures.ImportBytes(0, png, marketId);
+  Finish(textures);
+  assert(textures.Get(0).marketId == marketId && !textures.Get(1).marketId);
+  const auto installed = fs::directory_iterator(folder)->path();
+  std::string local;
+  assert(ReadBinaryFile(installed.wstring(), local, 4096));
+  assert(ControllerTextures::Preview(local, preview) && local == png && !preview.marketId);
+
+  textures.ImportBytes(0, png.substr(0, png.size() - 1), marketId + 1);
+  Finish(textures, false);
+  assert(textures.Get(0).marketId == marketId && textures.Get(0).pixels[19] == 128);
+  ControllerTextures restored(folder.wstring());
+  Finish(restored);
+  assert(restored.Get(0).marketId == marketId && restored.Get(0).pixels[19] == 128);
+  restored.Import(1, installed.wstring());  // a local copy must not inherit provenance
+  Finish(restored);
+  assert(restored.Get(1).pixels && !restored.Get(1).marketId);
+  restored.Remove(0);
+  Finish(restored);
+  assert(!restored.Get(0).marketId && !fs::exists(installed));
+
+  restored.ImportBytes(0, png, marketId);
+  Finish(restored);
+  MakeSkin(wic, source, false);
+  std::string replacement;
+  assert(ReadBinaryFile(source.wstring(), replacement, 4096));
+  assert(WriteBinaryFileAtomic(installed.wstring(), replacement));
+  restored.Remove(0);
+  Finish(restored, false);
+  assert(!restored.Get(0).marketId && restored.Get(0).pixels[19] == 255);
+  assert(ReadBinaryFile(installed.wstring(), local, 4096) && local == replacement);
+
+  restored.ImportBytes(0, png, marketId);
+  Finish(restored);
+  restored.Import(0, source.wstring());
+  Finish(restored);
+  ControllerTextures manual(folder.wstring());
+  Finish(manual);
+  assert(!manual.Get(0).marketId && manual.Get(0).pixels[19] == 255);
+  assert(!manual.Get(1).marketId && manual.Get(1).pixels[19] == 128);
+}
+
 void Run(const char* proof) {
   ComPtr<IWICImagingFactory> wic;
   assert(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.put()))));
   const auto root = fs::temp_directory_path() / (L"BindlySkinTest-" + std::to_wstring(GetCurrentProcessId()));
   assert(fs::create_directory(root));
+  TestCommunitySkins(wic.get(), root);
   const auto folder = root / L"local";
   const auto source = root / L"download.png";
   {

@@ -1,9 +1,14 @@
-# Separate projects and deployment bundles, not part of the desktop distribution.
-/Web/
-/Bot/
-/*.zip
-/build/
-/build-*/
+# Only the desktop client and its build, release and licensing files belong here.
+/*
+!/.gitignore
+!/.github/
+!/Client/
+!/LICENSE
+!/THIRD-PARTY-NOTICES.txt
+!/README.md
+!/RELEASE.md
+
+/Client/supabase/
 
 # Local credentials, session data and diagnostic dumps.
 .env

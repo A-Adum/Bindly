@@ -514,7 +514,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       settings.charJitterPercent = 20;
     } else if (settings.timingPreset == TimingPreset::Balanced) {
       settings.charDelayMs = 22;
-      settings.chatOpenDelayMs = 90;
+      settings.chatOpenDelayMs = kBalancedChatOpenMs;
       settings.sendDelayMs = 60;
       settings.charJitterPercent = 35;
     } else if (settings.timingPreset == TimingPreset::Compatibility) {
@@ -550,7 +550,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     advNumber("settings.send", L"Pre-send delay", L"Delay after the final character before pressing Enter.", settings.sendDelayMs, 0, 5000, 5, L" ms");
     toggle("settings.adaptive", L"Adaptive character pacing", L"Adds a small amount of extra spacing after punctuation and complex Unicode characters.", settings.adaptiveTyping);
     advNumber("settings.focusstable", L"Foreground stability window", L"Rocket League must remain the foreground target for this long immediately before opening chat and pressing Enter.", settings.focusStabilityMs, 0, 500, 5, L" ms");
-    toggle("settings.retrykey", L"Retry one rejected character", L"If Windows rejects one character event, retry it once only while Rocket League is still safely focused.", settings.retryFailedKeystroke);
+    toggle("settings.retrykey", L"Retry one rejected character", L"Retry once only if Windows accepted no input for that character and the game is still focused.", settings.retryFailedKeystroke);
   }
 
   section(L"Windows & tray");
@@ -625,7 +625,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     if (ui.Toggle(Hash("settings.usage"), usageRow, &enabled)) ctx.host.SetUsageConsent(enabled);
     static constexpr wchar_t disclosure[] =
         L"Bindly periodically sends bindly.org the app version, time open, a random ID for this session and a report number. "
-        L"Counts include radial opens, sends by channel, blocked and aborted attempts, simulations, profile switches, profiles, wheels and slots. "
+        L"Totals include wheel opens, sends by channel, blocked and aborted attempts, failure stages, retries, send duration, simulations, profile switches, profiles, wheels and slots. "
         L"It also reports whether a controller or Stats API connected and whether the overlay or mappings were enabled. "
         L"No chat text, names, account data, logs or persistent IDs. This choice is not included in backups.";
     const float width = area.w - 10;
