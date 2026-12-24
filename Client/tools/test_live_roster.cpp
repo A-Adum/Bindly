@@ -55,6 +55,54 @@ std::string Frame(const std::string& players = roster, int playlist = 11, std::s
          R"("bOvertime":false,"bHasTarget":true,"Target":)" + viewed + "}}";
 }
 
+void CheckCameraIdentity() {
+  OpponentContext c;
+  // The local car and a teammate both carry vehicle fields. The camera points
+  // at the second player, not the first entry with a car.
+  const std::string live = R"({"Name":"Mate","PrimaryId":"Steam|1|0","TeamNum":0,"Shortcut":1,
+      "bHasCar":true,"Boost":75,"Speed":1000,"bOnGround":true},
+    {"Name":"Local","PrimaryId":"Epic|2|0","TeamNum":0,"Shortcut":2,
+      "bHasCar":true,"Boost":0,"Speed":0,"bOnGround":true},
+    {"Name":"Opponent","PrimaryId":"Steam|3|0","TeamNum":1,"Shortcut":3})";
+  const auto packet = [&](const std::string& game) {
+    Feed(c, "UpdateState", R"({"MatchGuid":"match","Players":[)" + live +
+         R"(],"Game":{"PlaylistId":11,)" + game + "}}", true);
+  };
+  packet(R"("bHasTarget":false,"Target":{"TeamNum":0,"Name":"Local","Shortcut":2})");
+  assert(!c.Snapshot().localTeamKnown && !c.Resolve(T::Opponent1));
+  packet(R"("bHasTarget":true,"Target":{"TeamNum":0,"Name":"","Shortcut":0})");
+  assert(!c.Snapshot().localTeamKnown);
+  packet(R"("bHasTarget":true,"Target":{"TeamNum":1,"Name":"Local","Shortcut":2})");
+  assert(!c.Snapshot().localTeamKnown);
+  packet(R"("bHasTarget":true,"Target":{"TeamNum":0,"Name":"Local","Shortcut":2})");
+  assert(c.Snapshot().localTeam == 0 && c.Snapshot().opponents.size() == 1);
+  assert(c.Resolve(T::Opponent1)->name == L"Opponent");
+  Access::Cache(c, L"Steam|3|0", R"({"playlists":[{"id":11,"mmr":800}]})");
+  Access::Refresh(c);
+  assert(!Access::LookedUp(c, L"Epic|2|0") && !Access::LookedUp(c, L"Steam|1|0"));
+  Access::Cache(c, L"Epic|2|0", R"({"playlists":[{"id":11,"mmr":1100}]})");
+  c.SetCompareOwnMmr(true);
+  Access::Refresh(c);
+  assert(c.Snapshot().localMmr == 1100 && !Access::LookedUp(c, L"Steam|1|0"));
+  packet(R"("bHasTarget":false)");
+  assert(c.Snapshot().localMmr == -1 && c.Resolve(T::Opponent1)->name == L"Opponent");
+  packet(R"("Target":{"Name":"Opponent","TeamNum":1,"Shortcut":3})");
+  assert(c.Snapshot().localTeam == 0 && c.Resolve(T::Opponent1)->name == L"Opponent");
+  packet(R"("bSpectating":true,"Target":{"TeamNum":0,"Name":"Local"})");
+  assert(!c.Snapshot().localTeamKnown && !c.Resolve(T::Opponent1));
+  packet(R"("Target":{"Shortcut":2})");
+  assert(c.Snapshot().localTeam == 0);
+  Feed(c, "UpdateState", Frame(std::string(first) +
+      R"(,{"Name":"Local","TeamNum":1,"PrimaryId":"Epic|2|0"})", 11, "match", "{}"));
+  assert(c.Snapshot().localTeam == 1 && c.Resolve(T::Opponent1)->name == L"One");
+  Feed(c, "UpdateState", Frame(friendPlayer, 11, "match", R"({"Name":"Friend","TeamNum":1})"));
+  assert(!c.Snapshot().localTeamKnown && !c.Resolve(T::Opponent1));
+  Feed(c, "UpdateState", Frame(roster, 11, "next", R"({"Name":"Me"})"));
+  assert(c.Snapshot().localTeam == 1 && c.Resolve(T::Opponent1)->name == L"One");
+  Feed(c, "UpdateState", Frame(roster, 11, "third", R"({"PrimaryId":"Epic|3|0"})"));
+  assert(c.Snapshot().localTeam == 0 && c.Resolve(T::Opponent1)->name == L"Me");
+}
+
 void CheckSelectors() {
   OpponentContext c;
   Feed(c, "UpdateState", Frame(), true);
@@ -146,7 +194,7 @@ void CheckEvents() {
   assert(c.Resolve(T::LastScorer)->name == L"One" && c.Snapshot().goalSpeedKph == -1);
   Feed(c, "PlayerLeft", R"({"PlayerName":"One","PrimaryId":"Epic|3|0"})");
   assert(!c.Resolve(T::LastScorer) && !c.Resolve(T::Opponent3));
-  Feed(c, "UpdateState", Frame(std::string(first) + R"(,{"Name":"One","TeamNum":0,"Shortcut":8})"));
+  Feed(c, "UpdateState", Frame(std::string(me) + ',' + first + R"(,{"Name":"One","TeamNum":0,"Shortcut":8})"));
   Feed(c, "CrossbarHit", R"({"BallLastTouch":{"Player":{"Name":"One","TeamNum":0}}})");
   assert(!c.Resolve(T::LastCrossbar));
   Feed(c, "CrossbarHit", bar);
@@ -212,6 +260,7 @@ void CheckPrivacyAndCache() {
   assert(!c.Snapshot().localTeamKnown && c.Snapshot().opponents.empty());
   const auto duplicate = roster + R"(,{"TeamNum":1,"Name":"Me","PrimaryId":"Steam|6|0","Shortcut":6})";
   Feed(c, "UpdateState", Frame(duplicate, 11, "B", R"({"Name":"Me","TeamNum":1})"));
+  assert(!c.Snapshot().localTeamKnown && !c.Resolve(T::Opponent1));
   Access::Refresh(c);
   assert(c.Snapshot().localMmr == -1 && !Access::LookedUp(c, L"Steam|6|0"));
   Feed(c, "UpdateState", Frame(duplicate, 11, "B"));
@@ -220,8 +269,9 @@ void CheckPrivacyAndCache() {
   Feed(c, "UpdateState", Frame(roster, 11, "B", R"({"Name":"One","TeamNum":1})"));
   Access::Refresh(c);
   assert(c.Snapshot().localMmr == -1 && !Access::LookedUp(c, L"Steam|2|0"));
-  const auto spectator = roster + R"(,{"TeamNum":0,"Name":"Watch","PrimaryId":"Steam|7|0","bHasCar":true})";
-  Feed(c, "UpdateState", Frame(spectator, 11, "C"));
+  Feed(c, "UpdateState", R"({"MatchGuid":"C","Game":{"PlaylistId":11,"bIsSpectator":true,
+    "bHasTarget":true,"Target":{"TeamNum":1,"Name":"Me"}},"Players":[)" + roster +
+    R"(,{"TeamNum":0,"Name":"Watch","PrimaryId":"Steam|7|0","bHasCar":true}]})");
   Access::Refresh(c);
   assert(c.Snapshot().localMmr == -1 && !Access::LookedUp(c, L"Steam|7|0"));
 }
@@ -258,6 +308,7 @@ void CheckReset() {
 }  // namespace
 
 int main() {
+  CheckCameraIdentity();
   CheckSelectors();
   CheckEvents();
   CheckPrivacyAndCache();

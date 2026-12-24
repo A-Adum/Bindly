@@ -173,19 +173,63 @@ bool MatchesReference(const json::Value& ref, int team, std::wstring_view name, 
   return wanted < 0 || shortcut < 0 || wanted == shortcut;
 }
 
-std::wstring LocalId(const json::Value& players, const json::Value& target, int team) {
-  if (team < 0 || team != Count(target[L"TeamNum"])) return {};
-  const json::Value* match = nullptr;
+// Car telemetry can be present for teammates too. Only the live camera identifies
+// the account; after that, follow its roster entry rather than a different POV.
+struct LocalView {
+  int team = -1;
+  bool viewingAccount = false;
+};
+
+LocalView ResolveLocalView(const json::Value& game, const json::Value& players,
+                           std::wstring& account, int previousTeam) {
+  if (game[L"bSpectator"].asBool() || game[L"bIsSpectator"].asBool() ||
+      game[L"bSpectating"].asBool()) return {};
+
+  const auto& target = game[L"Target"];
+  const bool active = target.isObject() && game[L"bHasTarget"].asBool(true);
+  const int team = Count(target[L"TeamNum"]);
+  const int shortcut = Count(target[L"Shortcut"]);
+  const auto name = target[L"Name"].asString();
+  const auto id = target[L"PrimaryId"].asString();
+  const bool byId = IsRankableId(id);
+  const bool canMatch = active && (!target.has(L"TeamNum") || team == 0 || team == 1) &&
+                        (byId || !name.empty() || shortcut > 0);
+  const json::Value* viewed = nullptr;
+  const json::Value* owner = nullptr;
+  bool ambiguous = false;
   for (const auto& p : players.items()) {
-    if (Count(p[L"TeamNum"]) != team ||
-        !MatchesReference(target, team, p[L"Name"].asString(), Count(p[L"Shortcut"]))) continue;
-    if (match) return {};
-    match = &p;
+    const int side = Count(p[L"TeamNum"]);
+    if (side != 0 && side != 1) continue;
+    if (!account.empty() && p[L"PrimaryId"].asString() == account) {
+      if (owner) return {};
+      owner = &p;
+    }
+    if (!canMatch || (team >= 0 && side != team)) continue;
+    if (byId && p[L"PrimaryId"].asString() != id) continue;
+    if (!name.empty() && p[L"Name"].asString() != name) continue;
+    if (shortcut > 0 && Count(p[L"Shortcut"]) != shortcut &&
+        (p.has(L"Shortcut") || (name.empty() && !byId))) continue;
+    if (viewed) ambiguous = true;
+    viewed = &p;
   }
-  if (!match) return {};
-  auto id = (*match)[L"PrimaryId"].asString();
-  if (!IsRankableId(id)) return {};
-  return id;
+  if (ambiguous) viewed = nullptr;
+  if (!account.empty()) {
+    if (!owner) return {};
+    return {Count((*owner)[L"TeamNum"]), owner == viewed};
+  }
+  if (!viewed) {
+    // Some packets provide only an explicit camera team. Never interpret the
+    // default empty player reference (empty name, zero shortcut) as Blue.
+    if (game[L"bHasTarget"].asBool() && (team == 0 || team == 1) &&
+        !target.has(L"Name") && !target.has(L"Shortcut") && !target.has(L"PrimaryId"))
+      return {team, false};
+    return {};
+  }
+  const int side = Count((*viewed)[L"TeamNum"]);
+  if (previousTeam >= 0 && previousTeam != side) return {};
+  auto primary = (*viewed)[L"PrimaryId"].asString();
+  if (IsRankableId(primary)) account = std::move(primary);
+  return {side, !account.empty()};
 }
 
 OpponentPlayer* EventPlayer(std::vector<OpponentPlayer>& roster, const json::Value& ref) {
@@ -551,27 +595,10 @@ void OpponentContext::UpdateStateLocked(const json::Value& data) {
     return;
   }
 
-  const auto& target = game[L"Target"];
-  const int viewedTeam = game[L"bHasTarget"].asBool() ? Count(target[L"TeamNum"]) : -1;
-  // Vehicle telemetry is documented as spectator-only. A spectator's POV isn't their ID.
-  const bool spectator = game[L"bSpectator"].asBool() || game[L"bIsSpectator"].asBool() ||
-      game[L"bSpectating"].asBool() ||
-      std::any_of(players.items().begin(), players.items().end(), [](const auto& p) {
-        return p.has(L"bHasCar") || p.has(L"Boost") || p.has(L"Speed");
-      });
-  int team = spectator ? -1 : state_.localTeam;
-  std::wstring localId;
-  if (!spectator && (viewedTeam == 0 || viewedTeam == 1)) {
-    localId = LocalId(players, target, viewedTeam);
-    // A POV change must not turn our own team into rank lookup candidates. Only
-    // follow a team switch when the same local account is on the new team.
-    if (team < 0 || (!localId.empty() && localId == localPrimaryId_)) team = viewedTeam;
-    if (localPrimaryId_.empty() && team == viewedTeam) localPrimaryId_ = localId;
-  }
+  const auto [team, identified] = ResolveLocalView(game, players, localPrimaryId_, state_.localTeam);
   const bool teamChanged = Assign(state_.localTeam, team);
   state_.localTeamKnown = team >= 0;
   changed |= teamChanged;
-  const bool identified = team == viewedTeam && !localId.empty() && localId == localPrimaryId_;
   const bool refresh = Assign(localTargetKnown_, identified) && compareOwnMmr_;
   if (refresh || teamChanged) changed |= Assign(state_.localMmr, -1);
   changed |= Assign(state_.timeSeconds, Count(game[L"TimeSeconds"]));

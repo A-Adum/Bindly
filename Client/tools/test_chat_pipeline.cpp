@@ -9,6 +9,11 @@ using namespace chatter;
 namespace chatter::game {
 struct OpponentContextTestAccess {
   static void Feed(OpponentContext& context, std::string_view json) { context.ProcessPacket(json); }
+  static void LoadRank(OpponentContext& c) {
+    c.skillCache_[L"Epic|rival|0"] = {R"({"playlists":[{"id":11,"tier":13,"mmr":900}]})",
+                                     std::chrono::steady_clock::now(), true};
+    c.RefreshRanks();
+  }
 };
 }
 namespace {
@@ -201,5 +206,15 @@ int main() {
   }
   OpponentContextTestAccess::Feed(opponents, R"({"Event":"MatchDestroyed","Data":{"MatchGuid":"m"}})");
   for (const auto& sector : wheel->slots) assert(!chat.PreviewSlot(sector.id).valid);
+  const auto* ranks = profiles.FindWheel(profiles.AddRankRoastsWheel());
+  assert(ranks);
+  OpponentContextTestAccess::Feed(opponents, R"({"Event":"UpdateState","Data":{"MatchGuid":"ranked",
+    "Game":{"PlaylistId":11,"bHasTarget":true,"Target":{"Name":"Self","TeamNum":0,"Shortcut":2}},
+    "Players":[{"Name":"Mate","TeamNum":0,"PrimaryId":"Steam|1|0","Shortcut":1,"Boost":90},
+               {"Name":"Self","TeamNum":0,"PrimaryId":"Steam|2|0","Shortcut":2,"bHasCar":true},
+               {"Name":"Rival","TeamNum":1,"PrimaryId":"Epic|rival|0","Shortcut":3}]}})");
+  OpponentContextTestAccess::LoadRank(opponents);
+  const auto whiff = chat.PreviewSlot(ranks->slots.back().id);
+  assert(whiff.valid && whiff.text.starts_with(L"Rival,") && whiff.text.find(L"Diamond") != std::wstring::npos);
   chat.Stop();
 }
