@@ -132,26 +132,49 @@ class SettingsPage {
   bool showRadialAdvanced_ = false;
 };
 
-// Live controller monitor, overlay placement and optional deadzone calibration.
 class CalibrationPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
-  // True while the page needs a repaint timer (live values / running calibration).
-  bool NeedsAnimation() const { return live_; }
+  bool DrawTabs(Context& ui, Rect& area, PageContext& ctx, bool mapping);
+  void OpenTab(ControllerTab tab);
+  void OnLeave();
+  bool NeedsAnimation() const { return true; }  // Live inputs on every tab.
+  bool modalOpen() const { return dialog_ != Dialog::None; }
 
  private:
+  enum class Dialog { None, Gallery, Save, Duplicate, Rename, Remove, Artwork, RemoveArtwork };
+  struct Change {
+    ControllerSkin skin;
+    SkinPart part;
+  };
+  struct History {
+    std::vector<Change> undo, redo;
+    ControllerSkin last;
+    bool dragging = false;
+  };
   void DrawSkins(Context& ui, Rect area, PageContext& ctx);
-  size_t skinPart_ = 0;
-  std::wstring skinHex_;
+  void DrawSkinDialog(Context& ui, PageContext& ctx);
+  void DrawGallery(Context& ui, PageContext& ctx);
+  void DrawCalibration(Context& ui, Rect area, PageContext& ctx, const ControllerDiagnostics& diag);
+  void ApplySkin(PageContext& ctx, const ControllerSkin& next, bool dragging = false);
+  void CloseDialog(Context& ui);
+  ControllerTab tab_ = ControllerTab::Appearance;
+  Dialog dialog_ = Dialog::None;
+  History history_[2];
+  SkinPart part_ = SkinPart::Shell;
+  bool colorValues_ = false;
+  std::wstring skinHex_, channels_[3], skinName_;
+  size_t savedIndex_ = 0;
+  std::vector<ControllerArt> thumbnails_;
   DeadzoneCalibrator calibrator_;
-  bool               live_ = true;      // sample the controller every repaint
-  bool               applied_ = false;  // recommendation accepted, show confirmation
-  bool               useLeftStickView_ = false;
+  GamepadDeviceId calibrationDevice_ = kNoDevice;
+  RadialStick calibrationStick_ = RadialStick::Right;
+  bool applied_ = false;
 };
 
 class MappingPage {
  public:
-  void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  void Draw(Context& ui, const Rect& body, PageContext& ctx, CalibrationPage& controller);
 
  private:
   size_t selected_ = 0;

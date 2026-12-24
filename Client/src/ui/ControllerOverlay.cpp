@@ -54,6 +54,8 @@ struct ControllerOverlay::Surface {
   struct Frame {
     int width, height, padTop, padHeight, barTop, style;
     AppTheme theme;
+    int surfaceTheme, customAccent;
+    bool reduceMotion;
     ControllerColors colors;
     uint64_t textureRevision;
     SkinEffect effect;
@@ -352,6 +354,7 @@ bool ControllerOverlay::Refresh() {
   const auto& texture = app_.window().controllerTextures().Get(style);
   const auto& skin = settings.controllerSkins[style];
   Surface::Frame frame{width, height + extra, top, height, bar, style, settings.appTheme,
+                       settings.surfaceTheme, settings.customAccent, settings.reduceMotion,
                        skin.Colors(style), texture.revision, skin.effect, skin.effectSpeed};
   if (hasCursor) {
     const Hit hover = frame.HitTest({cursor.x - position.x, cursor.y - position.y});

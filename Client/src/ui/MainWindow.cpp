@@ -653,7 +653,7 @@ void MainWindow::DrawFrame(Context& ui) {
     case PageId::Account: account_.Draw(ui, content, ctx); break;
     case PageId::Settings: settings_.Draw(ui, content, ctx); break;
     case PageId::Calibration: calibration_.Draw(ui, content, ctx); break;
-    case PageId::Mapping: mapping_.Draw(ui, content, ctx); break;
+    case PageId::Mapping: mapping_.Draw(ui, content, ctx, calibration_); break;
     case PageId::TestMode: test_.Draw(ui, content, ctx); break;
     case PageId::About: about_.Draw(ui, content, ctx); break;
     default: break;
@@ -882,7 +882,7 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   if (ui.Button(Hash("pad.editor.clear"), clearBtn, L"Clear")) {
     controllerEditorChord_ = 0;
   }
-  if (ui.Button(Hash("pad.editor.cancel"), cancelBtn, L"Cancel")) {
+  if (ui.Button(Hash("pad.editor.cancel"), cancelBtn, L"Cancel") || ui.ConsumeKey(VK_ESCAPE)) {
     controllerEditorOpen_ = false;
     controllerEditorChord_ = 0;
     if (controllerEditorDone_) controllerEditorDone_(false, {});
@@ -922,7 +922,7 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
   ui.Controller(canvas, controllerEditorStyle_, skin, textures_.Get(controllerEditorStyle_), input, &controllerEditorChord_);
 
   // Right Column: Current Chord & Presets
-  ui.SectionLabel(rightCol.CutTop(24.0f), L"Current chord");
+  ui.SectionLabel(rightCol.CutTop(24.0f), L"Selected buttons");
   Rect chordCard = rightCol.CutTop(52.0f);
   ui.Card(Hash("pad.editor.chord.card"), chordCard, false);
   std::wstring chordText = controllerEditorChord_ != 0

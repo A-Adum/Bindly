@@ -37,14 +37,15 @@ std::wstring ModeLabel(const ButtonAction& action) {
 }
 }  // namespace
 
-void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
+void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx, CalibrationPage& controller) {
+  Rect area = body.inset(theme::kPagePadding);
+  if (!controller.DrawTabs(ui, area, ctx, true)) return;
   auto& settings = ctx.config.settings();
   const auto& map = settings.buttonMap;
   const int style = settings.controllerNamingStyle;
-  Rect area = body.inset(theme::kPagePadding);
-  Rect enable = ui.FieldRow(area.CutTop(46), L"Enable button mappings",
-      ctx.chat.testMode() ? L"Paused in Test mode. No keyboard or mouse input is sent."
-                          : L"Only while Rocket League is focused. Paused while the wheel is open or chat is sending.", 42);
+  Rect enable = ui.FieldRow(area.CutTop(54), L"Send a key when I press a controller button",
+      ctx.chat.testMode() ? L"Paused in Practice. Bindly won't send any keys or clicks."
+                          : L"Only in Rocket League. Pauses while the wheel is open or a message is sending.", 42);
   if (ui.Toggle(Hash("map.enabled"), enable, &settings.mappingsEnabled)) ctx.host.ConfigChanged(true);
   area.CutTop(12);
   Rect list = area.CutLeft(std::min(278.0f, area.w * .30f));
@@ -86,6 +87,10 @@ void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   const uint32_t source = kMappingButtons[selected_];
   auto& action = settings.buttonMap[selected_];
   const auto current = action.vk;
+  // The keyboard must remain reachable at minimum height and at high DPI.
+  const float editorH = (action.mode == MappingMode::Tap || action.mode == MappingMode::Turbo) ? 554.0f : 516.0f;
+  const float scroll = ui.BeginScroll(Hash("map.assignment"), area, editorH);
+  area = {area.x, area.y - scroll, area.w - (area.h < editorH ? 12 : 0), editorH};
   Rect summary = area.CutTop(34);
   if (ui.Button(Hash("map.clear"), summary.CutRight(68).centeredV(28), L"Clear",
                 {.variant = ButtonVariant::Outline, .enabled = current != 0})) Assign(ctx, selected_, 0);
@@ -153,9 +158,9 @@ void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       help = L"While held, presses the key for " + std::to_wstring(action.pressMs) + L" ms every " +
              std::to_wstring(action.intervalMs) + L" ms."; break;
   }
-  ui.Text(area.CutTop(22), reserved ? L"Reserved by a Bindly control. Change that binding in Settings first."
+  ui.Text(area.CutTop(38), reserved ? L"Bindly already uses this button or key. Change the shortcut in Settings first."
                                    : help + L" Changes save automatically.",
-          {FontRole::Small, reserved ? theme::kWarning : theme::kTextDim});
+          {FontRole::Small, reserved ? theme::kWarning : theme::kTextDim, Align::Left, true, true});
 
   auto row = [&](std::initializer_list<Keycap> keys) {
     constexpr float gap = 4;
@@ -167,8 +172,11 @@ void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       const float width = unit * key.units;
       Rect r{strip.x, strip.y, width - gap, strip.h};
       strip.x += width;
-      if (ui.Button(Id2("map.key", key.vk), r, key.label, {.active = current == key.vk, .radius = 5}))
+      const bool compact = r.w < 72;
+      if (ui.Button(Id2("map.key", key.vk), r, compact ? L"" : key.label,
+                    {.active = current == key.vk, .radius = 5, .tooltip = key.label}))
         Assign(ctx, selected_, key.vk);
+      if (compact) ui.Text(r, key.label, {FontRole::SmallStrong, theme::kText, Align::Center});
     }
   };
   area.CutTop(12);
@@ -193,5 +201,6 @@ void MappingPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   area.CutTop(12);
   ui.Text(area.CutTop(32), L"The original controller input still reaches the game. Unbind it there if both actions fire.",
           {FontRole::Small, theme::kTextDim, Align::Left, false, true});
+  ui.EndScroll();
 }
 }  // namespace chatter::ui

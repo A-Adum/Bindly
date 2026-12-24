@@ -19,6 +19,7 @@ namespace chatter::ui {
 
 enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Mapping, Community, Count };
 
+enum class ControllerTab { Appearance, Overlay, Buttons, Calibration, Diagnostics };
 enum class ToastKind { Info, Success, Warning, Error };
 enum class FileKind { Json, SkinPng };
 class ControllerTextures;
