@@ -1,17 +1,16 @@
-# Bindly 1.5.0 for Windows x64
+# Bindly 1.5.1 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **Two new wheels:** In Quick Chats → Wheel, choose **Add rank roasts** or **Add live stats**. Each adds eight editable all-chat slots to your current profile without replacing any existing wheels.
-- **Conditional messages:** Call out three or more shots without a goal, more demos than goals, a crossbar hit or a low score. Change the rules yourself. Missing stats are not treated as zero.
-- **Live placeholders:** Mix rank and MMR with points, goals, shots, assists, saves, touches, demos, shooting accuracy, observed crossbar hits, car, team score, clock and last goal speed. See the slot editor for the complete list.
-- **Nine new opponent targets:** Highest or lowest score, most shots without scoring, fewest touches, most demos, last scorer, last crossbar hitter, largest MMR gap from you and lowest shooting accuracy.
-- **Preview before sending:** Nothing sends automatically. If the selected opponent or line changes before you release, reselect the sector to preview it again.
+- **Fixed chats with Caps Lock on:** Chat opened but nothing was typed. Messages now type normally and keep their capitalization.
+- **Animated controller skins:** In Controller, choose **RGB**, **Breathe**, **Sweep**, **Aurora**, **Sparkle**, **Embers** or **Ripple**, then a speed. Effects work with every preset, custom colors and imported skins. Turn off **Animation effects** in Windows to keep them still.
+- **3D controller:** The overlay’s shell, buttons and sticks look raised, and move when pressed.
+- **Team detection:** Live chats no longer mistake a match you are playing for spectating when the game reports car data.
 
-Enable Rocket League’s [Stats API](https://www.rocketleague.com/developer/stats-api) with `PacketSendRate=5` and TCP `Port=49123` before starting the game. Live stats work without a rank provider. Rank and MMR messages require a successful lookup. Use Bindly 1.5.0 or later to open shared files with new targets or rules.
+Rank roasts, live stats and new opponent targets arrived in [1.5.0](https://github.com/A-Adum/Bindly/releases/tag/v1.5.0). They need Rocket League’s [Stats API](https://www.rocketleague.com/developer/stats-api) with `PacketSendRate=5` and TCP `Port=49123`, set before starting the game.
 
 ## Privacy
 
@@ -19,7 +18,7 @@ With the Stats API enabled, Bindly looks up opponents’ public player IDs throu
 
 **Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 
-Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
+Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. **New in 1.5.1:** a report also says whether it is the first from your PC that day, week or month, so active installs can be counted without an ID. Only the date of the last counted report is saved, on your PC. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
 
 ## Install or update
 

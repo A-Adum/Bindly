@@ -72,10 +72,10 @@ UpdateInfo UpdateChecker::GetInfo() const {
 std::wstring_view UpdateChecker::GetReleaseNotes(const UpdateInfo& info) {
   if (!info.releaseNotes.empty()) return info.releaseNotes;
   return L"Bindly " BINDLY_VERSION_STRING L" release notes\n\n"
-         L"• Add rank roasts or live stat chats under Quick Chats → Wheel.\n"
-         L"• Choose opponents by score, shooting, touches, demos, MMR gap or recent events.\n"
-         L"• Use the Rocket League Stats API for match data. Comparing your MMR is optional and off by default.\n"
-         L"• Reselect a sector if its message or target changes before you release.";
+         L"• Chats now type correctly while Caps Lock is on.\n"
+         L"• Animate your controller skin with RGB, Breathe, Sweep, Aurora, Sparkle, Embers or Ripple.\n"
+         L"• The controller overlay has a raised, 3D look.\n"
+         L"• Live chats identify your team more reliably.";
 }
 
 void UpdateChecker::OpenDownloadPage() {

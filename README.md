@@ -18,12 +18,12 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.5.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.5.1 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
 
-In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Versions after 1.5.0 add animated effects such as RGB, Aurora and Ripple. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
+In **Controller**, customize the Xbox or PlayStation layout and turn on the live overlay. Add an animated effect such as RGB, Aurora or Ripple to any skin. Choose **Position overlay** to drag it into place. Use Borderless or Windowed mode if exclusive fullscreen hides it.
 
 ## Live quick chats
 
@@ -51,7 +51,7 @@ Bindly sends chat only when you select a message. It uses Windows keyboard input
 
 Settings and profiles are local. Updates query GitHub. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
-**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Versions after 1.5.0 count active installs from first-report-of-the-day, week and month flags, not an ID.
+**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Starting in 1.5.1, active installs are counted from first-report-of-the-day, week and month flags, not an ID.
 
 <details>
 <summary><strong>Build from source</strong></summary>
