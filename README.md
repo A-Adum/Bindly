@@ -51,7 +51,7 @@ Bindly sends chat only when you select a message. It uses Windows keyboard input
 
 Settings and profiles are local. Updates query GitHub. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
-**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs.
+**Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Versions after 1.5.0 count active installs from first-report-of-the-day, week and month flags, not an ID.
 
 <details>
 <summary><strong>Build from source</strong></summary>

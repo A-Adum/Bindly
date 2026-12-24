@@ -632,6 +632,7 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
         L"Bindly periodically sends bindly.org the app version, time open, a random ID for this session and a report number. "
         L"Totals include wheel opens, sends by channel, blocked and aborted attempts, failure stages, retries, send duration, simulations, profile switches, profiles, wheels and slots. "
         L"It also reports whether a controller or Stats API connected and whether the overlay or mappings were enabled. "
+        L"To count active installs, it says if this is the PC's first report of the day, week or month. Only that date is saved, on this PC. "
         L"No chat text, names, account data, logs or persistent IDs. This choice is not included in backups.";
     const float width = area.w - 10;
     const float height = ui.Measure(disclosure, FontRole::Small, width, true).height + 4;

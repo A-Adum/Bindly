@@ -20,7 +20,9 @@ class UsageAnalytics {
   static UsageAnalytics& Get();
 
   bool Enabled() const;
-  void SetEnabled(bool enabled);
+  // dayFile holds the UTC date of the last report counted for this install. The first
+  // call that enables reporting fixes it for the process; without it, none are claimed.
+  void SetEnabled(bool enabled, std::wstring dayFile = {});
   void Open();
   void Switch();
   void RecordDispatch(DispatchResult result, ChatChannel channel, unsigned retries,
@@ -47,12 +49,13 @@ class UsageAnalytics {
     std::uint64_t dispatchMs = 0;
     bool controller = false, overlay = false, mappings = false, stats = false;
     unsigned profiles = 0, wheels = 0, slots = 0;
+    bool newDay = false, newWeek = false, newMonth = false;
     bool ready = false;
 
     std::string Encode(Clock::time_point now) const;
   };
   void Count(unsigned Session::*field);
-  void Worker();
+  void Worker(std::wstring dayFile);
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;

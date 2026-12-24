@@ -1,16 +1,21 @@
 #include "net/UsageAnalytics.h"
 
 #include <cassert>
+#include <filesystem>
 #include <vector>
 
 #include "app/Version.h"
 #include "config/Model.h"
 #include "core/Json.h"
+#include "core/PathUtil.h"
 
 namespace {
 std::mutex mutex;
 std::condition_variable received;
 std::vector<chatter::json::Value> reports;
+std::chrono::sys_days today;
+bool acknowledge = true;
+bool hold = false;
 
 void WaitForReport(size_t count) {
   std::unique_lock lock(mutex);
@@ -19,21 +24,84 @@ void WaitForReport(size_t count) {
 }  // namespace
 
 namespace chatter {
-// Hold the first send open until consent is revoked. The next attempt returns
-// without any acknowledgement, as it would on a disconnected machine.
-void PostUsage(std::string body, HANDLE cancel, DWORD timeout) {
+// A held send stays open until consent is revoked. An unacknowledged one returns
+// as it would on a disconnected machine.
+bool PostUsage(std::string body, HANDLE cancel, DWORD timeout) {
   std::unique_lock lock(mutex);
   reports.push_back(json::parse(body));
-  const bool first = reports.size() == 1;
+  const bool held = std::exchange(hold, false), stored = acknowledge && !held;
   received.notify_one();
   lock.unlock();
-  if (first) assert(WaitForSingleObject(cancel, timeout) == WAIT_OBJECT_0);
+  if (held) assert(WaitForSingleObject(cancel, timeout) == WAIT_OBJECT_0);
+  return stored;
+}
+
+std::chrono::sys_days UsageToday() {
+  std::lock_guard lock(mutex);
+  return today;
 }
 }  // namespace chatter
 
-int main() {
+int main(int argc, char**) {
   using namespace chatter;
+  using namespace std::chrono_literals;
+  const auto path = std::filesystem::temp_directory_path() /
+      (L"Bindly-Usage-Day-" + std::to_wstring(GetCurrentProcessId()) + L".txt");
+  std::filesystem::remove(path);
   auto& usage = UsageAnalytics::Get();
+
+  // One report on a given date: which periods does it claim?
+  auto claims = [&](std::chrono::year_month_day date, bool stored) {
+    size_t before;
+    {
+      std::lock_guard lock(mutex);
+      today = date;
+      acknowledge = stored;
+      before = reports.size();
+    }
+    usage.SetEnabled(true, path.wstring());
+    usage.Observe(false, false, false, false, 1, 1, 1);
+    WaitForReport(before + 1);
+    usage.SetEnabled(false);
+    std::lock_guard lock(mutex);
+    const auto& report = reports.back();
+    return std::string(report[L"newDay"].asBool() ? "D" : "") + (report[L"newWeek"].asBool() ? "W" : "") +
+           (report[L"newMonth"].asBool() ? "M" : "");
+  };
+  auto saved = [&] {
+    std::string text;
+    assert(ReadTextFile(path.wstring(), text));
+    return text;
+  };
+
+  if (argc > 1) {
+    assert(claims(2026y / 12 / 30, false) == "DWM");  // a new install that starts offline
+    assert(claims(2026y / 12 / 30, true) == "DWM");
+    assert(claims(2026y / 12 / 30, true) == "");
+    usage.Shutdown();
+    assert(saved() == "2026-12-30");
+    std::filesystem::remove(path);
+    return 0;
+  }
+
+  assert(WriteTextFile(path.wstring(), "2026-12-30", nullptr));  // a Wednesday, from an earlier run
+  assert(claims(2026y / 12 / 30, true) == "");
+  assert(claims(2026y / 12 / 31, false) == "D");
+  assert(claims(2026y / 12 / 31, true) == "D");  // claimed again until the server confirms
+  assert(claims(2026y / 12 / 31, true) == "");
+  assert(claims(2027y / 1 / 1, true) == "DM");   // the week continues across New Year
+  assert(claims(2027y / 1 / 3, true) == "D");
+  assert(claims(2027y / 1 / 4, true) == "DW");   // Monday
+  assert(claims(2027y / 2 / 1, true) == "DWM");
+  assert(claims(2028y / 2 / 1, true) == "DWM");  // the same month a year later
+  assert(claims(2028y / 2 / 1, true) == "");
+  assert(saved() == "2028-02-01");
+  {
+    std::lock_guard lock(mutex);
+    reports.clear();
+    hold = true;
+  }
+
   assert(!usage.Enabled());
   usage.Open();
   usage.Observe(true, true, true, true, 99, 99, 99);
@@ -70,12 +138,13 @@ int main() {
   const auto& initial = reports[1];
   const auto& last = reports[2];
   for (const auto& report : reports) {
-    assert(report.members().size() == 28);
+    assert(report.members().size() == 31);
     const auto id = report[L"session"].asString();
     assert(id.size() == 32 && id.find_first_not_of(L"0123456789abcdef") == std::wstring::npos);
     assert(report[L"version"].asString() == kAppVersion);
     assert(report[L"seconds"].asInt(-1) >= 0);
-    for (const auto* flag : {L"controller", L"overlay", L"mappings", L"stats"}) assert(report[flag].isBool());
+    for (const auto* flag : {L"controller", L"overlay", L"mappings", L"stats", L"newDay", L"newWeek", L"newMonth"})
+      assert(report[flag].isBool());
   }
   assert(old[L"opens"].asInt(-1) == 0 && old[L"blocked"].asInt() == 1);
   assert(old[L"profiles"].asInt() == 2 && !old[L"controller"].asBool());
@@ -97,4 +166,5 @@ int main() {
   assert(last[L"controller"].asBool() && last[L"overlay"].asBool() && last[L"mappings"].asBool());
   assert(!last[L"stats"].asBool());
   assert(last[L"profiles"].asInt() == 1 && last[L"wheels"].asInt() == 2 && last[L"slots"].asInt() == 6);
+  std::filesystem::remove(path);
 }

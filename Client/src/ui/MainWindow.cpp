@@ -292,7 +292,7 @@ void MainWindow::RestoreUsageConsent() {
 
 void MainWindow::StartUsageReporting() {
   auto& usage = UsageAnalytics::Get();
-  usage.SetEnabled(true);
+  usage.SetEnabled(true, LocalDirectory() + L"\\usage-last-day.txt");
   if (usage.Enabled()) {
     ObserveUsage();
     UpdateTimers();
