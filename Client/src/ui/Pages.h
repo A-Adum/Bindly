@@ -19,6 +19,11 @@ namespace chatter::ui {
 class DashboardPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+
+ private:
+  bool activity_ = false;
+  size_t wheel_ = 0;
+  std::wstring profileId_;
 };
 
 class QuickChatsPage {
