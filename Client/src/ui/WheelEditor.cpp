@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "config/Model.h"
+#include <utility>
 #include "input/RadialSelection.h"
 
 namespace chatter::ui {
@@ -90,6 +90,49 @@ WheelDrop ResolveWheelDrop(size_t fromWheel, int fromSector, size_t toWheel, int
   drop.toSector = static_cast<size_t>(toSector);
   drop.action = targetOccupied ? WheelDropAction::Swap : WheelDropAction::Move;
   return drop;
+}
+
+void WheelHistory::Prepare(const Profile& profile, WheelSelection selection, const Profile* destination) {
+  auto& change = pending_.emplace();
+  change.profileId = profile.id;
+  change.selection = selection;
+  change.wheels = profile.wheels;
+  if (destination) {
+    change.destinationId = destination->id;
+    change.destination = destination->wheels;
+  }
+}
+
+void WheelHistory::Commit() {
+  if (!pending_) return;
+  constexpr size_t kLimit = 32;
+  changes_.resize(cursor_);
+  if (changes_.size() == kLimit) changes_.erase(changes_.begin());
+  changes_.push_back(std::move(*pending_));
+  pending_.reset();
+  cursor_ = changes_.size();
+}
+
+bool WheelHistory::Step(bool redo, Config& config, WheelSelection& selection) {
+  if (redo ? !canRedo() : !canUndo()) return false;
+  auto& change = changes_[redo ? cursor_ : cursor_ - 1];
+  if (config.activeProfileId != change.profileId) return false;
+  auto find = [&](const std::wstring& id) {
+    return std::find_if(config.profiles.begin(), config.profiles.end(),
+                        [&](const Profile& p) { return p.id == id; });
+  };
+  auto source = find(change.profileId);
+  if (source == config.profiles.end()) return false;
+  if (!change.destinationId.empty()) {
+    auto destination = find(change.destinationId);
+    if (destination == config.profiles.end()) return false;
+    destination->wheels.swap(change.destination);
+  }
+  source->wheels.swap(change.wheels);
+  std::swap(selection, change.selection);
+  cursor_ = redo ? cursor_ + 1 : cursor_ - 1;
+  pending_.reset();
+  return true;
 }
 
 }  // namespace chatter::ui

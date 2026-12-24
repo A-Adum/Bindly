@@ -25,36 +25,60 @@ class QuickChatsPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
   void OpenEditor(uint32_t slotId);
-  bool modalOpen() const { return confirmDelete_ != 0 || wheelModal_ != WheelModal::None; }
-  // Identifies the sub-view on screen, so switching between them animates.
+  bool modalOpen() const { return modal_ != Modal::None || menu_ != Menu::None; }
   uint64_t view() const { return uint64_t{editing_} << 1 | (listView_ ? 1 : 0); }
 
  private:
+  enum class Menu { None, NewWheel, Manage, Advanced, Slot };
+  enum class Modal { None, Rename, Delete, CopyToProfile, SaveTemplate, ReplaceTemplate, ImportTemplate,
+                     RemoveSlot, ReplaceSlot, RemoveVariant, RemoveRule, RemoveRuleVariant, Preview, Shortcuts };
+  void DrawWheel(Context& ui, Rect area, PageContext& ctx);
+  void DrawPanel(Context& ui, Rect area, PageContext& ctx);
+  void DrawList(Context& ui, Rect area, PageContext& ctx);
   void DrawEditor(Context& ui, const Rect& body, PageContext& ctx);
-  // The visual wheel: click a sector to edit it, drag to move or swap.
-  void DrawWheel(Context& ui, const Rect& box, PageContext& ctx);
+  void OpenMenu(Context& ui, Menu menu, const Rect& anchor);
+  void DrawMenu(Context& ui, const Rect& body, PageContext& ctx);
+  void OpenModal(Context& ui, Modal modal, PageContext& ctx);
+  void DrawModal(Context& ui, const Rect& body, PageContext& ctx);
+  void Select(Context& ui, WheelSelection selection);
+  void Advanced(Context& ui, PageContext& ctx);
+  void Copy(Context& ui, PageContext& ctx);
+  void Paste(Context& ui, PageContext& ctx, bool confirmed = false);
+  void Duplicate(Context& ui, PageContext& ctx);
+  void AddWheel(Context& ui, PageContext& ctx, size_t index);
+  QuickChatSlot* EnsureSector(PageContext& ctx, size_t sector);
+  void Prepare(PageContext& ctx, Id text = 0, const Profile* destination = nullptr);
+  void Changed(PageContext& ctx, Id text = 0);
+  bool HistoryControls(Context& ui, Rect& bar, PageContext& ctx);
+  bool TextField(Context& ui, PageContext& ctx, Id id, Rect box, std::wstring& text,
+                 const TextBoxOpts& opts);
 
-  enum class WheelModal { None, Rename, Delete, CopyToProfile, SaveTemplate, ImportTemplate };
-
-  float        editorHeight_ = 0;
-  uint32_t     editing_ = 0;         // slot id, 0 = list view
-  uint32_t     confirmDelete_ = 0;
-  std::wstring filter_;
-  std::wstring editingProfile_;
-  int          targetMoveProfile_ = 0;
-  int          targetMoveWheel_ = 0;
-  // Wheel editor view state. Which page is on screen is view state, not config: it must
-  // not follow the user into the next session or across profiles.
-  size_t           visibleWheel_ = 0;
+  std::wstring profileId_;
+  uint64_t revision_ = 0;
+  WheelSelection selection_;
+  WheelHistory history_;
+  Id textGroup_ = 0;
   WheelEditorState drag_;
-  int              hoverSector_ = kWheelNoSector;
-  bool             listView_ = false;   // fall back to the flat list
-  WheelModal       wheelModal_ = WheelModal::None;
-  size_t           wheelModalTarget_ = kWheelNone;
-  std::wstring     wheelNameBuffer_;
-  std::wstring     wheelModalError_;
-  int              copyTargetProfile_ = 0;
-  int              templateChoice_ = 0;
+  QuickChatSlot clipboard_;
+  MessagePreview preview_;
+  uint32_t open_ = 0;
+  uint32_t editing_ = 0;
+  float editorHeight_ = 0;
+  int targetMoveProfile_ = 0;
+  int targetMoveWheel_ = 0;
+  std::wstring filter_;
+  bool listView_ = false;
+  Menu menu_ = Menu::None;
+  Rect menuAnchor_;
+  Modal modal_ = Modal::None;
+  size_t ruleIndex_ = 0;
+  size_t ruleVersion_ = 0;
+  std::wstring wheelNameBuffer_;
+  std::wstring wheelModalError_;
+  std::vector<std::wstring> wheelNames_;
+  std::vector<std::wstring> templates_;
+  int copyTargetProfile_ = 0;
+  int templateChoice_ = 0;
 };
 
 class ProfilesPage {
