@@ -7,6 +7,7 @@
 #include <span>
 #include <string_view>
 
+#include "ui/ControllerMaterial.h"
 #include "ui/ControllerTextures.h"
 #include "ui/Motion.h"
 #include "ui/Renderer.h"
@@ -48,35 +49,60 @@ struct Control {
   }
 };
 
-constexpr auto Layout(bool ps) {
-  const float dx = ps ? 96.0f : 161.0f, dy = ps ? 124.0f : 183.0f;
-  const float fx = ps ? 364.0f : 356.0f;
+constexpr auto Layout(int model) {
+  const bool ps = IsPlayStation(model), ds4 = model == kDualShock4;
+  const float dx = ds4 ? 88.f : ps ? 96.f : 161.f, dy = ds4 ? 116.f : ps ? 124.f : 183.f;
+  const float fx = ds4 ? 372.f : ps ? 364.f : 356.f, fy = ds4 ? 116.f : 124.f;
   const float arm = ps ? 23.0f : 21.5f, corner = ps ? 7.5f : 4.0f;
+  const float shoulder = ds4 ? 91.f : 105.f;
+  const float stick = ds4 ? 155.f : 160.f, stickY = ds4 ? 187.f : 181.f;
+  const Control touch{Pad::Touchpad, 230, ds4 ? 95.f : 89.f, ds4 ? 148.f : 134.f, ds4 ? 65.f : 61.f, ds4 ? 7.f : 11.f};
   return std::array{
-      Control{Pad::LT, 105, 19, 58, 28, 10, ps ? L2 : LT},
-      Control{Pad::RT, 355, 19, 58, 28, 10, ps ? R2 : RT},
-      Control{Pad::LB, 105, 49, 82, 24, 10, ps ? L1 : LB},
-      Control{Pad::RB, 355, 49, 82, 24, 10, ps ? R1 : RB},
-      Control{Pad::LeftThumb, ps ? 160.0f : 104.0f, ps ? 181.0f : 124.0f, 72, 72, 36, ps ? L3 : LS},
-      Control{Pad::RightThumb, ps ? 300.0f : 299.0f, ps ? 181.0f : 183.0f, 72, 72, 36, ps ? R3 : RS},
+      Control{Pad::LT, shoulder, 19, 58, 28, 10, ps ? L2 : LT},
+      Control{Pad::RT, 460-shoulder, 19, 58, 28, 10, ps ? R2 : RT},
+      Control{Pad::LB, shoulder, 49, 82, 24, 10, ps ? L1 : LB},
+      Control{Pad::RB, 460-shoulder, 49, 82, 24, 10, ps ? R1 : RB},
+      Control{Pad::LeftThumb, ps ? stick : 104.f, ps ? stickY : 124.f, 72, 72, 36, ps ? L3 : LS},
+      Control{Pad::RightThumb, ps ? 460-stick : 299.f, ps ? stickY : 183.f, 72, 72, 36, ps ? R3 : RS},
       Control{Pad::DPadUp, dx, dy - arm, 20, 23, corner},
       Control{Pad::DPadDown, dx, dy + arm, 20, 23, corner},
       Control{Pad::DPadLeft, dx - arm, dy, 23, 20, corner},
       Control{Pad::DPadRight, dx + arm, dy, 23, 20, corner},
-      Control{Pad::Y, fx, 92, 32, 32, 16, ps ? NoLabel : Y},
-      Control{Pad::B, fx + 32, 124, 32, 32, 16, ps ? NoLabel : B},
-      Control{Pad::A, fx, 156, 32, 32, 16, ps ? NoLabel : A},
-      Control{Pad::X, fx - 32, 124, 32, 32, 16, ps ? NoLabel : X},
-      ps ? Control{Pad::Back, 143, 83, 19, 30, 9.5f} : Control{Pad::Back, 192, 125, 28, 28, 14},
-      ps ? Control{Pad::Start, 317, 83, 19, 30, 9.5f} : Control{Pad::Start, 268, 125, 28, 28, 14},
-      ps ? Control{Pad::Guide, 230, 168, 31, 31, 15.5f, PS} : Control{Pad::Guide, 230, 90, 38, 38, 19},
-      ps ? Control{Pad::Misc1, 230, 201, 36, 16, 8} : Control{Pad::Misc1, 230, 155, 38, 23, 11.5f},
-      Control{Pad::Touchpad, 230, 89, 134, 61, 11}};
+      Control{Pad::Y, fx, fy-32, 32, 32, 16, ps ? NoLabel : Y},
+      Control{Pad::B, fx+32, fy, 32, 32, 16, ps ? NoLabel : B},
+      Control{Pad::A, fx, fy+32, 32, 32, 16, ps ? NoLabel : A},
+      Control{Pad::X, fx-32, fy, 32, 32, 16, ps ? NoLabel : X},
+      ps ? Control{Pad::Back, ds4 ? 135.f : 143.f, 83, 17, 28, 8.5f} : Control{Pad::Back, 192, 125, 27, 27, 13.5f},
+      ps ? Control{Pad::Start, ds4 ? 325.f : 317.f, 83, 17, 28, 8.5f} : Control{Pad::Start, 268, 125, 27, 27, 13.5f},
+      ps ? Control{Pad::Guide, 230, ds4 ? 181.f : 168.f, 31, 31, 15.5f, PS} : Control{Pad::Guide, 230, 90, 38, 38, 19},
+      ds4 ? touch : ps ? Control{Pad::Misc1, 230, 201, 36, 16, 8} : Control{Pad::Misc1, 230, 155, 38, 23, 11.5f},
+      touch};
 }
 
-std::span<const Control> Buttons(bool ps) {
-  static constexpr auto xbox = Layout(false), dual = Layout(true);
-  return ps ? std::span<const Control>(dual) : std::span<const Control>(xbox).first(xbox.size() - 1);
+std::span<const Control> Buttons(int model) {
+  static constexpr auto xbox = Layout(kXbox), dual = Layout(kDualSense), ds4 = Layout(kDualShock4);
+  if (model == kDualSense) return dual;
+  const auto& controls = model == kDualShock4 ? ds4 : xbox;
+  return std::span<const Control>(controls).first(controls.size() - 1);
+}
+
+SkinPart ControlPart(uint32_t bit, bool ps) {
+  switch (bit) {
+    case Pad::A: return SkinPart::FaceA;
+    case Pad::B: return SkinPart::FaceB;
+    case Pad::X: return SkinPart::FaceX;
+    case Pad::Y: return SkinPart::FaceY;
+    case Pad::DPadUp: case Pad::DPadDown: case Pad::DPadLeft: case Pad::DPadRight: return SkinPart::DPad;
+    case Pad::LeftThumb: return SkinPart::LeftStick;
+    case Pad::RightThumb: return SkinPart::RightStick;
+    case Pad::LT: return SkinPart::LeftTrigger;
+    case Pad::RT: return SkinPart::RightTrigger;
+    case Pad::LB: return SkinPart::LeftBumper;
+    case Pad::RB: return SkinPart::RightBumper;
+    case Pad::Guide: return ps ? SkinPart::Shoulders : SkinPart::Center;
+    case Pad::Touchpad: return SkinPart::Center;
+    default: return SkinPart::Shoulders;
+  }
 }
 
 // The symmetric outlines are specified only from the top center to the
@@ -105,7 +131,7 @@ bool Rim(ID2D1Factory* factory, ID2D1Geometry* shape, float shift, ComPtr<ID2D1P
   ComPtr<ID2D1GeometrySink> sink;
   return SUCCEEDED(factory->CreatePathGeometry(rim.put())) && SUCCEEDED(rim->Open(sink.put())) &&
          SUCCEEDED(shape->CombineWithGeometry(shape, D2D1_COMBINE_MODE_EXCLUDE,
-                                              D2D1::Matrix3x2F::Translation(0, shift), sink.get())) &&
+                                              D2D1::Matrix3x2F::Translation(0, shift), .025f, sink.get())) &&
          SUCCEEDED(sink->Close());
 }
 
@@ -204,6 +230,71 @@ struct ShellPrint {
           }
           break;
         }
+        case ShellDesign::Tide: {
+          // Each crest rolls into a hook, with smaller breakers below it.
+          const float offset = side ? 14.f : 0.f;
+          if (!highlight) {
+            sink->BeginFigure(at(-4,305), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(at(-4,186));
+            sink->AddBezier({at(40,196),at(37,137+offset),at(92,149+offset)});
+            sink->AddBezier({at(109,153+offset),at(116,169+offset),at(106,181+offset)});
+            sink->AddBezier({at(99,160+offset),at(73,175+offset),at(84,198+offset)});
+            sink->AddBezier({at(99,227),at(134,208),at(179,241)});
+            sink->AddLine(at(170,305));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          } else {
+            sink->BeginFigure(at(2,193), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddBezier({at(47,198),at(35,140+offset),at(91,147+offset)});
+            sink->AddBezier({at(108,149+offset),at(119,166+offset),at(105,183+offset)});
+            sink->AddBezier({at(110,164+offset),at(96,171+offset),at(93,163+offset)});
+            sink->AddLine(at(86,171+offset));
+            sink->AddLine(at(83,161+offset));
+            sink->AddBezier({at(52,164+offset),at(43,218),at(2,193)});
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            for (int i = 0; i < 4; ++i) {
+              const float y = 215 + i * 16.f;
+              sink->BeginFigure(at(1,y), D2D1_FIGURE_BEGIN_FILLED);
+              sink->AddBezier({at(34,y+18),at(54,y-27),at(74,y-13)});
+              sink->AddBezier({at(48,y-19),at(40,y+27),at(1,y)});
+              sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+          }
+          break;
+        }
+        case ShellDesign::Alpine: {
+          const float h = side ? 169.f : 152.f;
+          if (!highlight) {
+            polygon({at(0,227),at(38,h+29),at(50,h+41),at(77,h),at(113,215),at(141,199),
+                     at(163,244),at(163,304),at(0,304)});
+          } else {
+            polygon({at(52,h+38),at(77,h),at(101,h+42),at(78,h+21),at(80,h+31),at(71,h+24)});
+            polygon({at(20,h+53),at(38,h+29),at(54,h+49),at(38,h+39)});
+            for (int i = 0; i < 5; ++i) {
+              const float x = 18 + 16.f*i, y = 221 + (i % 3) * 10.f - i*2;
+              polygon({at(x,y),at(x+5,y+12),at(x+2,y+11),at(x+8,y+19),at(x+1,y+17),
+                       at(x+1,y+22),at(x-1,y+22),at(x-1,y+17),at(x-8,y+19),at(x-2,y+11),at(x-5,y+12)});
+            }
+          }
+          break;
+        }
+        case ShellDesign::Kintsugi: {
+          // Vary both the branch points and the width of each gold vein.
+          const float dx = side ? 16.f : -3.f;
+          auto vein = [&](std::initializer_list<D2D1_POINT_2F> line) {
+            const float w = highlight ? 1.3f : 3.f;
+            const auto* p = line.begin();
+            sink->BeginFigure(at(p->x-w,p->y),D2D1_FIGURE_BEGIN_FILLED);
+            for (++p; p != line.end(); ++p) sink->AddLine(at(p->x-w,p->y+.4f));
+            while (p != line.begin()) { --p; sink->AddLine(at(p->x+w,p->y-.6f)); }
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+          };
+          vein({{142,46},{138,77},{124+dx,109},{133,124},{98,164},{65+dx,171},{54,204},
+                {63+dx,227},{39,246},{43,264},{25+dx,298}});
+          vein({{54,204},{32,199},{24,178},{7,168}});
+          vein({{63+dx,227},{87,231},{134,205},{140,190}});
+          vein({{133,124},{168,128},{184+dx,111},{195,72},{228,49}});
+          break;
+        }
         case ShellDesign::Nova: {
           constexpr D2D1_POINT_2F stars[] = {{39,235},{80,194},{63,152},{121,73},{64,258},
               {29,205},{88,231},{109,173},{52,183},{146,94},{92,65},{25,251},{45,137},{155,65}};
@@ -236,7 +327,7 @@ struct ShellPrint {
       Pattern(sink.get(), next, highlight);
       if (FAILED(sink->Close()) || FAILED(factory->CreatePathGeometry(clipped.put())) ||
           FAILED(clipped->Open(sink.put())) ||
-          FAILED(shell->CombineWithGeometry(ink.get(), D2D1_COMBINE_MODE_INTERSECT, nullptr, sink.get())) ||
+          FAILED(shell->CombineWithGeometry(ink.get(), D2D1_COMBINE_MODE_INTERSECT, nullptr, .025f, sink.get())) ||
           FAILED(sink->Close())) return false;
     }
     design = next;
@@ -244,7 +335,8 @@ struct ShellPrint {
   }
 };
 
-enum Finish { Shell, Trim, Key, Shoulder, CenterKey, Rubber, Dish, Selected, Live, FinishCount };
+enum Finish { Shell, Trim, Key, Shoulder, CenterKey, Rubber, Dish, Selected, Live, DetailBase,
+              FinishCount = DetailBase + kDetailCount };
 struct Tones {
   uint32_t top, middle, bottom;
   bool operator==(const Tones&) const = default;
@@ -305,25 +397,30 @@ struct ControllerArt::Resources {
   ComPtr<ID2D1LinearGradientBrush> gloss, shadow;  // fade from white or black to clear
   ComPtr<ID2D1LinearGradientBrush> rainbow, band;
   ComPtr<ID2D1RadialGradientBrush> clouds[3], ring;
-  ComPtr<ID2D1PathGeometry> star;
+  ComPtr<ID2D1PathGeometry> star, knurl, gripTexture, touchTexture;
   SkinMotion motion;
-  std::array<double, std::tuple_size_v<decltype(Layout(true))>> pressedAt;
+  std::array<double, std::tuple_size_v<decltype(Layout(kDualSense))>> pressedAt;
   uint32_t held = 0;
+  int model = -1;
+  float pixelsPerUnit = 1;
   ComPtr<IDWriteTextLayout> labels[NoLabel];
-  ComPtr<ID2D1PathGeometry> xbox, grip, dual, inset, guide;
-  ComPtr<ID2D1PathGeometry> upperRims[2], lowerRims[2];
-  ShellPrint prints[2];
-  ComPtr<ID2D1BitmapBrush> images[2];
-  uint64_t imageRevisions[2]{};
+  ComPtr<ID2D1PathGeometry> guide, inset, bridge;
+  struct Housing {
+    ComPtr<ID2D1PathGeometry> shell, grip, top, bottom, ridge, dimples;
+    ShellPrint print;
+    ComPtr<ID2D1BitmapBrush> image;
+    uint64_t revision = 0;
+  };
+  std::array<Housing, kControllerModelCount> housings;
+  ControllerMaterial material;
   ControllerColors palette{};
   Tones tones[FinishCount]{};
 
-  bool ApplyTexture(bool ps, const ControllerTexture& texture) {
-    auto& image = images[ps];
-    // A freshly decoded texture can have revision zero, just like an empty cache.
-    if (texture.revision == imageRevisions[ps] && bool(image) == bool(texture.pixels)) return true;
+  bool ApplyTexture(Housing& housing, const ControllerTexture& texture) {
+    auto& image = housing.image;
+    if (texture.revision == housing.revision && bool(image) == bool(texture.pixels)) return true;
     image.reset();
-    imageRevisions[ps] = texture.revision;
+    housing.revision = texture.revision;
     if (!texture.pixels) return true;
 
     // Bitmap brushes are target-bound. Upload once, then let the same shell
@@ -367,13 +464,17 @@ struct ControllerArt::Resources {
     if (shades[Shell] && palette == next) return true;
     if ((!band || palette.lights != next.lights || palette.live != next.live || palette.selected != next.selected) &&
         !TintEffects(next)) return false;
-    const Tones materials[FinishCount] = {
+    Tones materials[FinishCount] = {
         {next.shell, Mix(next.shell, next.fade, Light(next.shell) ? 30 : 50), next.fade},
         Bevel(next.trim), Bevel(next.buttons), Bevel(next.shoulders), Bevel(next.center),
         Bevel(Mix(next.sticks, 0xCED9ED, 16)),
         {Mix(next.sticks, 0, 36), next.sticks, Mix(next.sticks, 0xFFFFFF, 10)},
         Bevel(next.selected), Bevel(next.live)};
+    for (size_t i = 0; i < kDetailCount; ++i) {
+      if (next.details[i] != kInheritColor) materials[DetailBase+i] = Bevel(next.details[i]);
+    }
     for (int i = 0; i < FinishCount; ++i) {
+      if (i >= DetailBase && next.details[i-DetailBase] == kInheritColor) continue;
       const auto& t = materials[i];
       if (shades[i] && tones[i] == t) continue;
       const D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(t.top)}, {0.5f, D2D1::ColorF(t.middle)},
@@ -386,6 +487,105 @@ struct ControllerArt::Resources {
     }
     palette = next;
     return true;
+  }
+
+  Finish Detail(SkinPart part, Finish base) const {
+    if (!IsDetail(part)) return base;
+    const size_t i = static_cast<size_t>(part) - kFirstDetail;
+    return palette.details[i] == kInheritColor ? base : static_cast<Finish>(DetailBase + i);
+  }
+
+  // Precompute fine engraving as a single path rather than issuing one
+  // draw call per groove or stipple on every frame of the live overlay.
+  bool Engraving(ID2D1Factory* factory) {
+    auto build = [&](ComPtr<ID2D1PathGeometry>& path, auto describe) {
+      ComPtr<ID2D1GeometrySink> sink;
+      if (FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) return false;
+      describe(sink.get());
+      return SUCCEEDED(sink->Close());
+    };
+    if (!build(knurl, [](ID2D1GeometrySink* pen) {
+      for (int i = 0; i < 56; ++i) {
+        const float angle = 6.2831853f * i / 56;
+        const float x = std::cos(angle), y = std::sin(angle);
+        pen->BeginFigure({21.3f*x,21.3f*y}, D2D1_FIGURE_BEGIN_HOLLOW);
+        pen->AddLine({24.f*x,24.f*y});
+        pen->EndFigure(D2D1_FIGURE_END_OPEN);
+      }
+    })) return false;
+    auto dots = [&](auto& path, int cols, int rows, float step, float size) {
+      return build(path,[&](ID2D1GeometrySink* pen) {
+        for (int j = 0; j < rows; ++j) {
+          for (int i = 0; i < cols; ++i) {
+            const float x = (i + .5f*(j%2)) * step, y = j * step * .87f;
+            pen->BeginFigure({x-size,y}, D2D1_FIGURE_BEGIN_FILLED);
+            const D2D1_POINT_2F p[] = {{x,y-size},{x+size,y},{x,y+size}};
+            pen->AddLines(p,3);
+            pen->EndFigure(D2D1_FIGURE_END_CLOSED);
+          }
+        }
+      });
+    };
+    return dots(gripTexture, 24, 42, 5.f, 1.05f) && dots(touchTexture, 30, 12, 3.8f, .62f);
+  }
+
+  bool PrepareHousing(int style) {
+    auto& h = housings[style];
+    if (h.shell && (h.dimples || pixelsPerUnit < .9f)) return true;
+    ComPtr<ID2D1Factory> factory;
+    rt->GetFactory(factory.put());
+    auto* f = factory.get();
+    if (h.shell) return GripDots(h, f);
+    if (style == kXbox) {
+      if (!Path(f, h.shell, {230,66}, {
+          {{178,66},{148,53},{103,56}}, {{65,58},{48,82},{34,122}},
+          {{17,173},{4,219},{10,256}}, {{14,278},{26,290},{45,290}},
+          {{78,290},{98,247},{129,231}}, {{149,221},{191,222},{230,222}}}) ||
+          !Path(f,h.grip,{39,122},{
+          {{24,169},{10,222},{15,254}}, {{18,275},{30,285},{45,285}},
+          {{54,285},{60,281},{69,274}}, {{55,242},{97,192},{66,168}},
+          {{49,155},{43,144},{39,122}}},false)) return false;
+    } else if (style == kDualSense) {
+      if (!Path(f,h.shell,{230,55},{
+          {{178,55},{133,50},{97,54}}, {{59,58},{45,82},{30,136}},
+          {{16,188},{5,234},{14,268}}, {{18,283},{26,292},{40,292}},
+          {{65,292},{90,242},{114,222}}, {{127,211},{133,225},{160,225}},
+          {{189,225},{195,221},{230,221}}}) ||
+          !Path(f,h.grip,{31,149},{
+          {{21,192},{10,238},{18,267}}, {{22,282},{30,289},{40,288}},
+          {{60,283},{78,247},{84,219}}, {{60,243},{36,203},{31,149}}},false) ||
+          !Path(f,inset,{230,56},{
+          {{209,56},{173,54},{153,54}}, {{155,84},{164,110},{149,122}},
+          {{122,144},{110,137},{97,172}}, {{88,198},{86,245},{46,290}},
+          {{69,282},{95,235},{114,220}}, {{128,207},{139,223},{160,223}},
+          {{188,223},{196,219},{230,219}}})) return false;
+    } else {
+      // DualShock 4 has round end pods, a narrow waist and two exposed
+      // stick housings. Its handles end farther out than the DualSense's.
+      if (!Path(f,h.shell,{230,57},{
+          {{192,57},{138,59},{97,55}}, {{59,51},{34,75},{26,119}},
+          {{19,165},{5,215},{11,255}}, {{14,276},{27,285},{45,285}},
+          {{74,286},{84,233},{107,202}}, {{119,189},{119,228},{155,228}},
+          {{183,228},{188,209},{203,209}}, {{212,209},{221,209},{230,209}}}) ||
+          !Path(f,h.grip,{28,133},{
+          {{21,176},{9,223},{15,253}}, {{18,273},{30,281},{45,281}},
+          {{69,281},{82,229},{106,193}}, {{80,197},{45,176},{28,133}}},false) ||
+          !Path(f,bridge,{230,204},{
+          {{207,204},{194,207},{183,218}}, {{160,240},{116,224},{114,190}},
+          {{115,153},{136,144},{158,146}}, {{186,147},{194,169},{202,183}},
+          {{211,197},{220,193},{230,193}}})) return false;
+    }
+    if (!Rim(f,h.shell.get(),2.3f,h.top) || !Rim(f,h.shell.get(),-5.f,h.bottom) ||
+        !Rim(f,h.shell.get(),9.f,h.ridge)) return false;
+    return pixelsPerUnit < .9f || GripDots(h, f);
+  }
+
+  bool GripDots(Housing& h, ID2D1Factory* f) {
+    if (!gripTexture && !Engraving(f)) return false;
+    ComPtr<ID2D1GeometrySink> sink;
+    return SUCCEEDED(f->CreatePathGeometry(h.dimples.put())) && SUCCEEDED(h.dimples->Open(sink.put())) &&
+        SUCCEEDED(h.grip->CombineWithGeometry(gripTexture.get(),D2D1_COMBINE_MODE_INTERSECT,
+                  D2D1::Matrix3x2F::Translation(0,111),.045f,sink.get())) && SUCCEEDED(sink->Close());
   }
 
   bool Create(ID2D1RenderTarget* target, IDWriteFactory* dw) {
@@ -429,29 +629,9 @@ struct ControllerArt::Resources {
     sink->AddLines(points, static_cast<UINT32>(std::size(points)));
     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
     if (FAILED(sink->Close())) return false;
-    return Path(factory.get(), xbox, {230,65}, {
-        {{186,65}, {143,53}, {105,56}}, {{68,58}, {50,78}, {36,118}},
-        {{18,169}, {5,223}, {10,257}}, {{13,277}, {24,291}, {43,291}},
-        {{79,291}, {100,250}, {127,235}}, {{145,225}, {175,225}, {230,225}}}) &&
-      Path(factory.get(), grip, {41,115}, {
-        {{23,167}, {10,221}, {14,256}}, {{17,277}, {28,287}, {43,287}},
-        {{49,287}, {55,286}, {61,282}}, {{52,251}, {74,221}, {71,194}},
-        {{68,165}, {42,163}, {41,115}}}, false) &&
-      Path(factory.get(), dual, {230,54}, {
-        {{185,54}, {158,57}, {104,54}}, {{64,54}, {46,74}, {31,125}},
-        {{14,180}, {4,230}, {13,264}}, {{18,284}, {29,292}, {42,292}},
-        {{72,292}, {92,246}, {115,222}}, {{126,210}, {131,224}, {160,225}},
-        {{189,226}, {196,222}, {230,222}}}) &&
-      Path(factory.get(), inset, {230,55}, {
-        {{209,55}, {176,56}, {154,57}}, {{157,82}, {165,105}, {154,117}},
-        {{142,141}, {119,141}, {107,164}}, {{94,191}, {101,239}, {50,288}},
-        {{79,279}, {95,237}, {115,219}}, {{126,208}, {140,222}, {161,223}},
-        {{182,224}, {206,220}, {230,220}}}) &&
-      Path(factory.get(), guide, {230,82}, {
+    return Path(factory.get(), guide, {230,82}, {
         {{226,80}, {222,79}, {219,80}}, {{222,81}, {225,84}, {227,86}},
-        {{222,92}, {218,98}, {219,101}}, {{221,97}, {226,93}, {230,90}}}) &&
-      Rim(factory.get(), xbox.get(), 3, upperRims[0]) && Rim(factory.get(), xbox.get(), -5, lowerRims[0]) &&
-      Rim(factory.get(), dual.get(), 3, upperRims[1]) && Rim(factory.get(), dual.get(), -5, lowerRims[1]);
+        {{222,92}, {218,98}, {219,101}}, {{221,97}, {226,93}, {230,90}}});
   }
 
   ID2D1Brush* Ink(uint32_t rgb, float alpha = 1) {
@@ -492,11 +672,11 @@ struct ControllerArt::Resources {
     rt->DrawTextLayout({x - 24, y - 16.5f}, labels[label].get(), Ink(rgb), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
   }
 
-  void DrawPrint(bool ps) {
-    const auto& print = prints[ps];
+  void DrawPrint(const ShellPrint& print) {
     if (palette.design != print.design || !print.base) return;
     const auto design = palette.design;
-    const bool shadow = design == ShellDesign::Bolt || design == ShellDesign::Camo || design == ShellDesign::Circuit;
+    const bool shadow = design == ShellDesign::Bolt || design == ShellDesign::Camo || design == ShellDesign::Circuit ||
+        design == ShellDesign::Kintsugi || design == ShellDesign::Alpine || design == ShellDesign::Tide;
     const float opacity = design == ShellDesign::Racing ? 0.72f : design == ShellDesign::Nova ? 0.8f : 0.44f;
     rt->FillGeometry(print.base.get(), shadow ? Ink(0x040714, opacity) : Glow(opacity));
     rt->FillGeometry(print.accent.get(), Glow(design == ShellDesign::Camo ? 0.52f : 0.94f));
@@ -504,7 +684,7 @@ struct ControllerArt::Resources {
 
   // Everything lands on the shell, below the controls. Filling the shell with a moving
   // brush clips the light to it without a layer. Ghost has no surface, so trace its outline.
-  void Effects(ID2D1Geometry* shell, bool ps, bool ghost, const D2D1_MATRIX_3X2_F& placement) {
+  void Effects(ID2D1Geometry* shell, bool ghost, const D2D1_MATRIX_3X2_F& placement) {
     const double t = motion.seconds;
     const auto cast = [&](ID2D1Brush* brush) {
       if (ghost) rt->DrawGeometry(shell, brush, 6);
@@ -564,11 +744,23 @@ struct ControllerArt::Resources {
           rt->FillEllipse({{x, y}, r, r}, Ink(color, bright));
         }
         break;
+      case SkinEffect::Echo:
       case SkinEffect::Ripple: {
-        const auto controls = Buttons(ps);
+        const auto controls = Buttons(model);
         for (size_t i = 0; i < controls.size(); ++i) {
           const auto age = static_cast<float>((t - pressedAt[i]) / kRippleSeconds);
           if (age < 0 || age >= 1) continue;
+          if (motion.effect == SkinEffect::Echo) {
+            const auto& c = controls[i];
+            auto* aura = clouds[0].get();
+            aura->SetCenter({c.x,c.y});
+            aura->SetRadiusX(c.w + 32 * EaseOut(age));
+            aura->SetRadiusY(c.h + 32 * EaseOut(age));
+            aura->SetOpacity(1 - Smooth(age));
+            cast(aura);
+            aura->SetOpacity(1);
+            continue;
+          }
           const float radius = 24 + 150 * EaseOut(age);
           ring->SetCenter({controls[i].x, controls[i].y});
           ring->SetRadiusX(radius);
@@ -582,67 +774,114 @@ struct ControllerArt::Resources {
     }
   }
 
-  void Body(bool ps, const D2D1_MATRIX_3X2_F& placement) {
-    auto* shell = ps ? dual.get() : xbox.get();
-    const auto design = images[ps] ? ShellDesign::Clean : palette.design;
+  void FacePanel(bool png) {
+    const bool ds4 = model == kDualShock4;
+    const auto trim = Shade(Trim, 55, 247);
+    trim->SetOpacity(png ? .61f : 1.f);
+    if (ds4) {
+      // Two molded circular end pods distinguish the older controller.
+      for (float x : {88.f,372.f}) {
+        const D2D1_ELLIPSE panel{{x,116},55,55};
+        rt->FillEllipse(panel, Fade(shadow.get(),68,178,.16f));
+        rt->DrawEllipse(panel, Ink(0x060812,.35f), 1.2f);
+        rt->DrawEllipse({{x,117},55,55}, Ink(0xFFFFFF,.16f), .8f);
+      }
+      rt->FillGeometry(bridge.get(), trim);
+      rt->DrawGeometry(bridge.get(), Ink(0x080911,.52f),1.3f);
+      const auto bar = D2D1::RoundedRect({175,57.5f,285,61.5f},2,2);
+      rt->DrawRoundedRectangle(bar,Glow(.24f),6);
+      rt->FillRoundedRectangle(bar,Glow());
+    } else {
+      rt->DrawGeometry(inset.get(),Ink(0x060811,.6f),3.5f);
+      rt->FillGeometry(inset.get(),trim);
+      rt->DrawGeometry(inset.get(),Glow(.65f),1.4f);
+      for (float x : {160.f,300.f}) {
+        const auto bar = D2D1::RoundedRect({x-1.5f,65,x+1.5f,111},1.5f,1.5f);
+        rt->DrawRoundedRectangle(bar, Glow(.18f), 8);
+        rt->DrawRoundedRectangle(bar, Glow(.4f), 3);
+        rt->FillRoundedRectangle(bar, Glow());
+      }
+      for (int i = -2; i <= 2; ++i)
+        rt->FillEllipse({{230+6.f*i,125},1.6f,1.6f},i == 0 ? Glow() : Ink(palette.lights,.35f));
+    }
+    trim->SetOpacity(1);
+    for (int row = 0; row < (ds4 ? 4 : 3); ++row) {
+      const int count = 9-row;
+      for (int i = 0; i < count; ++i) {
+        const float x = 230+4.75f*(i-.5f*(count-1)), y = (ds4 ? 137.f : 133.f)+4.2f*row;
+        rt->FillEllipse({{x,y+.65f},1.48f,1.48f},Ink(0xFFFFFF,.22f));
+        rt->FillEllipse({{x,y},1.38f,1.38f},Ink(0x040712,.9f));
+      }
+    }
+  }
+
+  void XboxPad() {
+    const Finish finish = Detail(SkinPart::DPad, Key);
+    const D2D1_ELLIPSE dish{{161,183},37,37};
+    rt->DrawEllipse(dish, Ink(0x080A12,.65f),5);
+    rt->FillEllipse(dish, Shade(finish,220,146));
+    rt->DrawEllipse(dish, Ink(0xFFFFFF,.27f),1.2f);
+    rt->DrawEllipse({{161,183},34.5f,34.5f},Ink(0x060810,.55f),2);
+    rt->FillRectangle({149,171,173,195}, Ink(palette.Color(SkinPart::DPad)));
+    for (const float dx : {-1.f,1.f}) {
+      for (const float dy : {-1.f,1.f}) {
+        rt->DrawLine({161+dx*10,183+dy*10},{161+dx*24,183+dy*24},Ink(0xFFFFFF,.21f),1.5f);
+      }
+    }
+  }
+
+  bool Body(const D2D1_MATRIX_3X2_F& placement) {
+    auto& h = housings[model];
+    auto* shell = h.shell.get();
+    const auto design = h.image ? ShellDesign::Clean : palette.design;
     const bool ghost = design == ShellDesign::Ghost;
     if (!ghost) {
-      // Shoulder housings extend behind the shell, joining both rows of switches.
-      for (float x : {105.0f, 355.0f}) {
+      const float x0 = model == kDualShock4 ? 91.f : 105.f;
+      for (float x : {x0, 460-x0}) {
         rt->FillRoundedRectangle(D2D1::RoundedRect({x-32, 17, x+32, 87}, 17, 17), Ink(0x080B12));
       }
     }
-    rt->DrawGeometry(shell, Ink(0x03050A, 0.85f), 6);
+    rt->DrawGeometry(shell, Ink(0x03050A, 0.85f), 5);
     if (ghost) {
       rt->DrawGeometry(shell, Glow(0.22f), 9);
       rt->DrawGeometry(shell, Glow(), 3);
-      Effects(shell, ps, ghost, placement);
-      return;
+      Effects(shell, true, placement);
+      return true;
     }
+    const bool clear = palette.material == ShellMaterial::Translucent;
     rt->SetTransform(D2D1::Matrix3x2F::Translation(0, kThickness) * placement);
-    rt->DrawGeometry(shell, Ink(0x03050A, 0.85f), 6);
-    rt->FillGeometry(shell, Ink(Mix(palette.fade, 0x030710, 55)));
+    rt->DrawGeometry(shell, Ink(0x03050A, clear ? .32f : .85f), 5);
+    // Only the bottom lip should be opaque through a translucent shell.
+    rt->FillGeometry(clear ? h.bottom.get() : shell, Ink(Mix(palette.fade, 0x030710, 55)));
     rt->SetTransform(placement);
-    rt->FillGeometry(shell, Shade(Shell, 53, 292));
-    if (images[ps]) rt->FillGeometry(shell, images[ps].get());
-    else if (design == ShellDesign::Racing) DrawPrint(ps);
-    // Shade over prints and skins as well, so they wrap around the same form.
-    rt->FillGeometry(shell, Fade(gloss.get(), 53, 135, 0.2f));
-    rt->FillGeometry(shell, Fade(shadow.get(), 292, 175, 0.38f));
-    rt->DrawGeometry(shell, Ink(Mix(palette.shell, 0xFFFFFF, 30)), 1.4f);
-    shades[Trim]->SetOpacity(images[ps] ? 0.65f : 1.0f);
-    if (ps) {
-      rt->DrawGeometry(inset.get(), Glow(0.7f), 2.5f);
-      rt->FillGeometry(inset.get(), Shade(Trim, 55, 267));
-      if (!images[ps] && design != ShellDesign::Racing) DrawPrint(ps);
-      // Edge lighting, speaker grille and player indicator.
-      for (float x : {160.5f, 299.5f}) {
-        const auto bar = D2D1::RoundedRect({x-1.5f, 67, x+1.5f, 112}, 1.5f, 1.5f);
-        rt->DrawRoundedRectangle(bar, Glow(0.38f), 5);
-        rt->FillRoundedRectangle(bar, Glow());
-      }
-      for (int row = 0; row < 3; ++row) {
-        const int count = 9 - row;
-        for (int i = 0; i < count; ++i) {
-          rt->FillEllipse({{230 + 5.0f*i - 2.5f*(count-1), 132 + 5.0f*row}, 1.55f, 1.55f}, Ink(0x02040A));
-        }
-      }
-      rt->FillRoundedRectangle(D2D1::RoundedRect({222, 124, 238, 126}, 1, 1), Glow());
-    } else {
-      for (int side = 0; side < 2; ++side) {
-        if (side) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, {230,0}) * placement);
-        rt->FillGeometry(grip.get(), Shade(Trim, 118, 288));
-        rt->DrawGeometry(grip.get(), Glow(Lit() ? 1.0f : 0.5f), Lit() ? 2.0f : 1.2f);
-      }
-      rt->SetTransform(placement);
-      if (!images[ps] && design != ShellDesign::Racing) DrawPrint(ps);
-      const D2D1_ELLIPSE dish{{161,183}, 37, 37};
-      rt->DrawEllipse(dish, Ink(0x676D7B), 2);
-      rt->FillEllipse(dish, Shade(Key, 220, 147));
-      rt->FillRectangle({150,172,172,194}, Ink(palette.buttons));
+    auto* paint = Shade(Shell, 53, 292);
+    paint->SetOpacity(clear ? .78f : 1.f);
+    rt->FillGeometry(shell, paint);
+    if (h.image) rt->FillGeometry(shell, h.image.get());
+    if (!material.Draw(rt.get(), shell, palette, pixelsPerUnit)) return false;
+    rt->FillGeometry(shell, Fade(gloss.get(), 52, 142, clear ? .13f : .19f));
+    rt->FillGeometry(shell, Fade(shadow.get(), 292, 182, clear ? .13f : .28f));
+    rt->FillGeometry(h.ridge.get(), Ink(0xFFFFFF, clear ? .17f : .072f));
+    rt->DrawGeometry(shell, Ink(Mix(palette.shell, 0xFFFFFF, 28)), 1.15f);
+
+    for (int side = 0; side < 2; ++side) {
+      if (side) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1,1,{230,0}) * placement);
+      const auto finish = Detail(side ? SkinPart::RightGrip : SkinPart::LeftGrip, Trim);
+      auto* rubber = Shade(finish,124,289);
+      rubber->SetOpacity(h.image ? .58f : clear ? .36f : .94f);
+      rt->FillGeometry(h.grip.get(),rubber);
+      rubber->SetOpacity(1);
+      rt->DrawGeometry(h.grip.get(),Ink(0x060911,.55f),1.8f);
+      rt->DrawGeometry(h.grip.get(),Lit() ? Glow(.95f) : Ink(0xFFFFFF,.23f),.8f);
+      if (pixelsPerUnit >= .9f)
+        rt->FillGeometry(h.dimples.get(),Ink(0x050813,clear ? .095f : .24f));
     }
-    rt->FillGeometry(upperRims[ps].get(), Ink(0xFFFFFF, 0.3f));
-    rt->FillGeometry(lowerRims[ps].get(), Ink(0x000000, 0.32f));
+    rt->SetTransform(placement);
+    if (!h.image) DrawPrint(h.print);
+    if (IsPlayStation(model)) FacePanel(!!h.image);
+    else XboxPad();
+    rt->FillGeometry(h.top.get(), Ink(0xFFFFFF, .38f));
+    rt->FillGeometry(h.bottom.get(), Ink(0x000000, .32f));
     if (design == ShellDesign::Pulse) {
       for (float side : {-1.0f, 1.0f}) {
         for (int i = 0; i < 3; ++i) {
@@ -653,7 +892,8 @@ struct ControllerArt::Resources {
         }
       }
     }
-    Effects(shell, ps, ghost, placement);
+    Effects(shell, false, placement);
+    return true;
   }
 
   void Stick(const Control& c, State state, float ax, float ay) {
@@ -661,21 +901,35 @@ struct ControllerArt::Resources {
     const float travel = length2 > 1 ? 10 / std::sqrt(length2) : 10;
     const float x = c.x + travel*ax, y = c.y + travel*ay;
     const D2D1_ELLIPSE well{{c.x,c.y}, 36, 36}, cap{{x,y}, 25, 25}, dish{{x,y}, 19, 19};
-    rt->DrawEllipse(well, Ink(0x080A10), 4);
-    rt->FillEllipse(well, Ink(0x232938));
-    rt->FillEllipse(well, Fade(shadow.get(), c.y-36, c.y+36, 0.85f));
-    rt->DrawEllipse(well, state.held ? Ink(palette.live) : state.selected ? Ink(palette.selected) : Glow(),
-                    state.held ? 3 : Lit() ? 2.6f : 1.5f);
-    // The cap stands above its well, and sits lower while clicked.
-    const float height = state.held ? 2.0f : 5.0f;
-    rt->FillEllipse({{x,y+height+1}, 27, 26}, Ink(0x000000, 0.45f));
-    rt->FillEllipse({{x,y+height/2}, 25, 25}, Ink(Mix(tones[Rubber].bottom, 0, 45)));
-    rt->FillEllipse(cap, Shade(Rubber, y-25, y+25));
-    rt->FillEllipse(cap, Fade(gloss.get(), y-25, y, 0.3f));
-    rt->DrawEllipse(cap, Ink(0xA9B4C7, 0.6f));
-    rt->FillEllipse(dish, Shade(state.Surface(Dish), y-19, y+19));
-    rt->DrawEllipse(dish, Ink(0x090B11, 0.8f), 1.3f);
-    Text(c.label, x, y, Contrast(tones[state.Surface(Dish)].middle));
+    const bool left = c.bit == Pad::LeftThumb;
+    const auto rim = palette.Color(left ? SkinPart::LeftRing : SkinPart::RightRing);
+    const auto part = left ? SkinPart::LeftStick : SkinPart::RightStick;
+    const auto finish = Detail(part, Rubber);
+    const auto center = state.Surface(Detail(part, Dish));
+    rt->DrawEllipse(well, Ink(0x050813,.72f), 5);
+    rt->FillEllipse(well, Ink(0x33394A));
+    rt->FillEllipse(well, Fade(shadow.get(), c.y-33, c.y+36, .97f));
+    rt->DrawEllipse({{c.x,c.y},32.5f,32.5f}, Ink(0x030610,.84f),2.5f);
+    rt->DrawEllipse({{c.x,c.y},31,31}, Ink(0xFFFFFF,.13f),.9f);
+    rt->DrawEllipse(well, state.held ? Ink(palette.live) : state.selected ? Ink(palette.selected) :
+                    Lit() ? Glow() : Ink(rim), state.held ? 3 : Lit() ? 2.6f : 1.9f);
+    const float height = state.held ? 2.f : 5.f;
+    rt->FillEllipse({{x,y+height+1}, 27, 26}, Ink(0x000000,.48f));
+    rt->FillEllipse({{x,y+height/2}, 25, 25}, Ink(Mix(tones[finish].bottom, 0, 45)));
+    rt->FillEllipse(cap, Shade(finish, y-25, y+25));
+    rt->FillEllipse(cap, Fade(gloss.get(), y-25, y, .26f));
+    rt->DrawEllipse(cap, Ink(0xC4CFDF, .64f),.95f);
+    if (pixelsPerUnit >= .9f) {
+      D2D1_MATRIX_3X2_F saved;
+      rt->GetTransform(&saved);
+      rt->SetTransform(D2D1::Matrix3x2F::Translation(x,y)*saved);
+      rt->DrawGeometry(knurl.get(),Ink(0x020613,.6f),1.1f);
+      rt->SetTransform(saved);
+    }
+    rt->FillEllipse(dish, Shade(center, y-19, y+19));
+    rt->DrawEllipse(dish, Ink(0x090B11,.85f), 1.35f);
+    rt->DrawEllipse({{x,y+.5f},17,17},Ink(0xFFFFFF,.12f),.8f);
+    Text(c.label, x, y, Contrast(tones[center].middle));
   }
 
   void Symbol(const Control& c, bool ps, uint32_t color) {
@@ -688,6 +942,7 @@ struct ControllerArt::Resources {
       const float v = c.bit == Pad::DPadUp ? -1.0f : c.bit == Pad::DPadDown ? 1.0f : 0;
       line(-2*u + 4*v, -2*v - 4*u, 2.5f*u, 2.5f*v, 2);
       line(-2*u - 4*v, -2*v + 4*u, 2.5f*u, 2.5f*v, 2);
+      rt->FillEllipse({{x+2.5f*u,y+2.5f*v},1,1},Ink(color));
     } else if (c.bit & kFace) {
       switch (c.bit) {
         case Pad::A: line(-5,-5,5,5,2.5f); line(-5,5,5,-5,2.5f); break;
@@ -733,10 +988,19 @@ struct ControllerArt::Resources {
     }
     const bool trigger = c.bit == Pad::LT || c.bit == Pad::RT;
     const bool center = c.bit == (ps ? Pad::Touchpad : Pad::Guide);
-    const Finish finish = state.Surface(center ? CenterKey : (c.bit & (kDpad | kFace)) ? Key : Shoulder);
+    const Finish idle = center ? CenterKey : (c.bit & (kDpad | kFace)) ? Key : Shoulder;
+    const Finish finish = state.Surface(Detail(ControlPart(c.bit,ps), idle));
     const uint32_t surface = tones[finish].middle;
     const bool light = Light(surface);
     // The base stays put while the cap sinks into it.
+    if (c.bit & kFace) {
+      rt->DrawEllipse({{c.x,c.y+1},18.5f,18.5f},Ink(0xFFFFFF,.22f),1.4f);
+      rt->FillEllipse({{c.x,c.y+1},18.3f,18.3f},Ink(0x060A13,.78f));
+    }
+    if ((c.bit & kDpad) && ps) {
+      rt->DrawRoundedRectangle(c.Shape(1.3f),Ink(0x050914,.7f),1.6f);
+      rt->DrawRoundedRectangle(c.Shape(2.6f),Ink(0xFFFFFF,.16f),.9f);
+    }
     rt->FillRoundedRectangle(c.Shape(1.6f, kKeyHeight), Ink(0x070911, 0.92f));
     rt->FillRoundedRectangle(c.Shape(0, kKeyHeight), Ink(Mix(surface, 0x030710, 58)));
     if (state.held) c.y += kKeyTravel;
@@ -747,9 +1011,30 @@ struct ControllerArt::Resources {
     rt->DrawRoundedRectangle(key, glowing ? Glow(0.9f) : Ink(state.held ? palette.live : Mix(surface, 0xFFFFFF, 32)),
                              state.held ? 2.5f : glowing ? 1.5f : 1);
     if (state.hovered) rt->FillRoundedRectangle(key, Ink(kHover, 0.13f));
+    if (c.bit & kFace) {
+      rt->DrawEllipse({{c.x,c.y},14,14},Ink(0x060817,.22f),.9f);
+      rt->FillEllipse({{c.x,c.y-10},8.6f,2.4f},Ink(0xFFFFFF,state.held ? .07f : .16f));
+    }
+    if (c.bit == Pad::LB || c.bit == Pad::RB) {
+      // Fine ribs pick out the ends of each rocker at broadcast sizes.
+      for (float dir : {-1.f,1.f}) {
+        for (int i = 0; i < 3; ++i) {
+          const float x = c.x + dir * (26 + 3*i);
+          rt->DrawLine({x,c.y-4},{x-dir*2,c.y+4},Ink(0x080B16,.36f),1.15f);
+          rt->DrawLine({x+.8f,c.y-4},{x+.8f-dir*2,c.y+4},Ink(0xFFFFFF,.18f),.62f);
+        }
+      }
+    }
+    if (c.bit == Pad::Touchpad && pixelsPerUnit >= .9f) {
+      D2D1_MATRIX_3X2_F saved;
+      rt->GetTransform(&saved);
+      rt->SetTransform(D2D1::Matrix3x2F::Translation(c.x-56,c.y-21)*saved);
+      rt->FillGeometry(touchTexture.get(),Ink(Contrast(surface),.18f));
+      rt->SetTransform(saved);
+    }
 
     uint32_t color = Contrast(surface);
-    if (finish == Key && palette.classicIcons) {
+    if (idle == Key && !state.held && !state.selected && palette.classicIcons) {
       switch (c.bit) {
         case Pad::A: color = light ? (ps ? 0x245FB9 : 0x16752D) : (ps ? 0x63AAFF : 0x79ED61); break;
         case Pad::B: color = light ? 0xB72039 : 0xFF6672; break;
@@ -783,14 +1068,14 @@ uint32_t ControllerArt::HitTest(D2D1_RECT_F bounds, int style, float x, float y)
   const auto fit = Fit(bounds);
   if (fit.scale <= 0) return Pad::None;
   const float px = (x-fit.x) / fit.scale, py = (y-fit.y) / fit.scale;
-  for (const auto& c : Buttons(style == 1)) if (c.Contains(px, py)) return c.bit;
+  for (const auto& c : Buttons(style)) if (c.Contains(px, py)) return c.bit;
   return Pad::None;
 }
 
 SkinPart ControllerArt::HighlightPart(D2D1_RECT_F bounds, int style, float x, float y, D2D1_COLOR_F accent) {
   const auto fit = Fit(bounds);
-  if (!resources_ || fit.scale <= 0) return SkinPart::Count;
-  const bool ps = style == 1;
+  if (!resources_ || resources_->model != style || fit.scale <= 0) return SkinPart::Count;
+  const bool ps = IsPlayStation(style);
   const float px = (x - fit.x) / fit.scale, py = (y - fit.y) / fit.scale;
   auto& art = *resources_;
   auto* rt = art.rt.get();
@@ -806,43 +1091,51 @@ SkinPart ControllerArt::HighlightPart(D2D1_RECT_F bounds, int style, float x, fl
     ink->SetColor(accent);
     draw(width);
   };
-  for (const auto& c : Buttons(ps)) {
+  for (const auto& c : Buttons(style)) {
     if (!c.Contains(px, py)) continue;
     rt->SetTransform(placement);
     outline([&](float w) { rt->DrawRoundedRectangle(c.Shape(3), ink, w); });
     rt->SetTransform(saved);
     if (c.bit == Pad::LeftThumb || c.bit == Pad::RightThumb) {
       const float dx = px - c.x, dy = py - c.y;
-      return dx * dx + dy * dy > 32 * 32 ? SkinPart::Lights : SkinPart::Sticks;
+      if (dx * dx + dy * dy > 30 * 30)
+        return c.bit == Pad::LeftThumb ? SkinPart::LeftRing : SkinPart::RightRing;
     }
-    if (c.bit == (ps ? Pad::Touchpad : Pad::Guide)) return SkinPart::Center;
-    return (c.bit & (kDpad | kFace)) ? SkinPart::Buttons : SkinPart::Shoulders;
+    return ControlPart(c.bit, ps);
   }
 
-  auto* shell = ps ? art.dual.get() : art.xbox.get();
-  auto* trim = ps ? art.inset.get() : art.grip.get();
-  const bool mirror = !ps && px > 230;
+  auto& housing = art.housings[style];
+  auto* shell = housing.shell.get();
+  const bool mirror = px > 230;
   const D2D1_POINT_2F p{mirror ? 460 - px : px, py};
-  BOOL inside = FALSE;
-  if (FAILED(shell->FillContainsPoint(p, nullptr, &inside)) || !inside) return SkinPart::Count;
-  const bool ghost = !art.images[ps] && art.palette.design == ShellDesign::Ghost;
-  const bool overTrim = !ghost && SUCCEEDED(trim->FillContainsPoint(p, nullptr, &inside)) && inside;
-  const bool lights = ps && (std::abs(std::abs(px - 230) - 69.5f) < 5 && py >= 64 && py <= 116);
+  auto contains = [&](ID2D1Geometry* shape) {
+    BOOL inside = FALSE;
+    return SUCCEEDED(shape->FillContainsPoint(p,nullptr,&inside)) && inside;
+  };
+  if (!contains(shell)) return SkinPart::Count;
+  const bool ghost = !housing.image && art.palette.design == ShellDesign::Ghost;
+  auto* panel = style == kDualSense ? art.inset.get() : art.bridge.get();
+  const bool lights = style == kDualSense ? (std::abs(p.x-160) < 4 && py >= 62 && py <= 115) :
+                      style == kDualShock4 && p.x >= 175 && py <= 63;
   const bool dpad = !ps && !ghost && (px - 161) * (px - 161) + (py - 183) * (py - 183) <= 37 * 37;
   rt->SetTransform(placement);
   SkinPart part;
   if (lights) {
     outline([&](float w) {
-      for (float u : {160.5f, 299.5f}) rt->DrawLine({u, 67}, {u, 112}, ink, w);
+      if (style == kDualShock4) rt->DrawLine({175,59},{285,59},ink,w);
+      else for (float u : {160.f, 300.f}) rt->DrawLine({u, 65}, {u, 111}, ink, w);
     });
     part = SkinPart::Lights;
   } else if (dpad) {
     outline([&](float w) { rt->DrawEllipse({{161, 183}, 39, 39}, ink, w); });
-    part = SkinPart::Buttons;
-  } else if (overTrim) {
-    if (mirror) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, {230, 0}) * placement);
-    outline([&](float w) { rt->DrawGeometry(trim, ink, w); });
+    part = SkinPart::DPad;
+  } else if (!ghost && ps && contains(panel)) {
+    outline([&](float w) { rt->DrawGeometry(panel, ink, w); });
     part = SkinPart::Trim;
+  } else if (!ghost && contains(housing.grip.get())) {
+    if (mirror) rt->SetTransform(D2D1::Matrix3x2F::Scale(-1, 1, {230, 0}) * placement);
+    outline([&](float w) { rt->DrawGeometry(housing.grip.get(), ink, w); });
+    part = mirror ? SkinPart::RightGrip : SkinPart::LeftGrip;
   } else {
     outline([&](float w) { rt->DrawGeometry(shell, ink, w); });
     part = ghost ? SkinPart::Lights : py > 185 ? SkinPart::Fade : SkinPart::Shell;
@@ -863,25 +1156,35 @@ bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F 
                          const ControllerDiagnostics& input,
                          uint32_t selected, uint32_t hovered, const SkinMotion& motion) {
   const auto fit = Fit(bounds);
-  if (!rt || !dw || fit.scale <= 0) return false;
+  if (!rt || !dw || fit.scale <= 0 || style < 0 || style >= kControllerModelCount) return false;
   if (!resources_ || resources_->rt.get() != rt) {
     auto resources = std::make_unique<Resources>();
     if (!resources->Create(rt, dw)) return false;
     resources_ = std::move(resources);
   }
-  const bool ps = style == 1;
-  auto* shell = ps ? resources_->dual.get() : resources_->xbox.get();
-  if (!resources_->ApplyTexture(ps, texture) || !resources_->ApplyColors(colors) ||
-      (!resources_->images[ps] && !resources_->prints[ps].Prepare(shell, colors.design))) {
+  float dpiX, dpiY;
+  rt->GetDpi(&dpiX,&dpiY);
+  resources_->pixelsPerUnit = fit.scale * dpiX / 96.f;
+  auto& h = resources_->housings[style];
+  if (!resources_->PrepareHousing(style) || !resources_->ApplyTexture(h, texture) ||
+      !resources_->ApplyColors(colors) || (!h.image && !h.print.Prepare(h.shell.get(), colors.design))) {
     resources_.reset();
     return false;
   }
+  if (resources_->model != style || resources_->motion.effect != motion.effect ||
+      resources_->motion.moving != motion.moving || resources_->motion.seconds > motion.seconds) {
+    resources_->pressedAt.fill(-kRippleSeconds * 10);
+    resources_->held = 0;
+  }
+  resources_->model = style;
   resources_->motion = motion;
   resources_->rainbow->SetTransform(D2D1::Matrix3x2F::Translation(460 * Phase(motion.seconds, 5), 0));
-  const auto controls = Buttons(ps);
-  if (motion.moving && motion.effect == SkinEffect::Ripple) {
+  const auto controls = Buttons(style);
+  if (motion.moving && (motion.effect == SkinEffect::Ripple || motion.effect == SkinEffect::Echo)) {
+    const auto triggered = motion.effect == SkinEffect::Echo ? (input.buttons | resources_->held)
+                                                            : (input.buttons & ~resources_->held);
     for (size_t i = 0; i < controls.size(); ++i)
-      if (input.buttons & ~resources_->held & controls[i].bit) resources_->pressedAt[i] = motion.seconds;
+      if (triggered & controls[i].bit) resources_->pressedAt[i] = motion.seconds;
   }
   resources_->held = input.buttons;
   D2D1_MATRIX_3X2_F saved;
@@ -889,10 +1192,22 @@ bool ControllerArt::Draw(ID2D1RenderTarget* rt, IDWriteFactory* dw, D2D1_RECT_F 
   const auto placement = D2D1::Matrix3x2F::Scale(fit.scale, fit.scale) *
                          D2D1::Matrix3x2F::Translation(fit.x, fit.y) * saved;
   rt->SetTransform(placement);
-  resources_->Body(ps, placement);
-  for (const auto& c : controls) {
+  if (!resources_->Body(placement)) {
+    rt->SetTransform(saved);
+    resources_.reset();
+    return false;
+  }
+  for (size_t i = 0; i < controls.size(); ++i) {
+    const auto& c = controls[i];
     const State state{(selected & c.bit) != 0, (input.buttons & c.bit) != 0, (hovered & c.bit) != 0};
-    resources_->Button(c, ps, state, input);
+    resources_->Button(c, IsPlayStation(style), state, input);
+    if (motion.effect == SkinEffect::Echo && motion.moving) {
+      const float age = static_cast<float>((motion.seconds - resources_->pressedAt[i]) / kRippleSeconds);
+      if (age >= 0 && age < 1) {
+        const float distance = 1.5f + 4.f*EaseOut(age);
+        rt->DrawRoundedRectangle(c.Shape(distance),resources_->Ink(colors.live,1-Smooth(age)),2.25f);
+      }
+    }
   }
   rt->SetTransform(saved);
   return true;

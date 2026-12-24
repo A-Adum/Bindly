@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,21 +55,21 @@ bool ParseSkinColor(std::wstring_view text, uint32_t& rgb) {
   return true;
 }
 
-constexpr uint32_t ControllerColors::*kFields[] = {
-    &ControllerColors::shell, &ControllerColors::fade, &ControllerColors::trim, &ControllerColors::buttons,
-    &ControllerColors::sticks, &ControllerColors::shoulders, &ControllerColors::center, &ControllerColors::lights,
-    &ControllerColors::live, &ControllerColors::selected};
-static_assert(std::size(kFields) == static_cast<size_t>(SkinPart::Count));
-
 const std::vector<std::wstring>& PartNames(int style) {
-  static const std::vector<std::wstring> xbox = {L"Shell", L"Shell fade", L"Grips", L"Buttons", L"Sticks",
-      L"Shoulders & menu", L"Guide button", L"Lights", L"Pressed button", L"Selected button"};
-  static const std::vector<std::wstring> ps = {L"Shell", L"Shell fade", L"Inner panel", L"Buttons", L"Sticks",
-      L"Shoulders & menu", L"Touchpad", L"Lights", L"Pressed button", L"Selected button"};
-  return style ? ps : xbox;
+  static const std::vector<std::wstring> xbox{
+      L"Shell", L"Shell fade", L"Grips", L"Buttons", L"Sticks", L"Shoulders & menu",
+      L"Guide button", L"Lights", L"Pressed button", L"Selected button",
+      L"A button", L"B button", L"X button", L"Y button", L"D-pad",
+      L"Left stick", L"Right stick", L"Left grip", L"Right grip", L"Left stick ring", L"Right stick ring",
+      L"LB bumper", L"RB bumper", L"LT trigger", L"RT trigger"};
+  static const std::vector<std::wstring> ps{
+      L"Shell", L"Shell fade", L"Inner panel", L"Buttons", L"Sticks", L"Shoulders & menu",
+      L"Touchpad", L"Lights", L"Pressed button", L"Selected button",
+      L"Cross", L"Circle", L"Square", L"Triangle", L"D-pad",
+      L"Left stick", L"Right stick", L"Left grip", L"Right grip", L"Left stick ring", L"Right stick ring",
+      L"L1 bumper", L"R1 bumper", L"L2 trigger", L"R2 trigger"};
+  return IsPlayStation(style) ? ps : xbox;
 }
-
-const ControllerColors& Factory(int style) { return style ? kPlayStationColors : kXboxColors; }
 
 ControllerSkin Custom(const ControllerSkin& skin, int style) {
   return {-1, skin.Colors(style), skin.effect, skin.effectSpeed};
@@ -98,9 +99,11 @@ void DrawOverlay(Context& ui, Rect area, PageContext& ctx) {
   if (ui.Toggle(Hash("controller.overlay.enabled"), ui.FieldRow(options.CutTop(60),
       L"Show my controller in Rocket League", L"Shows your button presses while the game is in focus.", 42),
       &settings.controllerOverlayEnabled)) ctx.host.AppearanceChanged();
+  const int requested = MulDiv(320, settings.controllerOverlayScale, 100);
   if (ui.Slider(Hash("controller.overlay.size"), ui.FieldRow(options.CutTop(60),
-      L"Controller size", L"Use Position overlay to check the size on your screen.", 240),
-      &settings.controllerOverlayScale, 50, 200, L"%")) ctx.host.AppearanceChanged();
+      L"Controller size", Fmt(L"%d px wide, capped to fit your screen.", requested),
+      std::clamp(options.w * .52f, 340.0f, 640.0f)),
+      &settings.controllerOverlayScale, 50, kMaxControllerScale, L"%")) ctx.host.AppearanceChanged();
   const bool placing = ctx.host.placingControllerOverlay();
   Rect place = ui.FieldRow(options, L"Screen position", placing ? L"Drag the controller, then save its position."
       : L"You can move the overlay even when the game is closed.", 174, false);
@@ -344,8 +347,8 @@ void DrawDiagnostics(Context& ui, Rect area, PageContext& ctx, const ControllerD
                      static_cast<float>(raw) / kStickAxisMax, theme::kAccent);
       ui.Text(value, std::to_wstring(raw), {FontRole::MonoSmall, theme::kTextDim, Align::Right});
     };
-    trigger(settings.controllerNamingStyle ? L"L2" : L"LT", diag.rawLt);
-    trigger(settings.controllerNamingStyle ? L"R2" : L"RT", diag.rawRt);
+    trigger(IsPlayStation(settings.controllerNamingStyle) ? L"L2" : L"LT", diag.rawLt);
+    trigger(IsPlayStation(settings.controllerNamingStyle) ? L"R2" : L"RT", diag.rawRt);
     const bool canRumble = diag.rumbleSupported && settings.rumbleEnabled;
     Rect test = ui.FieldRow({area.x, y, w, 64}, L"Vibration",
         !diag.rumbleSupported ? std::wstring(L"This controller doesn't support vibration.") :
@@ -499,12 +502,85 @@ void CalibrationPage::ApplySkin(PageContext& ctx, const ControllerSkin& next, bo
   auto& h = history_[style];
   if (!h.dragging) {
     if (h.undo.size() == 64) h.undo.erase(h.undo.begin());
-    h.undo.push_back({current, part_});
+    h.undo.push_back({current, h.part});
     h.redo.clear();
   }
   h.dragging = dragging;
   current = h.last = next;
   ctx.host.AppearanceChanged();
+}
+
+void CalibrationPage::DrawPreview(Context& ui, Rect area, PageContext& ctx) {
+  const auto& settings = ctx.config.settings();
+  const int style = settings.controllerNamingStyle;
+  const auto& skin = settings.controllerSkins[style];
+  const auto& image = ctx.host.controllerTextures().Get(style);
+  auto& part = history_[style].part;
+  ui.Panel(area);
+  Rect canvas = area.inset(12, 8);
+  Rect heading = canvas.CutTop(34);
+  Rect hint = canvas.CutBottom(24);
+  const bool expanded = expanded_;
+  if (ui.Button(Hash("skin.expand"), heading.CutRight(expanded ? 150 : 96),
+                expanded ? L"Back to editor" : L"Expand",
+                {.variant = ButtonVariant::Ghost, .icon = expanded ? icon::kLeft : icon::kMaximize,
+                 .tooltip = expanded ? L"Back to editor (Esc)" : L"Open the large live preview"}) ||
+      (expanded && ui.ConsumeKey(VK_ESCAPE))) {
+    expanded_ = !expanded;
+    ui.ClearFocus();
+    ui.RequestRepaint();
+  }
+  heading.CutRight(8);
+  if (image.pixels || image.unreadable) {
+    const wchar_t* status = image.pixels ? L"PNG" : L"PNG error";
+    ui.Badge(heading.CutRight(ui.BadgeWidth(status)).centeredV(22), status,
+             image.pixels ? theme::kAccentSoft : theme::kWarningSoft,
+             image.pixels ? theme::kAccentText : theme::kWarning);
+    heading.CutRight(8);
+  }
+  const auto* model = kControllerNames[style];
+  ui.Text(heading.CutLeft(ui.Measure(model, FontRole::BodyStrong).width + 10), model, {FontRole::BodyStrong});
+  ui.VLine(heading.x, heading.cy() - 7, heading.cy() + 7, theme::kBorderStrong);
+  heading.CutLeft(10);
+  const wchar_t* name = skin.preset == 0 ? L"Factory" : skin.preset > 0 ?
+      kControllerFinishes[skin.preset - 1].name : L"Custom";
+  if (skin.preset == -1) {
+    const wchar_t* match = nullptr;
+    for (const auto& item : settings.savedControllerSkins[style]) {
+      if (item.skin != skin) continue;
+      if (match) { match = nullptr; break; }
+      match = item.name.c_str();
+    }
+    if (match) name = match;
+  }
+  ui.Text(heading, name, {FontRole::Body, theme::kTextDim});
+  if (ui.Hovered(heading)) ui.SetTooltip(heading, name);
+
+  auto diag = ctx.hotkeys.GamepadDiagnostics();
+  // Only the color inspector needs a sample. The expanded view shows actual inputs.
+  const bool example = !expanded && (part == SkinPart::Live || part == SkinPart::Selected);
+  if (example && part == SkinPart::Live) diag.buttons |= Pad::A;
+  const auto selected = example && part == SkinPart::Selected ? Pad::A : 0u;
+  SkinPart hovered = SkinPart::Count;
+  if (ui.controller_.Draw(ui.rt_, ui.renderer_->dwrite(), canvas.d2d(), style, skin.Colors(style), image, diag,
+      selected, 0, SkinMotion::Now(skin.effect, skin.effectSpeed)) && ui.Hovered(canvas)) {
+    hovered = ui.controller_.HighlightPart(canvas.d2d(), style, ui.input().mouseX, ui.input().mouseY, theme::kAccentText);
+    if (hovered != SkinPart::Count && ui.Clicked(Id2("skin.pick", static_cast<size_t>(hovered)), canvas, true)) {
+      part = hovered;
+      expanded_ = false;
+      ui.ClearFocus();
+      ui.ScrollTo(Hash("skin.inspector"), 0);
+    }
+  }
+  const bool hover = hovered != SkinPart::Count;
+  const auto* tip = hover ? PartNames(style)[static_cast<size_t>(hovered)].c_str() :
+      example ? (IsPlayStation(style) ? L"Cross shows a sample highlight." : L"A shows a sample highlight.") :
+      skin.effect != SkinEffect::None && !MotionEnabled() ? L"Animations are off." :
+      skin.effect == SkinEffect::Echo ? L"Press a button to light it up. Release it to see it fade." :
+      expanded ? L"Click a part to edit its color or press Esc to go back." :
+      image.pixels ? L"Your PNG covers the shell. Click a control to recolor it." :
+      L"Click a part to change its color.";
+  ui.Text(hint, tip, {FontRole::SmallStrong, hover ? theme::kAccentText : theme::kTextDim, Align::Center});
 }
 
 void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
@@ -513,7 +589,7 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   auto& skin = settings.controllerSkins[style];
   const auto& saved = settings.savedControllerSkins[style];
   const auto& image = ctx.host.controllerTextures().Get(style);
-  const auto& factory = Factory(style);
+  const auto& factory = FactoryColors(style);
   auto& h = history_[style];
   if (h.last != skin) {  // Settings can be restored from a backup outside this page.
     h = {};
@@ -533,21 +609,21 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   const bool room = saved.size() < kMaxControllerSkins;
   if (ui.Button(Hash("skin.save"), tools.CutLeft(96), L"Save as",
                 {.variant = ButtonVariant::Primary, .enabled = room,
-                 .tooltip = room ? L"Save a named copy of these colors, design and effects."
+                 .tooltip = room ? L"Save these colors, material, design and effects without the PNG."
                                  : L"Remove a saved skin before adding another."})) {
     skinName_.clear();
     open(Dialog::Save);
   }
   if (ui.Button(Hash("skin.reset.all"), tools.CutRight(88), L"Reset all",
                 {.variant = ButtonVariant::Ghost, .enabled = skin != ControllerSkin{0, factory},
-                 .tooltip = L"Reset all colors, design and effects. Saved skins and the local PNG stay in place."}))
+                 .tooltip = L"Restore the factory skin. Saved skins and PNG artwork stay in place."}))
     ApplySkin(ctx, ControllerSkin{0, factory});
   Rect redo = tools.CutRight(38);
   Rect undo = tools.CutRight(38);
   auto restore = [&](std::vector<Change>& from, std::vector<Change>& to) {
     if (from.empty() || h.dragging) return;
-    part_ = from.back().part;
-    to.push_back({skin, part_});
+    h.part = from.back().part;
+    to.push_back({skin, h.part});
     skin = h.last = from.back().skin;
     from.pop_back();
     ctx.host.AppearanceChanged();
@@ -561,72 +637,42 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
 
   area.CutTop(12);
   Rect details = area.CutBottom(136);
-  ui.Panel(area);
-  Rect canvas = area.inset(12, 8);
-  Rect heading = canvas.CutTop(24);
-  Rect hint = canvas.CutBottom(24);
-  const wchar_t* name = skin.preset == 0 ? L"Factory" : skin.preset > 0 ?
-      kControllerFinishes[skin.preset - 1].name : L"Custom";
-  if (skin.preset == -1) {
-    const wchar_t* match = nullptr;
-    for (const auto& item : saved) {
-      if (item.skin != skin) continue;
-      if (match) { match = nullptr; break; }
-      match = item.name.c_str();
-    }
-    if (match) name = match;
-  }
-  if (image.pixels || image.unreadable) {
-    const wchar_t* status = image.pixels ? L"PNG artwork" : L"Unreadable PNG";
-    ui.Badge(heading.CutRight(ui.BadgeWidth(status)).centeredV(21), status,
-             image.pixels ? theme::kAccentSoft : theme::kWarningSoft,
-             image.pixels ? theme::kAccentText : theme::kWarning);
-    heading.CutRight(8);
-  }
-  ui.Text(heading, name, {FontRole::BodyStrong});
-  if (ui.Hovered(heading)) ui.SetTooltip(heading, name);
-  auto diag = ctx.hotkeys.GamepadDiagnostics();
-  const bool example = part_ == SkinPart::Live || part_ == SkinPart::Selected;
-  if (part_ == SkinPart::Live) diag.buttons |= Pad::A;
-  const auto selected = part_ == SkinPart::Selected ? Pad::A : 0u;
-  SkinPart hovered = SkinPart::Count;
-  if (ui.controller_.Draw(ui.rt_, ui.renderer_->dwrite(), canvas.d2d(), style, skin.Colors(style), image, diag,
-      selected, 0, SkinMotion::Now(skin.effect, skin.effectSpeed)) && ui.Hovered(canvas)) {
-    hovered = ui.controller_.HighlightPart(canvas.d2d(), style, ui.input().mouseX, ui.input().mouseY, theme::kAccentText);
-    if (hovered != SkinPart::Count && ui.Clicked(Id2("skin.pick", static_cast<size_t>(hovered)), canvas, true)) {
-      part_ = hovered;
-      ui.ScrollTo(Hash("skin.inspector"), 0);
-    }
-  }
-  const bool hover = hovered != SkinPart::Count;
-  const auto* tip = hover ? parts[static_cast<size_t>(hovered)].c_str() :
-      example ? (style ? L"Cross shows a sample highlight." : L"A shows a sample highlight.") :
-      image.pixels ? L"PNG covers the shell. Click a control to recolor it." :
-      L"Click a part to change its color.";
-  ui.Text(hint, tip, {FontRole::SmallStrong, hover ? theme::kAccentText : theme::kTextDim, Align::Center});
+  DrawPreview(ui, area, ctx);
 
+  static const std::vector<std::wstring> materials{L"Satin", L"Brushed", L"Carbon", L"Translucent"};
   static const std::vector<std::wstring> designs{L"Clean", L"Racing", L"Pulse", L"Bolt", L"Circuit",
-      L"Hex", L"Topo", L"Camo", L"Nova", L"Ghost"};
-  static const std::vector<std::wstring> effects{L"Off", L"RGB", L"Breathe", L"Sweep", L"Aurora", L"Sparkle", L"Embers", L"Ripple"};
+      L"Hex", L"Topo", L"Camo", L"Nova", L"Ghost", L"Tide", L"Alpine", L"Kintsugi"};
+  static const std::vector<std::wstring> effects{L"Off", L"RGB", L"Breathe", L"Sweep", L"Aurora",
+      L"Sparkle", L"Embers", L"Ripple", L"Echo"};
   static const std::vector<std::wstring> speeds{L"Slow", L"Normal", L"Fast"};
   details.CutTop(8);
+  const float column = (details.w - 16) * .5f;
   Rect design = details.CutTop(44).centeredV(34);
-  ui.Text(design.CutLeft(64), L"Design", {FontRole::BodyStrong});
-  if (ui.Button(Hash("skin.art"), design.CutRight(130), image.pixels ? L"Manage PNG" : L"PNG artwork",
-                {.icon = icon::kImport})) open(Dialog::Artwork);
-  design.CutRight(8);
+  Rect material = design.CutLeft(column);
+  design.CutLeft(16);
+  ui.Text(material.CutLeft(68), L"Material", {FontRole::BodyStrong});
+  ui.Text(design.CutLeft(58), L"Design", {FontRole::BodyStrong});
+  int finish = static_cast<int>(skin.Colors(style).material);
+  const bool ghost = !image.pixels && skin.Colors(style).design == ShellDesign::Ghost;
+  if (ui.Dropdown(Hash("skin.material"), material, &finish, materials, !ghost)) {
+    auto next = Custom(skin, style);
+    next.custom.material = static_cast<ShellMaterial>(finish);
+    ApplySkin(ctx, next);
+  }
+  if (ghost && ui.Hovered(material)) ui.SetTooltip(material, L"The Ghost design hides the shell material.");
   int pattern = static_cast<int>(skin.Colors(style).design);
-  if (image.pixels) {
-    ui.Text(design, L"Using PNG artwork", {FontRole::Small, theme::kTextDim});
-  } else if (ui.Dropdown(Hash("skin.design"), design, &pattern, designs)) {
+  if (ui.Dropdown(Hash("skin.design"), design, &pattern, designs, !image.pixels)) {
     auto next = Custom(skin, style);
     next.custom.design = static_cast<ShellDesign>(pattern);
     ApplySkin(ctx, next);
   }
-  Rect effect = details.CutTop(44).centeredV(34);
-  ui.Text(effect.CutLeft(64), L"Effect", {FontRole::BodyStrong});
-  Rect speed = effect.CutRight(130);
-  effect.CutRight(8);
+  if (image.pixels && ui.Hovered(design))
+    ui.SetTooltip(design, L"Your PNG replaces the printed design. Remove it to see the design again.");
+  Rect speed = details.CutTop(44).centeredV(34);
+  Rect effect = speed.CutLeft(column);
+  speed.CutLeft(16);
+  ui.Text(effect.CutLeft(68), L"Effect", {FontRole::BodyStrong});
+  ui.Text(speed.CutLeft(58), L"Speed", {FontRole::BodyStrong});
   int effectId = static_cast<int>(skin.effect);
   if (ui.Dropdown(Hash("skin.effect"), effect, &effectId, effects)) {
     auto next = skin;
@@ -640,19 +686,26 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
     ApplySkin(ctx, next);
   }
   if (ui.Hovered(speed)) ui.SetTooltip(speed, L"Animation speed");
-  if (ui.Hovered(effect)) ui.SetTooltip(effect, skin.effect == SkinEffect::Ripple ?
+  if (ui.Hovered(effect)) ui.SetTooltip(effect, skin.effect == SkinEffect::Echo ?
+      L"Each button lights up when pressed, then fades after release." : skin.effect == SkinEffect::Ripple ?
       L"Press a controller button to send out ripples." : skin.effect == SkinEffect::Aurora ?
       L"Uses the lights, pressed button and selected button colors." : L"Shown here and in the game overlay.");
   bool classic = skin.Colors(style).classicIcons;
-  if (ui.Checkbox(Hash("skin.icons"), details.CutLeft(178), &classic, L"Classic button colors")) {
+  const bool compact = details.w < 500;
+  Rect community = details.CutRight(compact ? 126 : 166).centeredV(34);
+  details.CutRight(8);
+  Rect artwork = details.CutRight(134).centeredV(34);
+  Rect icons = details.CutLeft(compact ? 138 : 180);
+  if (ui.Checkbox(Hash("skin.icons"), icons, &classic, compact ? L"Classic icons" : L"Classic button colors")) {
     auto next = Custom(skin, style);
     next.custom.classicIcons = classic;
     ApplySkin(ctx, next);
   }
-  if (skin.effect != SkinEffect::None && !MotionEnabled()) {
-    ui.Text(details, L"Animations are off.", {FontRole::Small, theme::kWarning, Align::Right});
-  } else if (ui.Button(Hash("skin.community"), details.rightAligned(154).centeredV(34), L"Community skins",
-                       {.variant = ButtonVariant::Ghost, .icon = icon::kPeople})) {
+  if (ui.Hovered(icons)) ui.SetTooltip(icons, L"Use the original colors for button letters and symbols.");
+  if (ui.Button(Hash("skin.art"), artwork, image.pixels || image.unreadable ? L"Manage PNG" : L"PNG artwork",
+                {.icon = icon::kImport})) open(Dialog::Artwork);
+  if (ui.Button(Hash("skin.community"), community, compact ? L"Community" : L"Community skins",
+                {.variant = ButtonVariant::Ghost, .icon = icon::kPeople, .tooltip = L"Browse community skins"})) {
     ctx.host.BrowseCommunity(true);
   }
 
@@ -661,25 +714,32 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   const float scroll = ui.BeginScroll(Hash("skin.inspector"), colors, inspectorH);
   colors = {colors.x, colors.y - scroll, colors.w - (colors.h < inspectorH ? 12 : 0), inspectorH};
   Rect part = colors.CutTop(36);
-  ui.Text(part.CutLeft(50), L"Part", {FontRole::BodyStrong});
-  int choice = static_cast<int>(part_);
-  Rect reset = part.CutRight(108);
+  ui.Text(part.CutLeft(40), L"Part", {FontRole::BodyStrong});
+  int choice = static_cast<int>(h.part);
+  Rect reset = part.CutRight(102);
   part.CutRight(8);
-  if (ui.Dropdown(Hash("skin.part"), part, &choice, parts)) part_ = static_cast<SkinPart>(choice);
-  const auto field = kFields[static_cast<size_t>(part_)];
-  const auto current = [&]() { return skin.Colors(style).*field; };
+  if (ui.Dropdown(Hash("skin.part"), part, &choice, parts)) h.part = static_cast<SkinPart>(choice);
+  const bool detail = IsDetail(h.part);
+  const auto current = [&]() { return skin.Colors(style).Color(h.part); };
+  const auto stored = [&]() {
+    return detail ? skin.Colors(style).details[static_cast<size_t>(h.part) - kFirstDetail] : current();
+  };
   auto setColor = [&](uint32_t rgb, bool dragging = false) {
-    if (rgb == current()) return;
+    if (rgb == stored()) return;
     auto next = Custom(skin, style);
-    next.custom.*field = rgb;
-    if (!dragging) RememberColor(settings, rgb);
+    next.custom.Field(h.part) = rgb;
+    if (!dragging && rgb != kInheritColor) RememberColor(settings, rgb);
     ApplySkin(ctx, next, dragging);
   };
-  if (ui.Button(Hash("skin.reset"), reset, L"Reset color", {.enabled = current() != factory.*field}))
-    setColor(factory.*field);
+  const auto resetValue = detail ? kInheritColor : factory.Color(h.part);
+  if (ui.Button(Hash("skin.reset"), reset, detail ? L"Use group" : L"Reset color",
+                {.enabled = stored() != resetValue,
+                 .tooltip = detail ? L"Follow the group color again, including future changes."
+                                   : L"Use the factory color for this part."}))
+    setColor(resetValue);
   colors.CutTop(8);
   uint32_t color = current();
-  const auto pickerId = Id2("skin.picker", style * std::size(kFields) + static_cast<size_t>(part_));
+  const auto pickerId = Id2("skin.picker", style * static_cast<size_t>(SkinPart::Count) + static_cast<size_t>(h.part));
   if (DrawColorPicker(ui, pickerId, colors.CutTop(pickerH), color)) setColor(color, ui.input().leftDown);
   if (h.dragging && !ui.input().leftDown) {
     h.dragging = false;
@@ -690,7 +750,7 @@ void CalibrationPage::DrawSkins(Context& ui, Rect area, PageContext& ctx) {
   Rect compare = colors.CutTop(44);
   uint32_t before = current();
   for (auto it = h.undo.rbegin(); it != h.undo.rend(); ++it) {
-    before = it->skin.Colors(style).*field;
+    before = it->skin.Colors(style).Color(h.part);
     if (before != current()) break;
   }
   auto chip = [&](Rect r, uint32_t value, const wchar_t* label) {
@@ -803,10 +863,10 @@ void CalibrationPage::DrawGallery(Context& ui, PageContext& ctx) {
   const auto& saved = settings.savedControllerSkins[style];
   const auto& skin = settings.controllerSkins[style];
   const bool png = ctx.host.controllerTextures().Get(style).pixels != nullptr;
-  Rect inner = ui.Modal(ui.bounds(), 796, 600, style ? L"PlayStation skins" : L"Xbox skins",
-      png ? L"Previews show the colors underneath your PNG. Choosing a skin leaves the PNG in place."
-          : L"Choose a skin to use it. Editing a saved skin changes only your working copy.");
-  Rect footer = inner.CutBottom(44);
+  Rect inner = ui.Modal(ui.bounds(), 1160, 860, Fmt(L"%ls skins", kControllerNames[style]),
+      png ? L"Previews show the design under your PNG. Choosing a skin leaves the PNG in place."
+          : L"Choose a skin to use it. Your edits won't change the saved copy.");
+  Rect footer = inner.CutBottom(48);
   if (ui.Button(Hash("skin.gallery.close"), footer.CutRight(108).centeredV(36), L"Close") ||
       ui.ConsumeKey(VK_ESCAPE)) {
     CloseDialog(ui);
@@ -819,10 +879,18 @@ void CalibrationPage::DrawGallery(Context& ui, PageContext& ctx) {
     return;
   }
   constexpr size_t count = std::size(kControllerFinishes) + 2;  // Hardware, finishes and the working copy.
-  constexpr float rowHeight = 84;
-  const float height = 162.0f + (saved.empty() ? 58.0f : saved.size() * rowHeight);
-  const float scroll = ui.BeginScroll(Id2("skin.library", style), inner, height);
-  Rect list{inner.x, inner.y - scroll, inner.w - 12, height};
+  constexpr float gap = 12, rowHeight = 88, titleHeight = 36;
+  const float width = inner.w - 16;
+  const auto columns = std::clamp(static_cast<size_t>((width + gap) / (144 + gap)), size_t{1}, size_t{6});
+  const auto rows = (count + columns - 1) / columns;
+  const float tileW = std::floor((width + gap) / columns) - gap;
+  const float tileH = std::round((tileW - 20) * .65f) + 40;
+  const float gridH = rows * (tileH + gap) - gap;
+  const float savedTop = titleHeight + gridH + 16;
+  const float height = savedTop + titleHeight + (saved.empty() ? 40 : saved.size() * rowHeight);
+  const auto library = Id2("skin.library", style);
+  const float scroll = ui.BeginScroll(library, inner, height);
+  Rect list{inner.x, inner.y - scroll, width, height};
   thumbnails_.resize(count + saved.size());
   auto draw = [&](size_t index, Rect box, const ControllerSkin& item) {
     if (box.intersect(inner).empty()) return;
@@ -830,25 +898,26 @@ void CalibrationPage::DrawGallery(Context& ui, PageContext& ctx) {
                             0, 0, SkinMotion{item.effect});
   };
   bool used = false;
-  ui.SectionHeading(list.CutTop(30), L"Built-in skins and custom colors");
-  Rect presets = list.CutTop(94);
-  const float width = (presets.w + 6) / count;
+  ui.SectionHeading(list.CutTop(titleHeight), L"Built-in skins and custom colors");
+  Rect presets = list.CutTop(gridH);
+  auto item = skin;
   for (size_t i = 0; i < count; ++i) {
-    Rect tile = presets.CutLeft(width);
-    if (i != count - 1) tile.CutRight(6);
-    auto item = skin;
+    Rect tile{presets.x + (i % columns) * (tileW + gap), presets.y + (i / columns) * (tileH + gap), tileW, tileH};
     item.preset = i == count - 1 ? -1 : static_cast<int>(i);
     auto* name = i == count - 1 ? L"Custom" : i == 0 ? L"Factory" : kControllerFinishes[i - 1].name;
-    if (ui.Card(Id2("skin.preset", i), tile, true, item.preset == skin.preset)) {
+    const bool active = item.preset == skin.preset;
+    if (ui.Card(Id2("skin.preset", i), tile, true, active)) {
       ApplySkin(ctx, item);
       used = true;
     }
-    ui.Text(tile.CutBottom(26), name, {FontRole::SmallStrong, theme::kText, Align::Center});
-    draw(i, tile.inset(5, 4), item);
+    Rect label = tile.CutBottom(30).withH(24);
+    ui.Text(label, name, {FontRole::BodyStrong, active ? theme::kAccentText : theme::kText, Align::Center});
+    if (active) ui.Icon(label.rightAligned(30), icon::kCheck, theme::kAccentText, FontRole::IconSmall);
+    draw(i, tile.insetLTRB(10, 10, 10, 0), item);
   }
 
-  list.CutTop(8);
-  Rect title = list.CutTop(30);
+  list.CutTop(16);
+  Rect title = list.CutTop(titleHeight);
   ui.Text(title.CutRight(148), Fmt(L"%zu of %zu saved", saved.size(), kMaxControllerSkins),
           {FontRole::Small, theme::kTextDim, Align::Right});
   ui.SectionHeading(title, L"Saved skins");
@@ -891,6 +960,13 @@ void CalibrationPage::DrawGallery(Context& ui, PageContext& ctx) {
     ui.Text(row, entry.name, {FontRole::BodyStrong});
   }
   ui.EndScroll();
+  if (!saved.empty() && height > inner.h) {
+    const bool atSaved = scroll >= std::min(savedTop, height - inner.h) - 1;
+    if (ui.Button(Hash("skin.gallery.jump"), footer.CutLeft(160).centeredV(36),
+                  atSaved ? L"Back to top" : L"Saved skins",
+                  {.variant = ButtonVariant::Ghost, .icon = atSaved ? icon::kUp : icon::kDown}))
+      ui.ScrollTo(library, atSaved ? 0 : savedTop);
+  }
   if (used) CloseDialog(ui);
 }
 
@@ -907,8 +983,8 @@ void CalibrationPage::DrawSkinDialog(Context& ui, PageContext& ctx) {
     const auto& image = files.Get(style);
     const bool confirm = dialog_ == Dialog::RemoveArtwork;
     const bool installed = image.pixels || image.unreadable;
-    Rect inner = ui.Modal(ui.bounds(), 560, 278,
-        confirm ? L"Remove PNG artwork?" : style ? L"PlayStation PNG artwork" : L"Xbox PNG artwork");
+    Rect inner = ui.Modal(ui.bounds(), 560, 304,
+        confirm ? L"Remove PNG artwork?" : L"PNG artwork", kControllerNames[style]);
     Rect footer = inner.CutBottom(36);
     if (ui.Button(Hash("skin.art.close"), footer.CutRight(98), confirm ? L"Cancel" : L"Close") ||
         ui.ConsumeKey(VK_ESCAPE)) {
@@ -929,10 +1005,10 @@ void CalibrationPage::DrawSkinDialog(Context& ui, PageContext& ctx) {
     ui.Text(inner.CutTop(26), files.busy() ? L"Loading artwork…" : image.unreadable ? L"Can't read this PNG. Replace or remove it." :
             image.pixels ? L"Using a local PNG on the shell." : L"No PNG installed.",
             {FontRole::BodyStrong, image.unreadable ? theme::kWarning : theme::kText});
-    ui.Text(inner.CutTop(64), L"One PNG covers the shell design for every skin of this controller type. "
-            L"You can still change button colors, trim and effects. Saved skins don't include the image.",
+    ui.Text(inner.CutTop(64), L"This PNG replaces the print on every skin for this model. "
+            L"You can still change the material, controls and effects. Saved skins don't include the PNG.",
             {FontRole::Body, theme::kTextDim, Align::Left, true, true});
-    ui.Text(inner, L"Use a wide PNG up to 2048 × 2048 pixels and 4 MiB. Bindly crops it to fit.",
+    ui.Text(inner, L"Use a wide PNG up to 2048 × 2048 pixels and 4 MiB. Bindly centers it and crops the edges to fit.",
             {FontRole::Small, theme::kTextDim, Align::Left, true, true});
     if (ui.Button(Hash("skin.art.import"), footer.CutLeft(144), installed ? L"Replace PNG" : L"Import PNG",
                   {.variant = ButtonVariant::Primary, .enabled = !files.busy(), .icon = icon::kImport})) {
@@ -962,7 +1038,7 @@ void CalibrationPage::DrawSkinDialog(Context& ui, PageContext& ctx) {
   };
   Rect inner = ui.Modal(ui.bounds(), 520, 258, creating ? L"Save a skin" :
       removing ? L"Delete this skin?" : renaming ? L"Rename skin" : L"Duplicate skin",
-      style ? L"PlayStation" : L"Xbox");
+      kControllerNames[style]);
   Rect footer = inner.CutBottom(36);
   if (ui.Button(Hash("skin.name.cancel"), footer.CutLeft(100), L"Cancel") || ui.ConsumeKey(VK_ESCAPE)) {
     back();
@@ -987,7 +1063,7 @@ void CalibrationPage::DrawSkinDialog(Context& ui, PageContext& ctx) {
     if ((!renaming || savedIndex_ != i) && IEquals(name, saved[i].name)) { taken = true; break; }
   }
   ui.Text(inner, taken ? L"That name is already in use. Enter a different name." :
-      renaming ? L"Use a different name for each skin." : L"Saves colors, shell design and effects. PNG artwork stays separate.",
+      renaming ? L"Use a different name for each skin." : L"Saves colors, material, design and effects. PNG artwork stays separate.",
       {FontRole::Small, taken ? theme::kWarning : theme::kTextDim, Align::Left, true, true});
   if (ui.Button(Hash("skin.name.accept"), footer.CutRight(130), creating ? L"Save skin" : renaming ? L"Rename" : L"Duplicate",
                 {.variant = ButtonVariant::Primary, .enabled = !name.empty() && !taken})) {
@@ -995,7 +1071,7 @@ void CalibrationPage::DrawSkinDialog(Context& ui, PageContext& ctx) {
     else {
       const auto copy = creating ? Custom(settings.controllerSkins[style], style) : saved[savedIndex_].skin;
       saved.push_back({name, copy});
-      if (!creating) ui.ScrollTo(Id2("skin.library", style), 162.0f + saved.size() * 84.0f);
+      if (!creating) ui.ScrollTo(Id2("skin.library", style), std::numeric_limits<float>::max());
     }
     ctx.host.AppearanceChanged();
     if (creating) ctx.host.Toast(L"Skin saved.", ToastKind::Success);
@@ -1007,6 +1083,7 @@ void CalibrationPage::OnLeave() {
   calibrator_.Cancel();
   applied_ = false;
   dialog_ = Dialog::None;
+  expanded_ = false;
   thumbnails_.clear();
   for (auto& h : history_) h.dragging = false;
 }
@@ -1018,10 +1095,12 @@ void CalibrationPage::OpenTab(ControllerTab tab) {
 
 bool CalibrationPage::DrawTabs(Context& ui, Rect& area, PageContext& ctx, bool mapping) {
   static const std::vector<std::wstring> tabs{L"Appearance", L"Overlay", L"Buttons", L"Calibration", L"Diagnostics"};
-  static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
+  static const std::vector<std::wstring> shortNames{L"Xbox", L"PS5", L"PS4"};
+  static const std::vector<std::wstring> fullNames(std::begin(kControllerNames), std::end(kControllerNames));
   Rect row = area.CutTop(38);
   area.CutTop(16);
-  Rect style = row.CutRight(204);
+  const bool compact = row.w < 940;
+  Rect style = row.CutRight(compact ? 228 : 408);
   row.CutRight(16);
   int current = static_cast<int>(mapping ? ControllerTab::Buttons : tab_);
   if (ui.Segmented(Hash("controller.tabs"), row.withW(std::min(680.0f, row.w)), &current, tabs)) {
@@ -1037,15 +1116,28 @@ bool CalibrationPage::DrawTabs(Context& ui, Rect& area, PageContext& ctx, bool m
       return false;
     }
   }
-  if (ui.Segmented(Hash("controller.style"), style, &ctx.config.settings().controllerNamingStyle, styles)) {
+  if (ui.Segmented(Hash("controller.style"), style, &ctx.config.settings().controllerNamingStyle,
+                   compact ? shortNames : fullNames)) {
     ui.ClearFocus();
+    ui.ScrollTo(Hash("skin.inspector"), 0);
     ctx.host.AppearanceChanged();
+  }
+  if (compact && ui.Hovered(style)) {
+    const float width = style.w / kControllerModelCount;
+    for (const auto* name : kControllerNames) {
+      Rect segment = style.CutLeft(width);
+      if (ui.Hovered(segment)) ui.SetTooltip(segment, name);
+    }
   }
   return true;
 }
 
 void CalibrationPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   Rect area = body.inset(theme::kPagePadding);
+  if (expanded_) {
+    DrawPreview(ui, area, ctx);
+    return;
+  }
   const bool modal = modalOpen();
   if (modal) ui.BeginInert();
   if (DrawTabs(ui, area, ctx, false)) {
