@@ -6,6 +6,7 @@
 #endif
 #include <cassert>
 #include <iostream>
+#include <tuple>
 #include <vector>
 #include "input/InputSender.h"
 
@@ -16,6 +17,7 @@ struct Desktop {
   int held = 0;
   uint64_t releaseAt = 0;
   bool focused = true;
+  bool capsLock = false;
   bool loseFocusOnSend = false;
   uint64_t loseFocusAt = 0;
   uint64_t cancelAt = 0;
@@ -36,11 +38,19 @@ namespace chatter::input_api {
 HKL Layout(HWND) { return nullptr; }
 bool Foreground(HWND window) { return window == target && desktop.focused; }
 bool Down(int vk) { return vk == desktop.held && desktop.now < desktop.releaseAt; }
-bool CapsLock() { return false; }
+bool CapsLock() { return desktop.capsLock; }
+wchar_t WithCapsLock(UINT vk, bool shift, HKL) {
+  if (vk == 'A') return shift ? L'a' : L'A';
+  if (vk == '1') return shift ? L'!' : L'1';
+  return 0;
+}
 UINT Scan(UINT vk, HKL) { return vk; }
 SHORT Map(wchar_t ch, HKL) {
   if (ch == L'a') return 'A';
   if (ch == L'A') return 0x100 | 'A';
+  if (ch == L'1') return '1';
+  if (ch == L'!') return 0x100 | '1';
+  if (ch == L'^') return 0x100 | '6';  // a dead key
   if (ch == L'@') return 0x600 | 'Q';  // AltGr layout
   return -1;
 }
@@ -148,6 +158,22 @@ void TestPartialCleanup() {
   assert(remaining.wVk == VK_LSHIFT && (remaining.dwFlags & KEYEVENTF_KEYUP));
   assert(!sender.CanRetry());
 }
+void TestCapsLock() {
+  InputSender sender;
+  for (bool caps : {false, true}) {
+    Reset(sender);
+    desktop.capsLock = caps;
+    // Caps Lock swaps Shift for letters, but not for digits and punctuation.
+    for (auto [text, vk, shift] : {std::tuple{L"a", 'A', caps}, {L"A", 'A', !caps}, {L"1", '1', false}, {L"!", '1', true}}) {
+      assert(sender.TypeCodePoint(text, 0) == 1 && !sender.UsedUnicode());
+      const auto& batch = desktop.batches.back();
+      assert(batch.size() == (shift ? 4 : 2));
+      assert(batch[shift ? 1 : 0].ki.wVk == vk);
+      if (shift) assert(batch[0].ki.wVk == VK_LSHIFT);
+    }
+  }
+  assert(sender.TypeCodePoint(L"^", 0) == 1 && sender.UsedUnicode());
+}
 void TestUnicode() {
   InputSender sender;
   Reset(sender);
@@ -184,6 +210,7 @@ int main() {
   TestInterruptedWait();
   TestRejection();
   TestPartialCleanup();
+  TestCapsLock();
   TestUnicode();
   std::cout << "InputSender offline checks passed\n";
 }

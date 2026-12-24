@@ -16,6 +16,7 @@ namespace input_api {
   bool Foreground(HWND target);
   bool Down(int vk);
   bool CapsLock();
+  wchar_t WithCapsLock(UINT vk, bool shift, HKL layout);
   UINT Scan(UINT vk, HKL layout);
   SHORT Map(wchar_t ch, HKL layout);
   uint64_t Now();

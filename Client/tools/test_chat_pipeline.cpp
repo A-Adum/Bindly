@@ -40,6 +40,7 @@ bool Down(int vk) {
          (fault == Fault::ShiftHeld || (fault == Fault::ShiftTap && waited < 80));
 }
 bool CapsLock() { return false; }
+wchar_t WithCapsLock(UINT, bool, HKL) { return 0; }
 UINT Scan(UINT vk, HKL) { return vk; }
 SHORT Map(wchar_t, HKL) { return -1; }
 uint64_t Now() { return waited; }

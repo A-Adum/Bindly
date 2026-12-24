@@ -1,6 +1,7 @@
 #include "input/InputSender.h"
 #include "core/StringUtil.h"
 #include <algorithm>
+#include <iterator>
 namespace chatter {
 #ifndef BINDLY_INPUT_TEST
 namespace input_api {
@@ -10,6 +11,16 @@ namespace input_api {
   bool Foreground(HWND target) { return IsWindow(target) && GetForegroundWindow() == target; }
   bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
   bool CapsLock() { return (GetKeyState(VK_CAPITAL) & 1) != 0; }
+  // The character a key produces while Caps Lock is on, or 0 for none or a dead key.
+  wchar_t WithCapsLock(UINT vk, bool shift, HKL layout) {
+    BYTE keys[256]{};
+    keys[VK_CAPITAL] = 1;
+    if (shift) keys[VK_SHIFT] = 0x80;
+    wchar_t text[4]{};
+    constexpr UINT keepKeyboardState = 4;
+    return ToUnicodeEx(vk, MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout), keys, text,
+                       static_cast<int>(std::size(text)), keepKeyboardState, layout) == 1 ? text[0] : 0;
+  }
   UINT Scan(UINT vk, HKL layout) { return MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout); }
   SHORT Map(wchar_t ch, HKL layout) { return VkKeyScanExW(ch, layout); }
   uint64_t Now() { return GetTickCount64(); }
@@ -190,11 +201,19 @@ size_t InputSender::TypeCodePoint(std::wstring_view text, size_t index) {
   }
   // Never manufacture AltGr/Ctrl/Alt shortcuts for text. Unicode handles these
   // characters and all supplementary code points without keyboard-layout assumptions.
-  if (count == 1 && mode_ != TypingMode::Unicode && !input_api::CapsLock()) {
+  if (count == 1 && mode_ != TypingMode::Unicode) {
     SHORT mapped = input_api::Map(ch, layout_);
     if (mapped != -1 && (HIBYTE(mapped) & ~1) == 0) {
-      uint32_t mods = (HIBYTE(mapped) & 1) ? Mod::Shift : Mod::None;
-      return TapKey(LOBYTE(mapped), mods) ? count : 0;
+      const UINT vk = LOBYTE(mapped);
+      bool shift = HIBYTE(mapped) & 1;
+      bool typable = true;
+      // Rocket League ignores Unicode input, so keep using keys while Caps Lock is on.
+      // It swaps Shift for letters only, and which keys count as letters depends on the layout.
+      if (input_api::CapsLock() && input_api::WithCapsLock(vk, shift, layout_) != ch) {
+        shift = !shift;
+        typable = input_api::WithCapsLock(vk, shift, layout_) == ch;
+      }
+      if (typable) return TapKey(vk, shift ? Mod::Shift : Mod::None) ? count : 0;
     }
   }
   usedUnicode_ = true;
