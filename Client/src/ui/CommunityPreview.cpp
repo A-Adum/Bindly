@@ -240,9 +240,10 @@ void CommunityPreview::DrawPack(Context& ui, Rect area, const Profile& profile) 
 }
 
 void CommunityPreview::DrawSkin(Context& ui, Rect area, const ControllerTexture& image) {
-  static const std::vector<std::wstring> styles{L"Full PNG", L"Xbox", L"PlayStation"};
+  static const std::vector<std::wstring> styles{
+      L"Full PNG", kControllerNames[kXbox], kControllerNames[kDualSense], kControllerNames[kDualShock4]};
   Rect bar = area.CutTop(40);
-  if (ui.Segmented(Hash("community.preview.style"), bar.CutLeft(306), &view_, styles)) zoom_ = 100;
+  if (ui.Dropdown(Hash("community.preview.style"), bar.CutLeft(220), &view_, styles)) zoom_ = 100;
   bar.CutLeft(12);
   DrawImage(ui, area, bar, image, view_ - 1);
 }
