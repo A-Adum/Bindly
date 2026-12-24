@@ -47,6 +47,8 @@ struct GamepadDevice {
   GamepadStickState     stickState{};
   int16_t               rawLt = 0;
   int16_t               rawRt = 0;
+  uint32_t              available = 0;
+  bool                  playStation = false;
   bool                  rumbleSupported = false;
   GamepadStateMachine   stateMachine;
 

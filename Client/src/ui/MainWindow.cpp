@@ -210,7 +210,7 @@ bool MainWindow::Create(HINSTANCE instance, bool startMinimized) {
   RefreshTrayTooltip();
   lastGameStatus_ = app_.game().Snapshot();
   overlay_.Sync();
-  if (s.firstRun) ShowOnboarding();
+  if (s.firstRun) ShowOnboarding(false);
   if (s.firstRun || !startMinimized || !trayCreated) ShowAndFocus();
   UpdateTimers();
   return true;
@@ -238,7 +238,7 @@ bool MainWindow::visible() const {
   return hwnd_ && IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
 }
 bool MainWindow::bindingsSuspended() const {
-  if (closing_ || modalDialog_ || capturing_ || onboardingOpen_) return true;
+  if (closing_ || modalDialog_ || capturing_ || (onboardingOpen_ && !checkingSend())) return true;
   HWND foreground = GetForegroundWindow();
   const bool focused = foreground && (foreground == hwnd_ || GetAncestor(foreground, GA_ROOTOWNER) == hwnd_);
   return focused && !app_.chat().testMode();
@@ -504,15 +504,18 @@ void MainWindow::BeginControllerEditor(std::function<void(bool, Hotkey)> done, H
   RequestRepaint();
 }
 
-void MainWindow::ShowOnboarding() {
+void MainWindow::ShowOnboarding(bool sendCheck) {
   if (onboardingOpen_) return;
   onboardingOpen_ = true;
   app_.CloseRadialMenu();
   app_.chat().CancelCurrent(false);
   app_.hotkeys().ReleaseMappings();
   app_.hotkeys().ClearRadialOwner();
-  app_.RebindHotkeys();
   onboarding_ = app_.config().BeginSetup();
+  onboardingFallback_ = 0;
+  sendCheckOnly_ = sendCheck;
+  if (sendCheck) StartSendCheck();
+  else app_.RebindHotkeys();
   onboardingDevice_ = kNoDevice;
   onboardingChatKeys_ = onboarding_.chat != SetupDraft(Settings{}).chat;
   onboardingIssue_.clear();
@@ -520,6 +523,16 @@ void MainWindow::ShowOnboarding() {
   ui_.ClearFocus();
   UpdateTimers();
   RequestRepaint();
+}
+
+void MainWindow::StartSendCheck() {
+  onboarding_.step = kSendCheckStep;
+  sendCheck_ = SendCheck::Waiting;
+  // A practice message would prove nothing.
+  if (app_.chat().testMode()) app_.chat().SetTestMode(false);
+  sendCheckFrom_ = app_.chat().LastSend().id;
+  app_.RebindHotkeys();
+  UpdateTimers();
 }
 
 void MainWindow::CopyToClipboard(const std::wstring& text) {
@@ -591,9 +604,14 @@ void MainWindow::RefreshTrayTooltip() {
   if (!app_.bindingIssue().empty()) tip += L" — Bind errors";
   tray_.SetTooltip(tip);
 }
-void MainWindow::OnBackgroundEvent(WPARAM tag, LPARAM) {
+void MainWindow::OnBackgroundEvent(WPARAM tag, LPARAM slotId) {
   switch (static_cast<ChatterEvent>(tag)) {
     case ChatterEvent::MessageSent:
+      if (const auto* profile = app_.config().activeProfile()) {
+        RecordFavorite(app_.config().config().favoriteSends[profile->id], *profile, static_cast<uint32_t>(slotId));
+        app_.config().MarkPlacementDirty();
+        ScheduleSave();
+      }
       if (app_.config().settings().notifyOnSend && !app_.chat().testMode())
         tray_.ShowBalloon(App::kAppName, L"Quick chat input completed.");
       break;
@@ -630,7 +648,7 @@ void MainWindow::UpdateTimers() {
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
   update(kAnimTimer, textures_.busy() || app_.updateChecker().busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
       app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
-      capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending())), animTimerOn_, 33);
+      capturing_ || controllerEditorOpen_ || liveController || (onboardingOpen_ && !checkingSend()) || ui_.tooltipPending())), animTimerOn_, 33);
   update(kStatusTimer, shown || UsageAnalytics::Get().Enabled(), statusTimerOn_, 1000);
 }
 
@@ -1085,6 +1103,10 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
 }
 
 void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
+  if (checkingSend()) {
+    DrawSendCheck(ui, bounds);
+    return;
+  }
   auto& config = app_.config();
   const auto& settings = config.settings();
   const auto* profile = config.activeProfile();
@@ -1129,7 +1151,7 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     onboardingDevice_ = diag.instanceId;
     if (diag.present) {
       const auto named = [&](const wchar_t* text) { return StrStrIW(diag.name.c_str(), text) != nullptr; };
-      if (named(L"DualSense") || named(L"DualShock") || named(L"PlayStation") ||
+      if (diag.playStation || named(L"DualSense") || named(L"DualShock") || named(L"PlayStation") ||
           named(L"PS4") || named(L"PS5") || named(L"PS3") || named(L"Sony") ||
           _wcsicmp(diag.name.c_str(), L"Wireless Controller") == 0)
         draft.style = 1;
@@ -1137,7 +1159,17 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
       checkpoint();
     }
   }
+  // GameCube pads and arcade sticks have no stick click to hold.
+  if (diag.present && draft.open.isGamepad() && (draft.open.gamepadButtons & ~diag.available)) {
+    if (const uint32_t button = DefaultWheelButton(diag.available)) {
+      draft.open = {InputDevice::Gamepad, 0, 0, button};
+      onboardingFallback_ = button;
+      onboardingIssue_.clear();
+      checkpoint();
+    }
+  }
   const auto& open = draft.open;
+  const bool replaced = onboardingFallback_ && open.isGamepad() && open.gamepadButtons == onboardingFallback_;
   const auto label = open == defaults.open ? std::wstring(draft.style ? L"the left stick button (L3)" : L"the left stick button (LS)")
                    : open.isGamepad() ? GamepadButtonDisplay(open.gamepadButtons, draft.style)
                                       : HotkeyDisplay(open);
@@ -1195,9 +1227,9 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
 
   Rect inner = ui.Modal(bounds, 792, 566);
   Rect top = inner.CutTop(38);
-  ui.Text(top.CutLeft(106), L"Step " + std::to_wstring(draft.step + 1) + L" of 5",
+  ui.Text(top.CutLeft(106), L"Step " + std::to_wstring(draft.step + 1) + L" of " + std::to_wstring(kSendCheckStep + 1),
           {FontRole::BodyStrong, theme::kTextDim});
-  ui.ProgressBar(top.CutLeft(138).centeredV(5), float(draft.step + 1) / 5, theme::kAccent);
+  ui.ProgressBar(top.CutLeft(138).centeredV(5), float(draft.step + 1) / (kSendCheckStep + 1), theme::kAccent);
   const bool skip = ui.Button(Hash("setup.skip"), top.CutRight(126), config.settings().firstRun
       ? L"Skip setup" : L"Cancel", {.variant = ButtonVariant::Ghost,
           .tooltip = L"Close without applying changes. You can run setup again from Home."});
@@ -1215,7 +1247,7 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
   const auto stepId = static_cast<uint64_t>(draft.step);
   ui.Enter(Id2("setup.step", stepId), 8, 0);
   const wchar_t* titles[] = {L"Welcome to Bindly", L"Connect your controller", L"Choose your wheel button",
-                             L"Try your wheel", L"Ready to play"};
+                             L"Try your wheel", L"Review your controls"};
   ui.Text(inner.CutTop(54), titles[draft.step], {FontRole::Large});
   inner.CutTop(4);
   const float height = std::max(330.0f, inner.h);
@@ -1268,7 +1300,8 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     status.CutLeft(19);
     ui.Text(status, diag.present ? L"Controller connected" : L"No controller detected", {FontRole::Heading});
     ui.Text(info.CutTop(62), diag.present ? diag.name : L"Plug it in or pair it with Windows over Bluetooth.", copy);
-    ui.Text(info.CutTop(62), diag.present ? L"Press a button or move a stick to see it light up."
+    ui.Text(info.CutTop(62), replaced ? L"This controller doesn't have the usual wheel button, so Bindly picked " + label + L"."
+                           : diag.present ? std::wstring(L"Press a button or move a stick to see it light up.")
                                           : L"You can connect it later and use your mouse to practice now.", copy);
     ui.Text(info.CutTop(38), L"Button labels", {FontRole::BodyStrong});
     static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
@@ -1306,7 +1339,8 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     if (ui.Button(Hash("setup.capture"), actions.CutLeft(128), L"Record", {.icon = icon::kGame}))
       changeKey(draft.open, false);
     actions.CutLeft(8);
-    if (ui.Button(Hash("setup.default"), actions, L"Use left stick button", {.variant = ButtonVariant::Outline})) {
+    if (ui.Button(Hash("setup.default"), actions, L"Use left stick button",
+                  {.variant = ButtonVariant::Outline, .enabled = !diag.present || (diag.available & Pad::LeftThumb) != 0})) {
       draft.open = defaults.open;
       onboardingIssue_.clear();
       checkpoint();
@@ -1383,7 +1417,6 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
     else if (open.isGamepad() && !diag.present)
       ui.Text(summary, L"Connect your controller before playing, or go back and record a keyboard shortcut.",
               {FontRole::Body, theme::kWarning, Align::Left, true, true});
-    nextLabel = L"Finish";
   }
   ui.EndScroll();
 
@@ -1401,8 +1434,168 @@ void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
   if (ui.Button(Id2("setup.next", stepId), next, nextLabel,
                 {.variant = variant, .enabled = idle && warning.empty()})) {
     if (draft.step == 4) {
-      if (available()) close(true, false);
+      if (!available()) return;
+      // Save first: the check sends with the real controls, and quitting during it loses nothing.
+      if (!config.FinishSetup(&draft)) {
+        Toast(config.lastError(), ToastKind::Error);
+        return;
+      }
+      if (!config.lastError().empty()) Toast(config.lastError(), ToastKind::Warning);
+      overlay_.Sync();
+      app_.hotkeys().ClearRadialOwner();
+      ui.ClearFocus();
+      StartSendCheck();
+      ui.RequestRepaint();
     } else if (draft.step != 2 || available()) go(draft.step + 1);
+  }
+}
+
+void MainWindow::DrawSendCheck(Context& ui, const Rect& bounds) {
+  auto& settings = app_.config().settings();
+  const auto report = app_.chat().LastSend();
+  const bool attempted = report.id > sendCheckFrom_;
+  // A new attempt from the game counts as the retry, without another click here.
+  if (sendCheck_ == SendCheck::Fixing && attempted) sendCheck_ = SendCheck::Waiting;
+  const bool passed = sendCheck_ == SendCheck::Passed;
+  const auto key = settings.radialHotkey.isGamepad()
+      ? GamepadButtonDisplay(settings.radialHotkey.gamepadButtons, settings.controllerNamingStyle)
+      : HotkeyDisplay(settings.radialHotkey);
+
+  Rect inner = ui.Modal(bounds, 792, 566);
+  Rect top = inner.CutTop(38);
+  if (sendCheckOnly_) {
+    ui.Text(top, L"Send check", {FontRole::BodyStrong, theme::kTextDim});
+  } else {
+    ui.Text(top.CutLeft(106), L"Step " + std::to_wstring(kSendCheckStep + 1) + L" of " + std::to_wstring(kSendCheckStep + 1),
+            {FontRole::BodyStrong, theme::kTextDim});
+    ui.ProgressBar(top.CutLeft(138).centeredV(5), 1, theme::kAccent);
+  }
+  Rect footer = inner.CutBottom(42);
+  inner.CutBottom(16);
+  ui.HLine(footer.x, footer.right(), footer.y - 14);
+  if (ui.Button(Hash("check.finish"), footer.CutRight(196), passed ? L"Finish" : L"Check later",
+                {.variant = passed ? ButtonVariant::Primary : ButtonVariant::Outline}) || ui.ConsumeKey(VK_ESCAPE)) {
+    onboardingOpen_ = false;
+    app_.CloseRadialMenu();
+    app_.hotkeys().ClearRadialOwner();
+    ui.ClearFocus();
+    input_ = {};
+    app_.RebindHotkeys();
+    if (!sendCheckOnly_) NavigateTo(PageId::Dashboard);
+    ui.RequestRepaint();
+    return;
+  }
+  if (!sendCheckOnly_ && ui.Button(Hash("check.back"), footer.CutLeft(104), L"Back")) {
+    app_.CloseRadialMenu();
+    onboarding_ = SetupDraft(settings);  // a chat key may have been fixed here
+    onboarding_.step = kSendCheckStep - 1;
+    onboardingChatKeys_ = onboarding_.chat != SetupDraft(Settings{}).chat;
+    app_.RebindHotkeys();
+    ui.ClearFocus();
+    ui.RequestRepaint();
+    return;
+  }
+
+  ui.Enter(Id2("check.state", static_cast<uint64_t>(sendCheck_) << 1 | uint64_t{attempted}), 8, 0);
+  auto title = [&](std::wstring_view text) { ui.Text(inner.CutTop(54), text, {FontRole::Large}); };
+  auto paragraph = [&](std::wstring_view text, const D2D1_COLOR_F& color = theme::kTextDim) {
+    const float height = ui.Measure(text, FontRole::Body, inner.w, true).height;
+    ui.Text(inner.CutTop(height + 8), text, {FontRole::Body, color, Align::Left, false, true, false});
+  };
+
+  if (passed) {
+    title(L"You're ready");
+    paragraph(L"Your chats reach Rocket League. Keep Bindly running while you play.");
+    inner.CutTop(12);
+    paragraph(settings.radialHotkey.isGamepad()
+        ? L"Hold " + key + L", point at a message and let go. Center the stick before letting go to cancel."
+        : L"Press " + key + L", point at a message and click to send it.", theme::kText);
+    if (settings.favoritesWheel)
+      paragraph(L"After you send three different lines, a Favorites wheel fills up with the ones you use most.", theme::kText);
+  } else if (sendCheck_ == SendCheck::Fixing) {
+    title(L"What happened in the game?");
+    paragraph(report.unicode ? L"Your keyboard layout has no key for part of that message, and Rocket League can ignore those characters. "
+                               L"Try a line with plain letters first."
+                             : L"Fix the one that matches, then try again.");
+    inner.CutTop(8);
+
+    Rect opened = inner.CutTop(122);
+    ui.Panel(opened);
+    Rect line = opened.inset(16, 10);
+    ui.Text(line.CutTop(26), L"The chat box never opened", {FontRole::BodyStrong});
+    Hotkey& chatKey = report.channel == ChatChannel::Team ? settings.teamChatKey
+                    : report.channel == ChatChannel::Party ? settings.partyChatKey : settings.allChatKey;
+    auto ctx = app_.pageContext();
+    DrawHotkeyControl(ui, ui.FieldRow(line.CutTop(48), std::wstring(ChannelDisplayName(report.channel)) + L" key",
+                                      L"Must match the key in Rocket League's settings.", 260, false),
+                      ctx, Hash("check.chatkey"), chatKey);
+    ui.Text(line, L"If Rocket League runs as administrator, start it normally.", {FontRole::Small, theme::kTextDim});
+    inner.CutTop(10);
+
+    Rect missing = inner.CutTop(78);
+    ui.Panel(missing);
+    line = missing.inset(16, 10);
+    const Rect slower = line.CutRight(150).centeredV(38);
+    ui.Text(line.CutTop(26), L"It opened, but text was missing", {FontRole::BodyStrong});
+    if (ui.Button(Hash("check.slower"), slower, L"Type slower")) {
+      settings.timingPreset = TimingPreset::Custom;
+      settings.charDelayMs = std::max(settings.charDelayMs, std::min(std::max(settings.charDelayMs + 20, 45), 120));
+      settings.chatOpenDelayMs = std::max(settings.chatOpenDelayMs, std::min(settings.chatOpenDelayMs + 150, 900));
+      settings.sendDelayMs = std::max(settings.sendDelayMs, std::min(std::max(settings.sendDelayMs + 40, 100), 300));
+      ConfigChanged(false);
+    }
+    ui.Text(line, L"Now waits " + std::to_wstring(settings.chatOpenDelayMs) + L" ms for the chat box, then " +
+            std::to_wstring(settings.charDelayMs) + L" ms per letter.", {FontRole::Small, theme::kTextDim});
+    inner.CutTop(14);
+    if (ui.Button(Hash("check.retry"), inner.CutTop(40).withW(150), L"Try again", {.variant = ButtonVariant::Primary}))
+      sendCheck_ = SendCheck::Waiting;
+  } else if (attempted && report.sent) {
+    title(L"Did it show up in the game chat?");
+    paragraph(std::wstring(L"Bindly typed this in ") + ChannelDisplayName(report.channel) + L". Only you can see if it arrived.");
+    inner.CutTop(10);
+    Rect quote = inner.CutTop(72);
+    ui.Panel(quote);
+    ui.Text(quote.inset(16, 8), report.message, {FontRole::Heading, theme::kText, Align::Center});
+    inner.CutTop(16);
+    Rect answers = inner.CutTop(40);
+    if (ui.Button(Hash("check.yes"), answers.CutLeft(170), L"Yes, it worked", {.variant = ButtonVariant::Primary}))
+      sendCheck_ = SendCheck::Passed;
+    answers.CutLeft(10);
+    if (ui.Button(Hash("check.no"), answers.CutLeft(170), L"No, it didn't")) {
+      sendCheck_ = SendCheck::Fixing;
+      sendCheckFrom_ = report.id;
+    }
+  } else {
+    title(L"Send one real chat");
+    paragraph(sendCheckOnly_ ? L"This is the only way to know it works on your PC."
+                             : L"Your controls are saved. This is the only way to know they work on your PC.");
+    inner.CutTop(12);
+    const std::wstring lines[] = {
+        L"Join any match in Rocket League. A private match is fine.",
+        settings.radialHotkey.isGamepad() ? L"Hold " + key + L", point at a message and let go."
+                                          : L"Press " + key + L", point at a message and click it.",
+        L"Come back here."};
+    for (size_t i = 0; i < std::size(lines); ++i) {
+      Rect line = inner.CutTop(40);
+      ui.FillCircle(line.x + 13, line.cy(), 13, theme::kAccentFill);
+      ui.Text(line.withW(26), std::to_wstring(i + 1), {FontRole::SmallStrong, theme::kText, Align::Center});
+      ui.Text(line.insetLTRB(40, 0, 0, 0), lines[i], {FontRole::Body});
+    }
+    inner.CutTop(16);
+    Rect state = inner.CutTop(40);
+    const bool off = !settings.quickChatEnabled || !settings.enableRadialMenu;
+    const bool running = lastGameStatus_.running;
+    ui.StatusDot(state.x + 13, state.cy(), off || attempted ? theme::kWarning : running ? theme::kSuccess : theme::kTextMuted);
+    state.CutLeft(40);
+    if (off && ui.Button(Hash("check.enable"), state.CutRight(120), L"Turn on", {.variant = ButtonVariant::Primary})) {
+      settings.quickChatEnabled = settings.enableRadialMenu = true;
+      sendCheckFrom_ = report.id;
+      ConfigChanged(true);
+    }
+    ui.Text(state, off ? std::wstring(L"Quick chat is off, so nothing can be sent.")
+                 : attempted ? L"Not sent: " + report.reason
+                 : std::wstring(running ? L"Rocket League is running. Waiting for your chat…" : L"Waiting for Rocket League to start…"),
+            {FontRole::Body, off || attempted ? theme::kWarning : theme::kTextDim});
   }
 }
 

@@ -369,6 +369,7 @@ struct Settings {
   // Optional press-to-send. 0 keeps release-to-send as the only confirmation.
   uint32_t radialConfirmButtons = 0;
   bool     radialShowCooldowns = true;
+  bool     favoritesWheel = true;  // adds a page with the most-sent lines after the last wheel
   VariantMode variantMode = VariantMode::ShuffleBag;
   // Subtle haptics, off by default: rumble must never be a prerequisite for input.
   bool     rumbleEnabled = false;
@@ -432,6 +433,18 @@ struct Settings {
 
 inline constexpr size_t kCommunityRecentLimit = 24;
 
+// 8 sectors per radial wheel page.
+constexpr size_t kRadialSectorCount = 8;
+
+// How often each slot of one profile was sent, and which slots fill the Favorites wheel.
+// A slot keeps its sector until a more-used one replaces it, so aiming stays muscle memory.
+struct FavoriteSends {
+  std::map<uint32_t, uint32_t> counts;                 // slot id -> live sends
+  std::array<uint32_t, kRadialSectorCount> sectors{};  // slot ids, 0 = empty
+};
+// The wheel stays hidden until it has enough on it to be worth a page.
+constexpr size_t kMinFavorites = 3;
+
 struct Config {
   int                  version = 1;
   Settings             settings;
@@ -443,6 +456,7 @@ struct Config {
   std::map<int64_t, std::wstring> communityProfiles;
   std::map<int64_t, std::wstring> communityPackDigests;  // Original downloads, not edited profiles.
   std::vector<int64_t> communityRecent;  // Most recent install first.
+  std::map<std::wstring, FavoriteSends> favoriteSends;  // by profile id
 };
 
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"
@@ -467,8 +481,6 @@ uint32_t     ResolveRadialPrevButtons(const Settings& s, const Profile* profile)
 VariantMode  ResolveVariantMode(const Settings& s, const Profile* profile,
                                 const QuickChatSlot* slot);
 
-// 8 sectors per radial wheel page.
-constexpr size_t kRadialSectorCount = 8;
 // Upper bound on interchangeable messages per slot. Generous, but bounded so a corrupt
 // config cannot allocate without limit.
 constexpr size_t kMaxMessageVariants = 12;
@@ -500,6 +512,10 @@ struct SlotLocation {
   size_t sector = 0;
 };
 SlotLocation LocateProfileSlot(const Profile& profile, uint32_t slotId);
+
+void RecordFavorite(FavoriteSends& favorites, const Profile& profile, uint32_t slotId);
+// Slot ids by sector for the Favorites wheel, or all zero while there is nothing to show.
+std::array<uint32_t, kRadialSectorCount> FavoriteSectors(const Config& config, const Profile& profile);
 
 // Builds the stock configuration: six profiles (Default, Ranked, Casual, Tournament,
 // Funny, Team), the first one populated with two ready-to-edit radial wheels.

@@ -168,6 +168,30 @@ SlotLocation LocateProfileSlot(const Profile& profile, uint32_t slotId) {
   return {};
 }
 
+void RecordFavorite(FavoriteSends& favorites, const Profile& profile, uint32_t slotId) {
+  if (!FindProfileSlot(profile, slotId)) return;
+  auto& counts = favorites.counts;
+  auto& sectors = favorites.sectors;
+  std::erase_if(counts, [&](const auto& entry) { return !FindProfileSlot(profile, entry.first); });
+  for (auto& id : sectors) if (!counts.contains(id)) id = 0;
+  const uint32_t count = ++counts[slotId];
+  if (std::find(sectors.begin(), sectors.end(), slotId) != sectors.end()) return;
+  auto uses = [&](uint32_t id) { return id ? counts.at(id) : 0u; };
+  const auto weakest = std::min_element(sectors.begin(), sectors.end(),
+                                        [&](uint32_t a, uint32_t b) { return uses(a) < uses(b); });
+  if (count > uses(*weakest)) *weakest = slotId;
+}
+
+std::array<uint32_t, kRadialSectorCount> FavoriteSectors(const Config& config, const Profile& profile) {
+  const auto found = config.favoriteSends.find(profile.id);
+  // With a single wheel, everything is already one hold away.
+  if (!config.settings.favoritesWheel || profile.wheels.size() < 2 || found == config.favoriteSends.end()) return {};
+  auto sectors = found->second.sectors;
+  for (auto& id : sectors) if (id && !FindProfileSlot(profile, id)) id = 0;
+  const auto filled = sectors.size() - static_cast<size_t>(std::count(sectors.begin(), sectors.end(), 0u));
+  return filled >= kMinFavorites ? sectors : std::array<uint32_t, kRadialSectorCount>{};
+}
+
 Config MakeDefaultConfig() {
   Config c;
 

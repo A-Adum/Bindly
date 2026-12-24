@@ -1,20 +1,21 @@
-# Bindly 1.6.0 for Windows x64
+# Bindly 1.7.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **First game:** Set up your controller and try a message without sending it. Resume interrupted setup or run it again from Home.
+- **New look:** Home shows what needs attention, and Settings has five searchable sections. Press F1 for help with a problem.
+- **Easier setup:** Pick your wheel button, practice without sending anything, then send one real chat. If you close it partway, it picks up where you left off.
+- **Send check:** If a chat doesn't show up in the game, Bindly helps you match your chat keys or slow down typing. Run it anytime from **Settings → General → Send check**.
+- **Favorites wheel:** After you send three different lines, the ones you use most get their own wheel. With two or more wheels, press LB or L1 on the first one to open it.
+- **More controllers:** If your controller has no left stick button, setup picks one it does have.
 - **My wheels:** Edit messages beside the wheel, choose a starter layout and undo changes.
 - **Colors:** Click a controller part to pick its color. Save looks for each layout, or change the app and in-game wheel in Settings → Appearance.
 - **Window sizing:** Maximized windows keep controls inside the monitor's work area. Narrow windows use a compact sidebar.
-- **Updates:** Choose **Update available** in the sidebar to review and install the update. Bindly checks the download against GitHub's published checksum before restarting.
-- **Safe if something goes wrong:** A damaged or incomplete download is never installed, and your current version keeps working.
-- **Won't interrupt a game:** Bindly finishes any chat in progress first, and stays in the notification area if Rocket League is in front.
-- **Now named Bindly.exe:** The app file used to be called Chatter.exe. **Start with Windows** switches to the new file when you open it.
+- **Profiles and Community:** Favorite the profiles you switch to most, undo deleting a profile, and see your past installs in Community.
 
-**Install this version by hand one last time.** Versions before 1.6.0 don't have the button. Exit Bindly, put **Bindly.exe** in the same folder, open it, then delete the old **Chatter.exe**.
+Your profiles, messages, skins and settings carry over.
 
 ## Privacy
 
@@ -28,7 +29,7 @@ Reports include session duration, app version, feature usage, configuration coun
 
 Download **Bindly.exe** and **Bindly.exe.sha256** from this release. In PowerShell, run `Get-FileHash .\Bindly.exe -Algorithm SHA256` and compare the hash with the checksum file. Do not run the file if the hashes differ.
 
-**From 1.6.0 on,** check for updates in Settings. In the redesigned app, choose **Settings → General → Update now**. Bindly must be in a folder you can write to.
+**From 1.6.0,** select the red **Update** button in the sidebar. Bindly checks the download against GitHub's published checksum, then restarts. It must be in a folder you can write to. From 1.7.0 on, choose **Settings → General → Update now**.
 
 **From an older version,** exit any running copy from the notification area, open **Bindly.exe** and delete the old **Chatter.exe**. No installer or administrator access is needed. Settings remain in `%APPDATA%\Chatter`; export a backup before upgrading. Try a message in Practice and exit practice before playing.
 

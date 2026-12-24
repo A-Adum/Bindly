@@ -100,9 +100,20 @@ struct ControllerDiagnostics {
   float           rightX = 0.0f, rightY = 0.0f;
   int16_t         rawLt = 0, rawRt = 0;
   uint32_t        buttons = 0;
+  uint32_t        available = 0;  // Pad::* buttons this controller has at all
+  bool            playStation = false;
   bool            rumbleSupported = false;
   bool            isRadialOwner = false;
 };
+
+// The wheel button for a controller that lacks the configured one. The left stick click is
+// first because the wheel needs that stick anyway and Rocket League only uses it for items.
+// GameCube pads and arcade sticks have no stick click. Returns 0 when none of these exist.
+constexpr uint32_t DefaultWheelButton(uint32_t available) {
+  for (const uint32_t button : {uint32_t{Pad::LeftThumb}, uint32_t{Pad::Back}, uint32_t{Pad::RightThumb}})
+    if (available & button) return button;
+  return 0;
+}
 
 // Optional haptic feedback. Requests are queued for the polling thread, so every SDL
 // call still happens on the one thread that owns the controller handles.

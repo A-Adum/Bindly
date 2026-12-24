@@ -329,6 +329,10 @@ TriggerResult QuickChatManager::Trigger(uint32_t slotId, TriggerSource source) {
       act.source = (source == TriggerSource::Radial ? L"Radial" : L"UI");
       act.kind = ActivityKind::Blocked;
       activityHistory_.push_front(std::move(act));
+      // Sending again too quickly says nothing about whether the previous send worked.
+      if (!testMode() && reason != BlockReason::GlobalCooldown && reason != BlockReason::SlotCooldown &&
+          reason != BlockReason::Busy && reason != BlockReason::QueueFull)
+        lastSend_ = {nextJobId_++, false, {}, s ? s->channel : ChatChannel::All, 0, lastBlockText_};
       if (activityHistory_.size() > 20) activityHistory_.pop_back();
     }
     UsageAnalytics::Get().Blocked();
@@ -690,6 +694,7 @@ void QuickChatManager::Finish(const Job& job, const DispatchTrace& trace) {
         if (it->second <= now) it = slotCooldownUntil_.erase(it); else ++it;
       }
       slotCooldownUntil_[job.cooldownKey] = now + job.settings.perMessageCooldownMs;
+      lastSend_ = {job.id, success, job.message, job.channel, trace.unicode, reason};
     }
     if (!success) { abort_ = true; DropQueuedJobs(); }
     if (job.test) {
@@ -716,6 +721,7 @@ void QuickChatManager::Finish(const Job& job, const DispatchTrace& trace) {
                  : modifier ? ChatterEvent::ModifierTimeout : ChatterEvent::MessageFailed, job.slotId);
 }
 
+SendReport QuickChatManager::LastSend() const { std::lock_guard lock(mutex_); return lastSend_; }
 std::vector<SessionActivity> QuickChatManager::GetActivityHistory() const {
   std::lock_guard lock(mutex_);
   return std::vector<SessionActivity>(activityHistory_.begin(), activityHistory_.end());

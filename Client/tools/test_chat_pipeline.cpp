@@ -113,6 +113,18 @@ int main() {
     const WORD opener = channel == ChatChannel::All ? 'T' : channel == ChatChannel::Team ? 'Y' : 'U';
     assert(downs == std::vector<WORD>({opener, 'q', 0xD83D, 0xDE80, VK_RETURN}));
     assert(first - opened >= std::chrono::milliseconds(150));
+    const auto report = chat.LastSend();
+    assert(report.sent && report.channel == channel && report.unicode == 2 && report.message == slot.messages.front());
+    // Trying again during the cooldown must not turn a good send into a failed check.
+    assert(!chat.Trigger(1, TriggerSource::Radial).accepted && chat.LastSend().id == report.id);
+  }
+  {
+    const auto before = chat.LastSend().id;
+    settings.quickChatEnabled = false;
+    assert(!chat.Trigger(1, TriggerSource::Radial).accepted);
+    settings.quickChatEnabled = true;
+    const auto report = chat.LastSend();
+    assert(report.id > before && !report.sent && report.reason == BlockReasonText(BlockReason::MasterDisabled));
   }
   settings.chatOpenDelayMs = 0;
   run(Fault::RejectOnce, L"retries=1 recovered=1");
@@ -127,6 +139,7 @@ int main() {
   assert(downs == std::vector<WORD>({'U', 'q'}));
   run(Fault::RejectOpen, L"stage=open");
   assert(rejected == 1 && downs.empty());
+  assert(!chat.LastSend().sent && !chat.LastSend().reason.empty());
   run(Fault::RejectEnter, L"stage=enter");
   assert(rejected == 1 && downs.size() == 4);
   run(Fault::ShiftTap, L"stage=complete");

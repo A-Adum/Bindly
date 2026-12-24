@@ -216,10 +216,12 @@ const QuickChatWheel* RadialWindow::CurrentWheel() const {
 }
 
 const QuickChatSlot* RadialWindow::SlotAt(int sector) const {
-  const auto* wheel = CurrentWheel();
-  if (!wheel || sector < 0) return nullptr;
+  if (sector < 0) return nullptr;
   const auto index = static_cast<size_t>(sector);
-  return index < wheel->slots.size() ? &wheel->slots[index] : nullptr;
+  if (const auto* wheel = CurrentWheel()) return index < wheel->slots.size() ? &wheel->slots[index] : nullptr;
+  // The page after the last wheel. An empty sector has id 0, which no slot uses.
+  const auto* profile = app_.config().activeProfile();
+  return profile && index < favorites_.size() ? FindProfileSlot(*profile, favorites_[index]) : nullptr;
 }
 
 SectorStatus RadialWindow::StatusFor(int sector) const {
@@ -281,7 +283,9 @@ void RadialWindow::Show(HWND gameWindow, bool previewMode) {
   practice_ = app_.chat().testMode();
   pointerSector_ = previewMode ? 0 : kRadialNoSector;
   selectedSegment_ = pointerSector_;
-  totalPages_ = std::max<int>(1, profile ? static_cast<int>(profile->wheels.size()) : 1);
+  favorites_ = profile ? FavoriteSectors(app_.config().config(), *profile) : decltype(favorites_){};
+  const bool hasFavorites = std::any_of(favorites_.begin(), favorites_.end(), [](uint32_t id) { return id != 0; });
+  totalPages_ = std::max<int>(1, profile ? static_cast<int>(profile->wheels.size()) + hasFavorites : 1);
   // A profile may pin which wheel the overlay opens on; the default is still the first.
   currentPage_ = std::clamp(ResolveRadialStartWheel(s, profile), 0, totalPages_ - 1);
   prevButtons_ = app_.hotkeys().GamepadButtons();
@@ -743,7 +747,8 @@ void RadialWindow::Paint() {
 
   const auto* wheel = CurrentWheel();
   const auto* slot = SlotAt(selectedSegment_);
-  const std::wstring_view name = wheel && !wheel->name.empty() ? std::wstring_view(wheel->name) : L"Quick chat";
+  const std::wstring_view name = wheel && !wheel->name.empty() ? std::wstring_view(wheel->name)
+                                 : !wheel && currentPage_ > 0 ? L"Favorites" : L"Quick chat";
   textAlpha = 0.3f + 0.7f * hubIn;
   slideY = 5 * (1 - hubIn);
   if (slot && exit_ == Exit::Sent) {

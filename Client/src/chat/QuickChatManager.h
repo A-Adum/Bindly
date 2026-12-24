@@ -104,6 +104,17 @@ struct ExecStatus {
   bool         busy = false;
 };
 
+// Outcome of the latest live attempt. `sent` means Windows accepted the input; only the
+// player can tell whether the game showed it.
+struct SendReport {
+  uint64_t     id = 0;  // grows with every attempt
+  bool         sent = false;
+  std::wstring message;
+  ChatChannel  channel = ChatChannel::All;
+  unsigned     unicode = 0;  // characters without a key on this layout; the game may drop them
+  std::wstring reason;
+};
+
 struct TestSnapshot {
   bool                      active = false;
   bool                      aborted = false;
@@ -156,6 +167,7 @@ class QuickChatManager {
   uint64_t testSentCount() const { return testSentCount_.load(std::memory_order_relaxed); }
   uint64_t testAbortedCount() const { return testAbortedCount_.load(std::memory_order_relaxed); }
   std::vector<SessionActivity> GetActivityHistory() const;
+  SendReport LastSend() const;
   const std::wstring& lastBlockText() const { return lastBlockText_; }
 
  private:
@@ -265,6 +277,7 @@ class QuickChatManager {
   std::atomic<uint64_t> testSentCount_{0};
   std::atomic<uint64_t> testAbortedCount_{0};
   std::deque<SessionActivity> activityHistory_;
+  SendReport lastSend_;  // guarded by mutex_
   HWINEVENTHOOK foregroundHook_ = nullptr;
   std::atomic<HWND> target_{nullptr};
   std::atomic<bool> focusLost_{false};

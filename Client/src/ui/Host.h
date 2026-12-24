@@ -58,7 +58,8 @@ class IAppHost {
     }, settings.radialHotkey);
   }
   virtual bool controllerEditorOpen() const = 0;
-  virtual void ShowOnboarding() = 0;
+  // Opens setup, or only its last step: the real send check.
+  virtual void ShowOnboarding(bool sendCheck = false) = 0;
   virtual void CopyToClipboard(const std::wstring& text) = 0;
   virtual void PreviewRadialMenu() = 0;
   virtual bool placingControllerOverlay() const = 0;

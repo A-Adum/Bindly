@@ -296,6 +296,7 @@ Value ToJson(const Settings& settings) {
   v.set(L"radialPrevWheelButtons", ButtonSetToJson(s.radialPrevWheelButtons));
   v.set(L"radialConfirmButtons", ButtonSetToJson(s.radialConfirmButtons));
   v.set(L"radialShowCooldowns", Value(s.radialShowCooldowns));
+  v.set(L"favoritesWheel", Value(s.favoritesWheel));
   v.set(L"variantMode", Value(static_cast<int>(s.variantMode)));
   v.set(L"rumbleEnabled", Value(s.rumbleEnabled));
   v.set(L"rumbleStrengthPercent", Value(s.rumbleStrengthPercent));
@@ -393,6 +394,24 @@ Value ToJson(const Config& config) {
   auto recent = Value::Array();
   for (auto id : config.communityRecent) recent.push(Value(static_cast<double>(id)));
   v.set(L"communityRecent", std::move(recent));
+  auto sends = Value::Array();
+  for (const auto& [profile, favorite] : config.favoriteSends) {
+    auto item = Value::Object();
+    item.set(L"profile", Value(profile));
+    auto slots = Value::Array();
+    for (const auto& [id, count] : favorite.counts) {
+      auto slot = Value::Object();
+      slot.set(L"id", Value(static_cast<double>(id)));
+      slot.set(L"count", Value(static_cast<double>(count)));
+      const auto sector = std::find(favorite.sectors.begin(), favorite.sectors.end(), id);
+      if (sector != favorite.sectors.end())
+        slot.set(L"sector", Value(static_cast<int>(sector - favorite.sectors.begin())));
+      slots.push(std::move(slot));
+    }
+    item.set(L"slots", std::move(slots));
+    sends.push(std::move(item));
+  }
+  v.set(L"favoriteSends", std::move(sends));
   return v;
 }
 void FromJson(const Value& v, Hotkey& out) {
@@ -527,6 +546,7 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"nextProfileHotkey",out.nextProfileHotkey);
     Read(v,L"prevProfileHotkey",out.prevProfileHotkey);
     Read(v,L"radialHotkey",out.radialHotkey);
+    Read(v,L"favoritesWheel",out.favoritesWheel);
     Read(v,L"enableRadialMenu",out.enableRadialMenu);
     // Legacy configs carry a single flat "radialDeadzone"; it becomes the arming
     // threshold and the release threshold is derived from it, which reproduces the old
@@ -683,6 +703,20 @@ bool FromJson(const Value& v, Config& out) {
     auto& recent = parsed.communityRecent;
     if (id && std::find(recent.begin(), recent.end(), id) == recent.end()) recent.push_back(id);
     if (recent.size() == kCommunityRecentLimit) break;
+  }
+  parsed.favoriteSends.clear();
+  for (const auto& item : v[L"favoriteSends"].items()) {
+    const auto profile = item[L"profile"].asString();
+    if (!seen.contains(profile)) continue;
+    auto& favorite = parsed.favoriteSends[profile];
+    for (const auto& slot : item[L"slots"].items()) {
+      const uint32_t id = ReadId(slot[L"id"], 0), count = ReadId(slot[L"count"], 0);
+      if (!id || !count || !favorite.counts.emplace(id, count).second) continue;
+      int sector = -1;
+      Read(slot, L"sector", sector);
+      if (sector >= 0 && sector < static_cast<int>(kRadialSectorCount) && !favorite.sectors[sector])
+        favorite.sectors[sector] = id;
+    }
   }
   if (std::none_of(parsed.profiles.begin(), parsed.profiles.end(), [&](const Profile& p) { return p.id == parsed.activeProfileId; }))
     parsed.activeProfileId = parsed.profiles.front().id;

@@ -17,6 +17,18 @@
 #include <chrono>
 
 namespace chatter {
+namespace {
+constexpr struct { SDL_GameControllerButton sdl; uint32_t pad; } kButtons[] = {
+    {SDL_CONTROLLER_BUTTON_A, Pad::A}, {SDL_CONTROLLER_BUTTON_B, Pad::B},
+    {SDL_CONTROLLER_BUTTON_X, Pad::X}, {SDL_CONTROLLER_BUTTON_Y, Pad::Y},
+    {SDL_CONTROLLER_BUTTON_BACK, Pad::Back}, {SDL_CONTROLLER_BUTTON_START, Pad::Start},
+    {SDL_CONTROLLER_BUTTON_LEFTSTICK, Pad::LeftThumb}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, Pad::RightThumb},
+    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, Pad::LB}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, Pad::RB},
+    {SDL_CONTROLLER_BUTTON_DPAD_UP, Pad::DPadUp}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, Pad::DPadDown},
+    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, Pad::DPadLeft}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, Pad::DPadRight},
+    {SDL_CONTROLLER_BUTTON_TOUCHPAD, Pad::Touchpad}, {SDL_CONTROLLER_BUTTON_GUIDE, Pad::Guide},
+    {SDL_CONTROLLER_BUTTON_MISC1, Pad::Misc1}};
+}  // namespace
 
 GamepadManager::GamepadManager() = default;
 
@@ -220,6 +232,8 @@ ControllerDiagnostics Describe(const GamepadDevice& dev, bool isOwner) {
   d.rawLt = dev.rawLt;
   d.rawRt = dev.rawRt;
   d.buttons = dev.currentButtons;
+  d.available = dev.available;
+  d.playStation = dev.playStation;
   d.rumbleSupported = dev.rumbleSupported;
   d.isRadialOwner = isOwner;
   return d;
@@ -365,6 +379,13 @@ void GamepadManager::HandleControllerAdded(int deviceIndex) {
   // Probed once at connect: SDL reports this per device, and a pad without motors must
   // simply never be asked to rumble rather than failing on every request.
   dev->rumbleSupported = SDL_GameControllerHasRumble(gc) == SDL_TRUE;
+  for (const auto& button : kButtons)
+    if (SDL_GameControllerHasButton(gc, button.sdl)) dev->available |= button.pad;
+  if (SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT)) dev->available |= Pad::LT;
+  if (SDL_GameControllerHasAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) dev->available |= Pad::RT;
+  const auto type = SDL_GameControllerGetType(gc);
+  dev->playStation = type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 ||
+                     type == SDL_CONTROLLER_TYPE_PS5;
 
   devices_[instanceId] = std::move(dev);
   LogInfo(L"gamepad", L"Controller connected: [%d] %s", instanceId, name.c_str());
@@ -428,23 +449,8 @@ uint32_t GamepadManager::PollDeviceButtons(GamepadDevice& dev) {
   auto* gc = dev.controller;
   uint32_t mask = 0;
 
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A)) mask |= Pad::A;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B)) mask |= Pad::B;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X)) mask |= Pad::X;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y)) mask |= Pad::Y;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK)) mask |= Pad::Back;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START)) mask |= Pad::Start;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSTICK)) mask |= Pad::LeftThumb;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) mask |= Pad::RightThumb;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) mask |= Pad::LB;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) mask |= Pad::RB;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP)) mask |= Pad::DPadUp;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) mask |= Pad::DPadDown;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) mask |= Pad::DPadLeft;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) mask |= Pad::DPadRight;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_TOUCHPAD)) mask |= Pad::Touchpad;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_GUIDE)) mask |= Pad::Guide;
-  if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_MISC1)) mask |= Pad::Misc1;
+  for (const auto& button : kButtons)
+    if (SDL_GameControllerGetButton(gc, button.sdl)) mask |= button.pad;
 
   // Analog triggers with centralized hysteresis. The raw values are retained for the
   // calibration readout: a resting trigger is exactly the kind of thing a user needs to

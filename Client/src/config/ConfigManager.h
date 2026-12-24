@@ -57,7 +57,7 @@ class ConfigManager {
   // Marks the configuration dirty. The pending write is flushed by Tick() after
   // kAutoSaveDelayMs of quiet time, or immediately by SaveNow().
   void MarkDirty();
-  // Moving the window must not invalidate an editor's history or an open preview.
+  // Moving the window or counting a send must not invalidate an editor's history or an open preview.
   void MarkPlacementDirty();
   bool dirty() const { return dirty_; }
 

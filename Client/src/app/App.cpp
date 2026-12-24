@@ -191,7 +191,7 @@ void App::RebindHotkeys() {
   if (s.enableRadialMenu && s.radialHotkey.valid())
     requests.push_back({HotkeyKind::RadialMenu, s.radialHotkey});
   hotkeys_.SetBindings(std::move(requests));
-  if (s.mappingsEnabled && !chat_.testMode() && !window_->onboardingOpen()) {
+  if (s.mappingsEnabled && !chat_.testMode() && (!window_->onboardingOpen() || window_->checkingSend())) {
     hotkeys_.SetButtonMappings(s.buttonMap, [this]() -> HWND {
       if (quitting_ || chat_.testMode() || (radialWindow_ && radialWindow_->IsOpen()) ||
           window_->bindingsSuspended() || chat_.Status().busy) return nullptr;
@@ -214,7 +214,8 @@ void App::RebindHotkeys() {
 }
 
 void App::OnHotkey(HotkeyKind kind) {
-  if (quitting_ || (window_->onboardingOpen() && kind != HotkeyKind::Cancel)) return;
+  if (quitting_ || (window_->onboardingOpen() && kind != HotkeyKind::Cancel &&
+                    !(kind == HotkeyKind::RadialMenu && window_->checkingSend()))) return;
   if (window_->currentPage() == ui::PageId::Mapping && GetForegroundWindow() == window_->hwnd() &&
       kind != HotkeyKind::Cancel) return;
   switch (kind) {
@@ -293,7 +294,7 @@ void App::SwitchProfile(bool next) {
 }
 
 void App::OpenRadialMenu(bool preview) {
-  if (quitting_ || window_->onboardingOpen()) return;
+  if (quitting_ || (window_->onboardingOpen() && (preview || !window_->checkingSend()))) return;
   if (!preview && !config_.settings().enableRadialMenu) return;
   if (!radialWindow_) return;
   hotkeys_.ReleaseMappings();

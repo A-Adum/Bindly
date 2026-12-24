@@ -18,10 +18,12 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Bindly.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.6.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
-2. Follow setup to choose your wheel button. The default is a click of the left stick (**LS / L3**). If you changed Rocket League's chat keys, enter them during setup. The defaults are <kbd>T</kbd> for everyone, <kbd>Y</kbd> for team and <kbd>U</kbd> for party.
-3. Hold the button, aim at a message and release. No controller yet? Drag from the center of the practice wheel with your mouse. Nothing goes to the game during setup.
-4. Choose **Finish** or **Edit my messages**. Keep Bindly running while you play. **Home → Run setup again** lets you revisit your controls without replacing your wheels.
+1. On Windows 10 or 11 x64, get **`Bindly.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.7.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+2. Follow setup to choose your wheel button. The default is a click of the left stick (**LS / L3**). If your controller doesn't have one, setup picks another button. If you changed Rocket League's chat keys, enter them during setup. The defaults are <kbd>T</kbd> for everyone, <kbd>Y</kbd> for team and <kbd>U</kbd> for party.
+3. Hold the button, aim at a message and release. No controller yet? Drag from the center of the practice wheel with your mouse. Practice sends nothing to the game.
+4. Finish by sending one real chat in a match. If it doesn't show up, choose **No, it didn't** and setup helps you fix it. You can skip this and run it later from **Settings → General → Send check**.
+
+Keep Bindly running while you play. **Home → Run setup again** lets you revisit your controls without replacing your wheels. After you send three different lines, press **LB / L1** on the first wheel to open **Favorites**, which fills up with the lines you send most.
 
 **Practice** keeps messages inside Bindly, even when you switch pages. Choose **Exit practice** before playing. Press <kbd>F1</kbd> for troubleshooting or <kbd>Ctrl</kbd>+<kbd>F</kbd> to search settings.
 

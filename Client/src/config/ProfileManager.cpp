@@ -288,6 +288,7 @@ bool ProfileManager::Remove(const std::wstring& id) {
   const size_t index = static_cast<size_t>(it - config.profiles.begin());
   config.favoriteProfileIds.erase(it->id);
   std::erase_if(config.communityProfiles, [&](const auto& entry) { return entry.second == it->id; });
+  config.favoriteSends.erase(it->id);
   config.profiles.erase(it);
   if (active) config.activeProfileId = config.profiles[std::min(index,config.profiles.size() - 1)].id;
   config_.MarkDirty();

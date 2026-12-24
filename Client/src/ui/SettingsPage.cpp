@@ -331,6 +331,8 @@ void DrawGeneral(Rows& rows) {
   rows.Group(L"Setup and backups");
   if (rows.Button(Hash("settings.tour.open"), L"Run setup again", L"Check your buttons and try the wheel without replacing your profiles.", L"Start setup", L"welcome first run wizard tour onboarding"))
     ctx.host.ShowOnboarding();
+  if (rows.Button(Hash("settings.sendcheck"), L"Send check", L"Send one real chat and fix it if nothing shows up in the game.", L"Check sending", L"test chat not sending working"))
+    ctx.host.ShowOnboarding(true);
   if (rows.Button(Hash("settings.backups"), L"Backups and local files", L"Export or restore a backup, open the log or visit GitHub.", L"Open About", L"about import json data folder repository profiles config support release notes"))
     ctx.host.NavigateTo(PageId::About);
 }
@@ -433,6 +435,16 @@ void DrawChat(Rows& rows) {
     DrawSensitivity(rows, s.radial);
     if (profile && profile->radial.overrideTuning && !rows.pending)
       rows.Paragraph(L"This profile uses its own stick and sensitivity. Change them in My wheels under Profiles.", theme::kWarning);
+    rows.Toggle(Hash("settings.radial.favorites"), L"Favorites wheel",
+                L"Your most-sent lines, one flip back from the first wheel. Appears after three different lines.",
+                s.favoritesWheel, L"most used frequent");
+    auto& favorites = ctx.config.config().favoriteSends;
+    if (profile && favorites.contains(profile->id) &&
+        rows.Button(Hash("settings.radial.favorites.reset"), L"Reset favorites", L"Start counting again for the active profile.",
+                    L"Reset favorites", L"wheel most used clear")) {
+      favorites.erase(profile->id);
+      ctx.host.AppearanceChanged();
+    }
   }
 
   rows.Group(L"In-game chat keys", L"keyboard shortcuts channel bind button chat not sending rocket league");
@@ -578,8 +590,8 @@ void DrawHelp(Rows& rows) {
             L"Check wheel button")) rows.jump = L"Open wheel button";
 
   if (guide(Hash("help.chat"), L"My messages aren't sending", L"chat not sending blocked muted",
-            L"Make sure quick chat is on and practice mode is off. Match the three chat keys to the game, then return to Rocket League and close any open chat box.",
-            L"Check chat keys")) rows.jump = L"In-game chat keys";
+            L"Send one real chat and tell Bindly if it showed up. If it didn't, the check helps you match your chat keys or slow down typing.",
+            L"Run send check")) ctx.host.ShowOnboarding(true);
 
   const bool slower = s.timingPreset == TimingPreset::Compatibility;
   if (guide(Hash("help.letters"), L"My messages are missing letters", L"dropped characters skipped keystrokes lag slow typing",
@@ -688,6 +700,7 @@ void ResetSection(PageContext& ctx, int section) {
   if (all || section == Chat) {
     s.enableRadialMenu = d.enableRadialMenu;
     s.radialHotkey = d.radialHotkey;
+    s.favoritesWheel = d.favoritesWheel;
     s.radial = d.radial;
     s.allChatKey = d.allChatKey;
     s.teamChatKey = d.teamChatKey;

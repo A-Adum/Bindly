@@ -1817,6 +1817,62 @@ void TestVariantPreviewLock() {
   std::cout << "  -> Radial preview lock OK\n";
 }
 
+void TestFavorites() {
+  std::cout << "[Test] Favorites wheel...\n";
+  ConfigManager cm;
+  cm.config() = MakeDefaultConfig();
+  ProfileManager pm(cm);
+  auto& config = cm.config();
+  auto& profile = config.profiles.front();
+  auto& sends = config.favoriteSends[profile.id];
+  const auto send = [&](uint32_t id, int times) { while (times--) RecordFavorite(sends, profile, id); };
+  const std::array<uint32_t, kRadialSectorCount> hidden{};
+
+  // Two different lines are not a wheel yet, however often they are used.
+  send(5, 9); send(2, 1);
+  assert(FavoriteSectors(config, profile) == hidden);
+  send(9999, 5);  // a slot that is already gone
+  assert(sends.counts.size() == 2);
+  for (uint32_t id = 10; id <= 15; ++id) send(id, 3);
+  const std::array<uint32_t, kRadialSectorCount> full{5, 2, 10, 11, 12, 13, 14, 15};
+  assert(FavoriteSectors(config, profile) == full);
+
+  // A newcomer replaces only the least used line, and nothing else moves.
+  send(7, 1);
+  assert(FavoriteSectors(config, profile) == full);
+  send(7, 1);
+  auto expected = full;
+  expected[1] = 7;
+  assert(FavoriteSectors(config, profile) == expected);
+  send(15, 50);
+  assert(FavoriteSectors(config, profile) == expected);
+
+  Config loaded = MakeDefaultConfig();
+  assert(FromJson(json::parse(json::serialize(ToJson(config))), loaded));
+  assert(FavoriteSectors(loaded, loaded.profiles.front()) == expected);
+  assert(loaded.favoriteSends.at(profile.id).counts == sends.counts);
+  // How someone chats never travels with a shared profile.
+  assert(json::serialize(ToJson(profile)).find("favorite") == std::string::npos);
+
+  // A deleted line leaves a gap that the next one fills.
+  assert(pm.RemoveSlot(10));
+  expected[2] = 0;
+  assert(FavoriteSectors(config, profile) == expected);
+  send(3, 1);
+  expected[2] = 3;
+  assert(FavoriteSectors(config, profile) == expected);
+
+  config.settings.favoritesWheel = false;
+  assert(FavoriteSectors(config, profile) == hidden);
+  const auto id = profile.id;
+  assert(pm.Remove(id) && !config.favoriteSends.contains(id));
+
+  assert(DefaultWheelButton(~0u) == Pad::LeftThumb);
+  assert(DefaultWheelButton(Pad::A | Pad::Back | Pad::RightThumb) == Pad::Back);
+  assert(DefaultWheelButton(Pad::A | Pad::Start) == 0);
+  std::cout << "  -> Favorites wheel OK\n";
+}
+
 void TestRadialControlConflicts() {
   std::cout << "[Test] Radial control conflicts...\n";
   const Settings defaults;
@@ -2939,6 +2995,7 @@ int wmain() {
   TestVariantModes();
   TestSectorCooldownState();
   TestVariantPreviewLock();
+  TestFavorites();
   TestRadialControlConflicts();
   TestDeadzoneCalibration();
   TestWheelEditorInteraction();

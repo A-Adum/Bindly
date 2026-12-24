@@ -144,6 +144,7 @@ class RadialWindow {
   std::array<float, kRadialSectorCount> glow_{};
   // Frozen on close, so a send does not flip its own sector to "cooldown" on the way out.
   std::array<SectorStatus, kRadialSectorCount> status_{};
+  std::array<uint32_t, kRadialSectorCount> favorites_{};  // fixed while the wheel is open
 };
 
 }  // namespace chatter::ui
