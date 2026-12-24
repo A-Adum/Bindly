@@ -24,8 +24,11 @@ inline double NowMs() {
   return static_cast<double>(now.QuadPart) / perMs;
 }
 
-// Follows Settings > Accessibility > Visual effects > Animation effects.
+inline bool reduceMotion = false;
+
+// Respect either the app or the Windows accessibility preference.
 inline bool MotionEnabled() {
+  if (reduceMotion) return false;
   BOOL enabled = TRUE;
   SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0);
   return enabled != FALSE;

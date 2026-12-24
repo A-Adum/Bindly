@@ -45,6 +45,11 @@ class RadialWindow {
   LRESULT WndProc(HWND, UINT, WPARAM, LPARAM);
 
   void Paint();
+  void ApplyAppearance(const RadialAppearance& style);
+  void PositionWindow();
+  void MovePreview(bool release);
+  void ReleasePointer();
+  void SelectPointer(float x, float y);
   void EnsureResources();
   void DiscardResources();
   // How the wheel leaves the screen. By then the interaction is over: IsOpen() is false,
@@ -74,6 +79,23 @@ class RadialWindow {
   HINSTANCE                    instance_ = nullptr;
   bool                         visible_ = false;
   bool                         previewMode_ = false;
+  bool                         practice_ = false;
+  HWND                         previewOwner_ = nullptr;
+  uint64_t                     previewUntil_ = 0;
+  uint64_t                     previewRevision_ = 0;
+  std::wstring                 previewProfile_;
+  RECT                         target_{}, work_{};
+  POINT                        anchor_{}, grab_{}, dragStart_{}, dragPosition_{};
+  bool                         held_ = false;
+  bool                         dragged_ = false;
+  bool                         liveClick_ = false;
+  int                          pointerSector_ = kRadialNoSector;
+  RadialAppearance             appearance_{};
+  struct {
+    WheelPaint paint;
+    D2D1_COLOR_F text{}, muted{}, selected{}, hub{}, hint{}, accent{}, warning{}, success{};
+    std::array<D2D1_COLOR_F, 3> channels{};
+  } colors_;
   int                          selectedSegment_ = -1; // -1 = centered / none, 0..7
   int                          currentPage_ = 0;
   int                          totalPages_ = 1;
@@ -115,7 +137,7 @@ class RadialWindow {
   double                       pageAt_ = 0;           // wheel last flipped
   double                       paintedAt_ = 0;
   float                        pageDirection_ = 1.0f;
-  float                        opacity_ = 0.0f;       // currently applied to the window
+  float                        opacity_ = 0.0f;       // animation factor before user opacity
   float                        opacityFrom_ = 0.0f;   // where the current phase started
   float                        zoom_ = 1.0f;
   float                        zoomFrom_ = 1.0f;

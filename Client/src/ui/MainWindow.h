@@ -20,7 +20,7 @@
 #include "ui/Renderer.h"
 #include "ui/Tray.h"
 #include "ui/Ui.h"
-#include "input/ControllerCalibration.h"
+#include "ui/WheelPractice.h"
 
 namespace chatter {
 class App;
@@ -52,6 +52,15 @@ class MainWindow : public IAppHost {
 
   // ---- IAppHost ----
   void   NavigateTo(PageId page) override;
+  void OpenController(ControllerTab tab) override {
+    if (tab == ControllerTab::Buttons) return NavigateTo(PageId::Mapping);
+    calibration_.OpenTab(tab);
+    NavigateTo(PageId::Calibration);
+  }
+  void OpenControls() override {
+    NavigateTo(PageId::Settings);
+    settings_.OpenControls(ui_);
+  }
   PageId currentPage() const override { return page_; }
   void   EditSlot(uint32_t slotId) override;
   void   Toast(std::wstring text, ToastKind kind = ToastKind::Info) override;
@@ -77,8 +86,6 @@ class MainWindow : public IAppHost {
   // Repoints "Start with Windows" after the program file was renamed or moved.
   void   MoveStartupEntry();
 
-  static constexpr int kMinWidth = 1000;
-  static constexpr int kMinHeight = 680;
 
  private:
   static LRESULT CALLBACK WndProcThunk(HWND, UINT, WPARAM, LPARAM);
@@ -93,6 +100,9 @@ class MainWindow : public IAppHost {
   void DrawControllerEditorModal(Context& ui, const Rect& bounds);
   void DrawOnboardingModal(Context& ui, const Rect& bounds);
   void SaveWindowPosition();
+  void UpdateCanvasDpi();
+  bool PageModalOpen() const;
+  void ScheduleSave();
   void UpdateTimers();
   void StartUsageReporting();
   void ShowTrayMenu();
@@ -145,15 +155,21 @@ class MainWindow : public IAppHost {
   uint32_t     originalChord_ = 0;
   int          controllerEditorStyle_ = 0;
   bool         onboardingOpen_ = false;
-  int          onboardingStep_ = 0;
-  DeadzoneCalibrator onboardingCalibrator_;
-  bool         onboardingTestRan_ = false;
+  SetupDraft   onboarding_;
+  GamepadDeviceId onboardingDevice_ = kNoDevice;
+  bool         onboardingChatKeys_ = false;
+  std::wstring onboardingIssue_;
+  WheelPractice onboardingPractice_;
   bool         paintedTestMode_ = false;
   bool         painting_ = false;
   UINT         taskbarCreatedMessage_ = 0;
   uint64_t     lastLogRevision_ = 0;
   GameStatus   lastGameStatus_;
   uint32_t     dpi_ = 96;
+  bool         rememberPosition_ = false;
+  uint64_t     profileRevision_ = 0;
+  std::vector<std::wstring> profileNames_;
+  std::vector<size_t> profileOrder_;
   bool         closing_ = false;
 };
 

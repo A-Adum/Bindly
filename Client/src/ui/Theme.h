@@ -1,13 +1,10 @@
-// Chatter - visual design tokens.
-//
-// Flat charcoal surfaces, hairline dividers, one saturated accent. Hierarchy comes from
-// type weight and spacing, not from boxes: settings are rows separated by dividers, and
-// a filled surface is reserved for things that are genuinely a separate object (a wheel,
-// a popup, a modal). Accent palettes only change the accent family; neutrals are shared.
+// Bindly desktop surfaces and accent colors.
 #pragma once
 
 #include <d2d1.h>
 #include <cstdint>
+#include <cmath>
+#include "ui/Motion.h"
 #include "config/Model.h"
 
 namespace chatter::ui {
@@ -70,14 +67,13 @@ inline D2D1_COLOR_F ChannelColor(ChatChannel channel) {
 }
 
 // ---- metrics (DIPs) ----
-inline constexpr float kCaptionHeight = 58.0f;   // header bar: page title + subtitle
-inline constexpr float kFooterHeight = 42.0f;    // footer bar: status + master switch
-inline constexpr float kSidebarWidth = 200.0f;
+inline constexpr float kCaptionHeight = 64.0f;
+inline constexpr float kFooterHeight = 48.0f;
 inline constexpr float kRadiusCard = 8.0f;
 inline constexpr float kRadiusControl = 6.0f;
 inline constexpr float kRadiusPill = 999.0f;
 inline constexpr float kRowHeight = 44.0f;       // setting row with a description
-inline constexpr float kControlHeight = 28.0f;
+inline constexpr float kControlHeight = 32.0f;
 inline constexpr float kGap = 10.0f;
 inline constexpr float kPagePadding = 16.0f;
 inline constexpr float kSectionGap = 22.0f;      // space above a section heading
@@ -89,19 +85,14 @@ inline const wchar_t* kFontMono = L"Cascadia Mono";
 inline const wchar_t* kFontIcon = L"Segoe Fluent Icons";
 inline const wchar_t* kFontIconFallback = L"Segoe MDL2 Assets";
 
-struct Palette {
-  uint32_t accent, hover, press, fill, text, onAccent;
-};
-
-inline Palette PaletteFor(AppTheme t) {
+inline uint32_t AccentColor(AppTheme t) {
   switch (t) {
-    case AppTheme::Violet:  return {0x8B5CF6, 0x9F78FA, 0x7444E6, 0x2C1F4F, 0xB59BFF, 0xFFFFFF};
-    case AppTheme::Emerald: return {0x16C784, 0x2EDB98, 0x0FA86E, 0x0F3A2A, 0x4BE3A8, 0x06140E};
-    case AppTheme::Amber:   return {0xF59E0B, 0xFBB13C, 0xD98806, 0x45300A, 0xFFC25C, 0x1A1003};
-    case AppTheme::Mono:    return {0xE6E7EA, 0xFFFFFF, 0xC9CBD0, 0x34373D, 0xFFFFFF, 0x111316};
-    case AppTheme::Azure:   return {0x1E90FF, 0x47A5FF, 0x0F78DD, 0x0E2D4F, 0x6CB8FF, 0xFFFFFF};
-    case AppTheme::Crimson:
-    default:                return {0xE5192F, 0xF0384B, 0xC51127, 0x4E0C15, 0xFF5A6B, 0xFFFFFF};
+    case AppTheme::Violet:  return 0x8B5CF6;
+    case AppTheme::Emerald: return 0x16C784;
+    case AppTheme::Amber:   return 0xF59E0B;
+    case AppTheme::Mono:    return 0xE6E7EA;
+    case AppTheme::Azure:   return 0x1E90FF;
+    default:                return 0xE5192F;
   }
 }
 
@@ -117,15 +108,74 @@ inline const wchar_t* PaletteName(AppTheme t) {
   }
 }
 
-inline void ApplyTheme(AppTheme t) {
-  const Palette p = PaletteFor(t);
-  kAccent = Rgb(p.accent);
-  kAccentHover = Rgb(p.hover);
-  kAccentPress = Rgb(p.press);
-  kAccentSoft = Rgb(p.accent, 0.16f);
-  kAccentFill = Rgb(p.fill);
-  kAccentText = Rgb(p.text);
-  kTextOnAccent = Rgb(p.onAccent);
+inline float Luminance(D2D1_COLOR_F color) {
+  const auto linear = [](float c) { return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f); };
+  return .2126f * linear(color.r) + .7152f * linear(color.g) + .0722f * linear(color.b);
+}
+
+inline void ApplyTheme(const Settings& settings) {
+  reduceMotion = settings.reduceMotion;
+  const int surface = settings.surfaceTheme;
+  const int accent = settings.customAccent >= 0 ? settings.customAccent : static_cast<int>(AccentColor(settings.appTheme));
+  static int previousSurface = -1, previousAccent = -1;
+  if (previousSurface == surface && previousAccent == accent) return;
+  previousSurface = surface;
+  previousAccent = accent;
+  struct Surface {
+    uint32_t canvas, rail, panel, raised, input, divider, border, strong;
+  };
+  static constexpr Surface surfaces[] = {
+    {0x16181D,0x111317,0x1E2128,0x262A33,0x101216,0x2E323B,0x353B46,0x505765},
+    {0x0D1320,0x090E19,0x151F31,0x1E2B41,0x0A101C,0x253248,0x31415A,0x465C79},
+    {0x242529,0x1B1C20,0x2C2E33,0x36393E,0x1C1D20,0x3D4046,0x45494F,0x62676F},
+    {0xF6F7FA,0xECEEF3,0xFFFFFF,0xFFFFFF,0xFFFFFF,0xD9DEE7,0xCED4DF,0xA6AFBD},
+  };
+  const auto& c = surfaces[surface];
+  const bool light = surface == 3;
+  kBackground = Rgb(c.canvas);
+  kSidebar = Rgb(c.rail);
+  kCaption = kBackground;
+  kCard = kSurface = Rgb(c.panel);
+  kSurfaceRaised = Rgb(c.raised);
+  kInput = Rgb(c.input);
+  kDivider = Rgb(c.divider);
+  kBorder = Rgb(c.border);
+  kBorderStrong = Rgb(c.strong);
+  kText = Rgb(light ? 0x191D28 : 0xF4F5F8);
+  kTextDim = Rgb(light ? 0x474F60 : 0xBEC4CF);
+  kTextMuted = Rgb(light ? 0x5A6373 : 0xA3ACBA);
+  kHover = WithAlpha(kText, .065f);
+  kInputHover = Mix(kInput,kText,.035f);
+  kCardHover = Mix(kCard,kText,.05f);
+  kCardActive = Mix(kCard,kText,.09f);
+  kToggleOff = Rgb(light ? 0xADB7C7 : 0x505560);
+  kKnobOff = Rgb(light ? 0xFFFFFF : 0xD5DAE1);
+  kTeam = Rgb(light ? 0x095BA9 : 0x6BB6FF);
+  kAll = Rgb(light ? 0x944600 : 0xFFAE65);
+  kParty = Rgb(light ? 0x7030B3 : 0xC2A2FF);
+  kSuccess = Rgb(light ? 0x006236 : 0x5DE7A1);
+  kWarning = Rgb(light ? 0x794600 : 0xFFCB72);
+  kDanger = Rgb(light ? 0xAD122E : 0xFF8591);
+  kSuccessSoft = WithAlpha(kSuccess,.12f);
+  kWarningSoft = WithAlpha(kWarning,.12f);
+  kDangerSoft = WithAlpha(kDanger,.12f);
+  kAccent = Rgb(accent);
+  const bool darkInk = Luminance(kAccent) > .179f;
+  kTextOnAccent = Rgb(darkInk ? 0 : 0xFFFFFF);
+  const auto away = Rgb(darkInk ? 0xFFFFFF : 0);
+  kAccentHover = Mix(kAccent,away,.09f);
+  kAccentPress = Mix(kAccent,away,.16f);
+  kAccentSoft = WithAlpha(kAccent,.15f);
+  kAccentFill = Mix(kSidebar,kAccent,light ? .13f : .21f);
+  // Keep the selected hue on the swatch, even when a custom color would
+  // disappear against the page. Adjust only its text and focus treatment.
+  kAccentText = kAccent;
+  const float base = Luminance(light ? kSidebar : kSurfaceRaised) + .05f;
+  for (int i = 1; i <= 20; ++i) {
+    const float ink = Luminance(kAccentText) + .05f;
+    if ((light ? base / ink : ink / base) >= 4.5f) break;
+    kAccentText = Mix(kAccent,kText,i * .05f);
+  }
 }
 
 }  // namespace theme

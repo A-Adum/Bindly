@@ -19,6 +19,7 @@ namespace chatter::ui {
 
 enum class PageId { Dashboard = 0, QuickChats, Profiles, Account, Settings, Calibration, TestMode, About, Mapping, Community, Count };
 
+enum class ControllerTab { Appearance, Overlay, Buttons, Calibration, Diagnostics };
 enum class ToastKind { Info, Success, Warning, Error };
 enum class FileKind { Json, SkinPng };
 class ControllerTextures;
@@ -28,6 +29,8 @@ class IAppHost {
   virtual ~IAppHost() = default;
 
   virtual void   NavigateTo(PageId page) = 0;
+  virtual void   OpenController(ControllerTab tab) = 0;
+  virtual void   OpenControls() = 0;
   virtual PageId currentPage() const = 0;
   // Navigate to Quick Chats and open the editor for this slot.
   virtual void   EditSlot(uint32_t slotId) = 0;

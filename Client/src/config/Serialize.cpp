@@ -44,6 +44,14 @@ constexpr SkinField kSkinFields[] = {
     {L"center", &ControllerColors::center}, {L"lights", &ControllerColors::lights},
     {L"live", &ControllerColors::live}, {L"selected", &ControllerColors::selected}};
 
+bool ReadRgb(const Value& value, uint32_t& color) {
+  if (!value.isNumber()) return false;
+  const double rgb = value.asDouble();
+  if (!(rgb >= 0 && rgb <= 0xFFFFFF && std::floor(rgb) == rgb)) return false;
+  color = static_cast<uint32_t>(rgb);
+  return true;
+}
+
 Value SkinToJson(const ControllerSkin& skin) {
   auto v = Value::Object();
   v.set(L"preset", Value(skin.preset));
@@ -60,13 +68,7 @@ void SkinFromJson(const Value& v, ControllerSkin& skin) {
   if (!v.isObject()) return;
   Read(v, L"preset", skin.preset);
   if (skin.preset < -1 || skin.preset > static_cast<int>(std::size(kControllerFinishes))) skin.preset = 0;
-  for (const auto& field : kSkinFields) {
-    const auto& value = v[field.key];
-    if (!value.isNumber()) continue;
-    const double rgb = value.asDouble();
-    if (rgb >= 0 && rgb <= 0xFFFFFF && std::floor(rgb) == rgb)
-      skin.custom.*field.member = static_cast<uint32_t>(rgb);
-  }
+  for (const auto& field : kSkinFields) ReadRgb(v[field.key], skin.custom.*field.member);
   Read(v, L"classicIcons", skin.custom.classicIcons);
   int design = 0;
   Read(v, L"design", design);
@@ -90,6 +92,84 @@ void BoundText(std::wstring& text, size_t length) {
     size_t end = length;
     if (end && IsHighSurrogate(text[end - 1])) --end;
     text.resize(end);
+  }
+}
+
+constexpr struct {
+  const wchar_t* key;
+  uint32_t RadialAppearance::* value;
+} kWheelColors[] = {
+    {L"highlight", &RadialAppearance::highlight}, {L"slices", &RadialAppearance::slices},
+    {L"center", &RadialAppearance::center}, {L"text", &RadialAppearance::text}};
+
+Value AppearanceToJson(const RadialAppearance& style) {
+  auto v = Value::Object();
+  for (const auto& field : kWheelColors)
+    v.set(field.key, Value(static_cast<int>(style.*field.value)));
+  v.set(L"opacityPercent", Value(style.opacityPercent));
+  v.set(L"textPercent", Value(style.textPercent));
+  return v;
+}
+
+void AppearanceFromJson(const Value& v, RadialAppearance& style) {
+  if (!v.isObject()) return;
+  for (const auto& field : kWheelColors) {
+    const double rgb = v[field.key].asDouble(-1);
+    if (rgb >= 0 && rgb <= 0xFFFFFF && std::floor(rgb) == rgb)
+      style.*field.value = static_cast<uint32_t>(rgb);
+  }
+  Read(v, L"opacityPercent", style.opacityPercent);
+  Read(v, L"textPercent", style.textPercent);
+}
+
+void ClampAppearance(RadialAppearance& style) {
+  for (const auto& field : kWheelColors)
+    if (style.*field.value > 0xFFFFFF) style.*field.value = RadialAppearance{}.*field.value;
+  style.opacityPercent = std::clamp(style.opacityPercent, kMinRadialOpacity, 100);
+  style.textPercent = std::clamp(style.textPercent, kMinRadialText, kMaxRadialText);
+}
+
+Value SavedSkinsToJson(const std::vector<SavedControllerSkin>& saved) {
+  auto list = Value::Array();
+  for (const auto& entry : saved) {
+    auto v = SkinToJson(entry.skin);
+    v.set(L"name", Value(entry.name));
+    list.push(std::move(v));
+  }
+  return list;
+}
+
+void SavedSkinsFromJson(const Value& v, std::vector<SavedControllerSkin>& saved, const ControllerColors& factory) {
+  if (!v.isArray()) return;
+  saved.clear();
+  for (const auto& entry : v.items()) {
+    if (saved.size() == kMaxControllerSkins) break;
+    if (!entry.isObject() || !entry[L"name"].isString()) continue;
+    auto name = Trim(SanitizeMessage(entry[L"name"].asString()));
+    BoundText(name, kMaxSkinName);
+    if (name.empty() || std::any_of(saved.begin(), saved.end(),
+        [&](const auto& item) { return IEquals(item.name, name); })) continue;
+    ControllerSkin skin{-1, factory};
+    SkinFromJson(entry, skin);
+    skin.preset = -1;
+    saved.push_back({std::move(name), skin});
+  }
+}
+
+Value SwatchesToJson(const std::vector<uint32_t>& colors) {
+  auto list = Value::Array();
+  for (const auto color : colors) list.push(Value(static_cast<int>(color)));
+  return list;
+}
+
+void SwatchesFromJson(const Value& v, std::vector<uint32_t>& colors) {
+  if (!v.isArray()) return;
+  colors.clear();
+  for (const auto& entry : v.items()) {
+    if (colors.size() == kSkinSwatchCount) break;
+    uint32_t color;
+    if (ReadRgb(entry, color) && std::find(colors.begin(), colors.end(), color) == colors.end())
+      colors.push_back(color);
   }
 }
 
@@ -223,6 +303,11 @@ Value ToJson(const Settings& settings) {
   v.set(L"radialPositionMode", Value(s.radialPositionMode));
   v.set(L"radialOffsetX", Value(s.radialOffsetX));
   v.set(L"radialOffsetY", Value(s.radialOffsetY));
+  v.set(L"radialAppearance", AppearanceToJson(s.radialAppearance));
+  auto presets = Value::Array();
+  for (const auto& preset : s.radialPresets)
+    presets.push(preset ? AppearanceToJson(*preset) : Value{});
+  v.set(L"radialPresets", std::move(presets));
   v.set(L"timingPreset", Value(static_cast<int>(s.timingPreset)));
   v.set(L"charDelayMs", Value(s.charDelayMs)); v.set(L"charJitterPercent", Value(s.charJitterPercent));
   v.set(L"randomizeTyping", Value(s.randomizeTyping)); v.set(L"chatOpenDelayMs", Value(s.chatOpenDelayMs));
@@ -244,6 +329,10 @@ Value ToJson(const Settings& settings) {
   v.set(L"controllerNamingStyle", Value(s.controllerNamingStyle));
   v.set(L"xboxSkin", SkinToJson(s.controllerSkins[0]));
   v.set(L"playStationSkin", SkinToJson(s.controllerSkins[1]));
+  v.set(L"savedXboxSkins", SavedSkinsToJson(s.savedControllerSkins[0]));
+  v.set(L"savedPlayStationSkins", SavedSkinsToJson(s.savedControllerSkins[1]));
+  v.set(L"favoriteSkinColors", SwatchesToJson(s.favoriteSkinColors));
+  v.set(L"recentSkinColors", SwatchesToJson(s.recentSkinColors));
   v.set(L"controllerOverlayEnabled", Value(s.controllerOverlayEnabled));
   v.set(L"controllerOverlayScale", Value(s.controllerOverlayScale));
   v.set(L"controllerOverlayX", Value(s.controllerOverlayX));
@@ -268,6 +357,9 @@ Value ToJson(const Settings& settings) {
   }
   v.set(L"buttonMap", std::move(mappings));
   v.set(L"appTheme", Value(static_cast<int>(s.appTheme)));
+  v.set(L"surfaceTheme", Value(s.surfaceTheme));
+  v.set(L"customAccent", Value(s.customAccent));
+  v.set(L"reduceMotion", Value(s.reduceMotion));
   v.set(L"windowX", Value(s.windowX)); v.set(L"windowY", Value(s.windowY));
   v.set(L"windowWidth", Value(s.windowWidth)); v.set(L"windowHeight", Value(s.windowHeight));
   v.set(L"windowMaximized", Value(s.windowMaximized));
@@ -279,6 +371,9 @@ Value ToJson(const Config& config) {
   auto v = Value::Object();
   v.set(L"kind", Value(L"chatter.config")); v.set(L"version", Value(config.version));
   v.set(L"settings", ToJson(config.settings)); v.set(L"activeProfileId", Value(config.activeProfileId));
+  auto favoriteProfiles = Value::Array();
+  for (const auto& id : config.favoriteProfileIds) favoriteProfiles.push(Value(id));
+  v.set(L"favoriteProfileIds", std::move(favoriteProfiles));
   auto profiles = Value::Array();
   for (const auto& profile : config.profiles) profiles.push(ToJson(profile));
   v.set(L"profiles", std::move(profiles));
@@ -290,9 +385,14 @@ Value ToJson(const Config& config) {
     auto item = Value::Object();
     item.set(L"id", Value(static_cast<double>(id)));
     item.set(L"profile", Value(profile));
+    if (const auto it = config.communityPackDigests.find(id); it != config.communityPackDigests.end())
+      item.set(L"sha256", Value(it->second));
     installs.push(std::move(item));
   }
   v.set(L"communityProfiles", std::move(installs));
+  auto recent = Value::Array();
+  for (auto id : config.communityRecent) recent.push(Value(static_cast<double>(id)));
+  v.set(L"communityRecent", std::move(recent));
   return v;
 }
 void FromJson(const Value& v, Hotkey& out) {
@@ -452,6 +552,15 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"radialPositionMode",out.radialPositionMode);
     Read(v,L"radialOffsetX",out.radialOffsetX);
     Read(v,L"radialOffsetY",out.radialOffsetY);
+    AppearanceFromJson(v[L"radialAppearance"], out.radialAppearance);
+    const auto& presets = v[L"radialPresets"];
+    if (presets.isArray()) {
+      out.radialPresets = {};
+      for (size_t i = 0; i < out.radialPresets.size(); ++i) {
+        if (presets[i].isObject())
+          AppearanceFromJson(presets[i], out.radialPresets[i].emplace());
+      }
+    }
     int preset = static_cast<int>(out.timingPreset); Read(v,L"timingPreset",preset);
     out.timingPreset = (preset >= 0 && preset <= 3) ? static_cast<TimingPreset>(preset) : TimingPreset::Balanced;
     Read(v,L"charDelayMs",out.charDelayMs);
@@ -474,6 +583,10 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"closeToTray",out.closeToTray); Read(v,L"controllerNamingStyle",out.controllerNamingStyle);
     SkinFromJson(v[L"xboxSkin"], out.controllerSkins[0]);
     SkinFromJson(v[L"playStationSkin"], out.controllerSkins[1]);
+    SavedSkinsFromJson(v[L"savedXboxSkins"], out.savedControllerSkins[0], kXboxColors);
+    SavedSkinsFromJson(v[L"savedPlayStationSkins"], out.savedControllerSkins[1], kPlayStationColors);
+    SwatchesFromJson(v[L"favoriteSkinColors"], out.favoriteSkinColors);
+    SwatchesFromJson(v[L"recentSkinColors"], out.recentSkinColors);
     Read(v,L"controllerOverlayEnabled",out.controllerOverlayEnabled);
     Read(v,L"controllerOverlayScale",out.controllerOverlayScale);
     Read(v,L"controllerOverlayX",out.controllerOverlayX);
@@ -503,6 +616,9 @@ void FromJson(const Value& v, Settings& out) {
     }
     int themeVal = static_cast<int>(out.appTheme); Read(v,L"appTheme",themeVal);
     out.appTheme = (themeVal >= 0 && themeVal < kAppThemeCount) ? static_cast<AppTheme>(themeVal) : AppTheme::Crimson;
+    Read(v, L"surfaceTheme", out.surfaceTheme);
+    Read(v, L"customAccent", out.customAccent);
+    Read(v, L"reduceMotion", out.reduceMotion);
     Read(v,L"windowX",out.windowX); Read(v,L"windowY",out.windowY);
     Read(v,L"windowWidth",out.windowWidth); Read(v,L"windowHeight",out.windowHeight);
     Read(v,L"windowMaximized",out.windowMaximized);
@@ -538,6 +654,11 @@ bool FromJson(const Value& v, Config& out) {
       reserved.insert(p.id); seen.insert(p.id);
     }
   }
+  parsed.favoriteProfileIds.clear();
+  for (const auto& value : v[L"favoriteProfileIds"].items()) {
+    auto id = value.asString();
+    if (seen.contains(id)) parsed.favoriteProfileIds.insert(std::move(id));
+  }
   // Positive IDs come from the marketplace. Official packs use stable negative IDs.
   auto marketId = [](const Value& value) -> int64_t {
     const double n = value.asDouble();
@@ -547,10 +668,21 @@ bool FromJson(const Value& v, Config& out) {
   for (const auto& value : v[L"communityFavorites"].items())
     if (const auto id = marketId(value)) parsed.communityFavorites.insert(id);
   parsed.communityProfiles.clear();
+  parsed.communityPackDigests.clear();
   for (const auto& item : v[L"communityProfiles"].items()) {
     const auto id = marketId(item[L"id"]);
     auto profile = item[L"profile"].asString();
-    if (id && seen.contains(profile)) parsed.communityProfiles.emplace(id, std::move(profile));
+    if (!id || !seen.contains(profile) || !parsed.communityProfiles.emplace(id, std::move(profile)).second) continue;
+    auto digest = item[L"sha256"].asString();
+    if (digest.size() == 64 && digest.find_first_not_of(L"0123456789abcdef") == std::wstring::npos)
+      parsed.communityPackDigests.emplace(id, std::move(digest));
+  }
+  parsed.communityRecent.clear();
+  for (const auto& value : v[L"communityRecent"].items()) {
+    const auto id = marketId(value);
+    auto& recent = parsed.communityRecent;
+    if (id && std::find(recent.begin(), recent.end(), id) == recent.end()) recent.push_back(id);
+    if (recent.size() == kCommunityRecentLimit) break;
   }
   if (std::none_of(parsed.profiles.begin(), parsed.profiles.end(), [&](const Profile& p) { return p.id == parsed.activeProfileId; }))
     parsed.activeProfileId = parsed.profiles.front().id;
@@ -584,8 +716,11 @@ void ClampSettings(Settings& s) {
     s.variantMode = VariantMode::ShuffleBag;
   s.radialScalePercent = std::clamp(s.radialScalePercent, 60, 200);
   s.radialPositionMode = std::clamp(s.radialPositionMode, 0, 5);
-  s.radialOffsetX = std::clamp(s.radialOffsetX, -2000, 2000);
-  s.radialOffsetY = std::clamp(s.radialOffsetY, -2000, 2000);
+  s.radialOffsetX = std::clamp(s.radialOffsetX, -kMaxRadialOffset, kMaxRadialOffset);
+  s.radialOffsetY = std::clamp(s.radialOffsetY, -kMaxRadialOffset, kMaxRadialOffset);
+  ClampAppearance(s.radialAppearance);
+  for (auto& preset : s.radialPresets)
+    if (preset) ClampAppearance(*preset);
   s.windowWidth = std::clamp(s.windowWidth, 800, 4000);
   s.windowHeight = std::clamp(s.windowHeight, 600, 3000);
   s.controllerNamingStyle = std::clamp(s.controllerNamingStyle, 0, 1);
@@ -593,6 +728,8 @@ void ClampSettings(Settings& s) {
   s.controllerOverlayX = std::clamp(s.controllerOverlayX, 0, 10000);
   s.controllerOverlayY = std::clamp(s.controllerOverlayY, 0, 10000);
   if (static_cast<int>(s.appTheme) < 0 || static_cast<int>(s.appTheme) >= kAppThemeCount) s.appTheme = AppTheme::Crimson;
+  if (s.surfaceTheme < 0 || s.surfaceTheme > 3) s.surfaceTheme = 0;
+  if (s.customAccent < -1 || s.customAccent > 0xFFFFFF) s.customAccent = -1;
   s.logLevel = std::clamp(s.logLevel, 0, 4);
   if (static_cast<int>(s.timingPreset) < 0 || static_cast<int>(s.timingPreset) > 3) s.timingPreset = TimingPreset::Balanced;
   if (s.typingMode != TypingMode::Auto && s.typingMode != TypingMode::Unicode) s.typingMode = TypingMode::Auto;
@@ -619,8 +756,8 @@ void SanitizeProfile(Profile& p) {
   ClampRadialTuning(r.tuning);
   r.scalePercent = std::clamp(r.scalePercent, 60, 200);
   r.positionMode = std::clamp(r.positionMode, 0, 5);
-  r.offsetX = std::clamp(r.offsetX, -2000, 2000);
-  r.offsetY = std::clamp(r.offsetY, -2000, 2000);
+  r.offsetX = std::clamp(r.offsetX, -kMaxRadialOffset, kMaxRadialOffset);
+  r.offsetY = std::clamp(r.offsetY, -kMaxRadialOffset, kMaxRadialOffset);
   r.startWheel = std::clamp(r.startWheel, 0, 63);
   if (static_cast<int>(r.variantMode) < 0 || static_cast<int>(r.variantMode) > 2)
     r.variantMode = VariantMode::ShuffleBag;

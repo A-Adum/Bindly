@@ -11,6 +11,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "config/Model.h"
 
 namespace chatter::ui {
 
@@ -77,5 +81,35 @@ struct WheelDrop {
 // `toSector` may be kWheelNoSector (dropped on the hub or outside), which is a no-op.
 WheelDrop ResolveWheelDrop(size_t fromWheel, int fromSector, size_t toWheel, int toSector,
                            bool targetOccupied);
+
+struct WheelSelection {
+  size_t wheel = 0;
+  size_t sector = 0;
+  size_t variant = 0;
+};
+
+// History only owns wheel data. A transfer is one edit affecting two profiles.
+// Leave the id allocator moving forward: a new slot after Undo must never inherit
+// a removed slot's cooldown. Replaying swaps data instead of copying it again.
+class WheelHistory {
+ public:
+  void Prepare(const Profile& profile, WheelSelection selection, const Profile* destination = nullptr);
+  void Commit();
+  bool Step(bool redo, Config& config, WheelSelection& selection);
+  bool canUndo() const { return cursor_ != 0; }
+  bool canRedo() const { return cursor_ < changes_.size(); }
+
+ private:
+  struct Change {
+    WheelSelection selection;
+    std::wstring profileId;
+    std::vector<QuickChatWheel> wheels;
+    std::wstring destinationId;
+    std::vector<QuickChatWheel> destination;
+  };
+  std::optional<Change> pending_;
+  std::vector<Change> changes_;
+  size_t cursor_ = 0;
+};
 
 }  // namespace chatter::ui

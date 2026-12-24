@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -229,6 +230,22 @@ struct RadialTuning {
   bool operator==(const RadialTuning&) const = default;
 };
 
+// The in-game overlay has its own RGB colors, independent of the app theme.
+struct RadialAppearance {
+  uint32_t highlight = 0xFF6479;
+  uint32_t slices = 0x24282F;
+  uint32_t center = 0x14171C;
+  uint32_t text = 0xF5F6FA;
+  int opacityPercent = 98;
+  int textPercent = 100;
+
+  bool operator==(const RadialAppearance&) const = default;
+};
+inline constexpr int kMinRadialOpacity = 30;
+inline constexpr int kMinRadialText = 85;
+inline constexpr int kMaxRadialText = 125;
+inline constexpr int kMaxRadialOffset = 2000;
+
 // Per-profile radial overrides. Deliberately narrow: only behaviour that genuinely varies
 // between play styles is here, and every field is inherited unless its flag is set, so an
 // existing profile with no overrides behaves exactly as before.
@@ -358,8 +375,10 @@ struct Settings {
   int      rumbleStrengthPercent = 45;
   int    radialScalePercent = 100; // 60% to 200% (default 100)
   int    radialPositionMode = 0;   // 0 = Center, 1 = Top-Center, 2 = Bottom-Center, 3 = Left, 4 = Right, 5 = Custom
-  int    radialOffsetX = 0;        // pixel offset (-1000 .. +1000)
-  int    radialOffsetY = 0;        // pixel offset (-1000 .. +1000)
+  int    radialOffsetX = 0;        // pixels from the selected anchor
+  int    radialOffsetY = 0;
+  RadialAppearance radialAppearance{};
+  std::array<std::optional<RadialAppearance>, 3> radialPresets{};
   int    globalCooldownMs = 600;
   int    perMessageCooldownMs = 1500;
   bool   queueMessages = false;   // disabled by default, on purpose
@@ -380,6 +399,9 @@ struct Settings {
   bool       closeToTray = false;
   int          controllerNamingStyle = 0; // 0 = Auto/Xbox, 1 = PlayStation
   std::array<ControllerSkin, 2> controllerSkins{{{0, kXboxColors}, {0, kPlayStationColors}}};
+  std::array<std::vector<SavedControllerSkin>, 2> savedControllerSkins;
+  std::vector<uint32_t> favoriteSkinColors;
+  std::vector<uint32_t> recentSkinColors;
   bool         controllerOverlayEnabled = false;
   int          controllerOverlayScale = 100;
   // Position in ten-thousandths of the available travel, independent of game resolution.
@@ -387,6 +409,9 @@ struct Settings {
   int          controllerOverlayY = 9500;
   std::wstring preferredController = L"auto"; // "auto" or specific device name
   AppTheme     appTheme = AppTheme::Crimson;
+  int          surfaceTheme = 0;  // Bindly dark, Midnight, Graphite, Light
+  int          customAccent = -1; // -1 keeps the selected preset
+  bool         reduceMotion = false;
 
   // --- Window & session state ---
   int  windowX = -1;
@@ -405,14 +430,19 @@ struct Settings {
   int  logLevel = 2;  // LogLevel::Info
 };
 
+inline constexpr size_t kCommunityRecentLimit = 24;
+
 struct Config {
   int                  version = 1;
   Settings             settings;
   std::vector<Profile> profiles;
   std::wstring         activeProfileId;
   // Library metadata belongs to this configuration, never to an exported pack.
+  std::set<std::wstring> favoriteProfileIds;
   std::set<int64_t> communityFavorites;
   std::map<int64_t, std::wstring> communityProfiles;
+  std::map<int64_t, std::wstring> communityPackDigests;  // Original downloads, not edited profiles.
+  std::vector<int64_t> communityRecent;  // Most recent install first.
 };
 
 const wchar_t* ChannelShortName(ChatChannel c);   // "All" / "Team" / "Party"

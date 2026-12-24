@@ -12,6 +12,27 @@
 
 namespace chatter {
 
+// Only these controls can change in setup. Keep the draft out of the live
+// bindings and out of shared backups until the player chooses Finish.
+struct SetupDraft {
+  int step = 0;
+  int style = 0;
+  Hotkey open;
+  std::array<Hotkey, 3> chat{};
+
+  SetupDraft() = default;
+  explicit SetupDraft(const Settings& s)
+      : style(s.controllerNamingStyle), open(s.radialHotkey),
+        chat{s.allChatKey, s.teamChatKey, s.partyChatKey} {}
+  void Apply(Settings& s) const {
+    s.controllerNamingStyle = style;
+    s.radialHotkey = open;
+    s.allChatKey = chat[0];
+    s.teamChatKey = chat[1];
+    s.partyChatKey = chat[2];
+  }
+};
+
 class ConfigManager {
  public:
   ConfigManager() = default;
@@ -29,9 +50,15 @@ class ConfigManager {
   bool RecoverFromBackup(std::wstring* error = nullptr);
   const std::wstring& preservedConfigPath() const { return preservedConfigPath_; }
 
+  SetupDraft BeginSetup() const;
+  bool SaveSetupProgress(const SetupDraft& draft);
+  bool FinishSetup(const SetupDraft* changes);  // null skips setup without applying edits
+
   // Marks the configuration dirty. The pending write is flushed by Tick() after
   // kAutoSaveDelayMs of quiet time, or immediately by SaveNow().
   void MarkDirty();
+  // Moving the window must not invalidate an editor's history or an open preview.
+  void MarkPlacementDirty();
   bool dirty() const { return dirty_; }
 
   // Call from the UI message loop / idle timer. Cheap when nothing is dirty.
@@ -73,6 +100,8 @@ class ConfigManager {
   std::wstring       configPathOverride_;
   std::wstring       preservedConfigPath_;
   std::wstring       Path() const;
+  void RestoreSetup(bool fresh);
+  SetupDraft setup_;
 };
 
 }  // namespace chatter

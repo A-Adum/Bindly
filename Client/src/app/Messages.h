@@ -7,6 +7,7 @@ namespace chatter {
 
 // Posted by background threads to the main window.
 constexpr UINT WM_CHATTER_EVENT = WM_APP + 0x100;  // wParam = ChatterEvent, lParam = slot id
+constexpr UINT WM_CHATTER_ACTIVATE = WM_APP + 0x110;  // another launch requests the main window
 constexpr UINT WM_CHATTER_TRAY = WM_APP + 0x101;   // tray icon notifications
 constexpr UINT WM_CHATTER_TASKBAR_CREATED = WM_APP + 0x102;
 constexpr UINT WM_CHATTER_GAMEPAD_TRIGGER = WM_APP + 0x103;  // wParam = HotkeyKind

@@ -58,6 +58,7 @@ std::wstring_view CommunityPreview::Row::Text(const QuickChatWheel& wheel) const
 
 void CommunityPreview::SelectWheel(const Profile& profile, size_t index) {
   wheel_ = index;
+  selected_ = 0;
   page_ = L"Wheel " + std::to_wstring(index + 1) + L" of " + std::to_wstring(profile.wheels.size());
   width_ = 0;
   rows_.clear();
@@ -117,26 +118,43 @@ void CommunityPreview::Layout(Context& ui, const QuickChatWheel& wheel, float wi
   ui.ScrollTo(kMessages, anchor);
 }
 
+void CommunityPreview::Jump(Context& ui, size_t sector) {
+  selected_ = sector;
+  ui.ScrollTo(kMessages, slotTops_[sector]);
+}
+
 size_t CommunityPreview::DrawMessages(Context& ui, Rect view, const QuickChatWheel& wheel) {
   const float width = view.w - kGutter - 12;
   if (width != width_) Layout(ui, wheel, width);
+  for (size_t i = 0; i < wheel.slots.size(); ++i) {
+    const auto key = static_cast<uint32_t>(i + 1);
+    if (ui.ConsumeKey('0' + key) || ui.ConsumeKey(VK_NUMPAD0 + key)) Jump(ui, i);
+  }
+  if (ui.ConsumeKey(VK_DOWN)) Jump(ui, (selected_ + 1) % wheel.slots.size());
+  if (ui.ConsumeKey(VK_UP)) Jump(ui, (selected_ + wheel.slots.size() - 1) % wheel.slots.size());
+  if (ui.ConsumeKey(VK_PRIOR)) ui.ScrollTo(kMessages, scroll_ - view.h + 24);
+  if (ui.ConsumeKey(VK_NEXT)) ui.ScrollTo(kMessages, scroll_ + view.h - 24);
   scroll_ = ui.BeginScroll(kMessages, view, contentHeight_);
   const auto& in = ui.input();
-  const bool inside = in.mouseInside && view.contains(in.mouseX, in.mouseY);
+  const bool inside = ui.interactive() && in.mouseInside && view.contains(in.mouseX, in.mouseY);
   size_t hovered = kWheelNone;
   for (const auto& row : rows_) {
     Rect line{view.x + kGutter, view.y + row.top - scroll_, width, row.height};
     if (line.bottom() <= view.y) continue;
     if (line.y >= view.bottom() + 9) break;
-    if (inside && in.mouseY >= line.y && in.mouseY < line.bottom()) hovered = row.sector;
+    if (inside && in.mouseY >= line.y && in.mouseY < line.bottom()) {
+      hovered = row.sector;
+      if (in.leftPressed && in.mouseX < line.right()) selected_ = row.sector;
+    }
     const auto& slot = wheel.slots[row.sector];
     const auto channel = theme::ChannelColor(slot.channel);
     auto color = theme::kTextDim;
     switch (row.kind) {
       case Row::Kind::Name:
         if (row.sector) ui.HLine(view.x, line.right(), line.y - 8);
-        ui.Badge({view.x, line.y + 1, 24, 19}, std::to_wstring(row.sector + 1),
-                 WithAlpha(channel, 0.14f), channel);
+        ui.Badge({view.x, line.y + 1, 24, 20}, std::to_wstring(row.sector + 1),
+                 selected_ == row.sector ? theme::kAccent : WithAlpha(channel, 0.14f),
+                 selected_ == row.sector ? theme::kTextOnAccent : channel);
         color = theme::kText;
         break;
       case Row::Kind::Channel: color = slot.enabled ? channel : theme::kWarning; break;
@@ -154,14 +172,16 @@ size_t CommunityPreview::DrawMessages(Context& ui, Rect view, const QuickChatWhe
 }
 
 void CommunityPreview::DrawWheel(Context& ui, Rect area, const QuickChatWheel& wheel, size_t hovered) {
-  const bool hint = !wheel.slots.empty() && area.h >= area.w + 24;
-  const float extent = std::min(area.w, area.h) - 4;
-  const auto g = ComputeWheelGeometry({area.x + 2, area.cy() - extent / 2 - (hint ? 12 : 0), extent, extent});
+  const auto g = ComputeWheelGeometry({area.x + 3, area.y + 3, area.w - 6, area.h - 6});
   const auto& in = ui.input();
-  if (in.mouseInside && area.contains(in.mouseX, in.mouseY)) {
+  if (ui.interactive() && in.mouseInside && area.contains(in.mouseX, in.mouseY)) {
     const int sector = SectorAtPoint(g, in.mouseX, in.mouseY);
-    if (sector >= 0) hovered = static_cast<size_t>(sector);
+    if (sector >= 0 && static_cast<size_t>(sector) < wheel.slots.size()) {
+      hovered = static_cast<size_t>(sector);
+      if (in.leftPressed) Jump(ui, hovered);
+    }
   }
+  if (hovered == kWheelNone) hovered = selected_;
   WheelArt::Sectors sectors{};
   for (size_t i = 0; i < wheel.slots.size(); ++i) {
     const auto& slot = wheel.slots[i];
@@ -172,20 +192,18 @@ void CommunityPreview::DrawWheel(Context& ui, Rect area, const QuickChatWheel& w
     const auto& slot = wheel.slots[i];
     const auto cell = SectorCardBox(g, static_cast<int>(i));
     const bool showName = cell.w >= 66;
-    Rect label = Rect{cell.x, cell.y, cell.w, cell.h}.centeredV(showName ? 40.0f : 28.0f);
-    if (ui.Button(Id2("community.preview.sector", i), label, L"",
-                  {.variant = ButtonVariant::Ghost, .tooltip = slot.name.c_str()}))
-      ui.ScrollTo(kMessages, slotTops_[i]);
+    Rect label = Rect{cell.x, cell.y, cell.w, cell.h}.centeredV(40);
+    const Id id = Id2("community.preview.sector", i);
+    if (ui.Button(id, label, L"", {.variant = ButtonVariant::Ghost, .tooltip = slot.name.c_str()}))
+      Jump(ui, i);
     ui.Text(label.CutTop(showName ? 20.0f : label.h), std::to_wstring(i + 1),
-            {FontRole::BodyStrong, slot.enabled ? theme::ChannelColor(slot.channel) : theme::kTextMuted, Align::Center});
+            {FontRole::BodyStrong, slot.enabled ? theme::ChannelColor(slot.channel) : theme::kTextDim, Align::Center});
     if (showName) ui.Text(label, slot.name, {FontRole::Small, theme::kTextDim, Align::Center});
   }
   const float half = g.hubRadius * 0.9f;
   Rect hub{g.cx - half, g.cy - 20, 2 * half, 40};
   ui.Text(hub.CutTop(22), messageCount_, {FontRole::Heading, theme::kText, Align::Center});
   ui.Text(hub, messageCount_ == L"1" ? L"message" : L"messages", {FontRole::Small, theme::kTextDim, Align::Center});
-  if (hint) ui.Text({area.x, g.cy + g.outerRadius + 4, area.w, 20}, L"Select a number to jump",
-                    {FontRole::Small, theme::kTextDim, Align::Center});
 }
 
 void CommunityPreview::DrawPack(Context& ui, Rect area, const Profile& profile) {
@@ -195,22 +213,25 @@ void CommunityPreview::DrawPack(Context& ui, Rect area, const Profile& profile) 
     return;
   }
   ui.PushClip(area);
-  Rect header = area.CutTop(30);
-  Rect next = header.CutRight(30);
-  Rect page = header.CutRight(116);
-  Rect back = header.CutRight(30);
+  Rect header = area.CutTop(40);
+  Rect next = header.CutRight(40);
+  Rect page = header.CutRight(124);
+  Rect back = header.CutRight(40);
   size_t index = wheel_;
   if (ui.IconButton(Hash("community.preview.previous"), back, icon::kLeft,
-                    {.variant = ButtonVariant::Ghost, .enabled = index > 0, .tooltip = L"Previous wheel"})) --index;
+                    {.enabled = index > 0, .tooltip = L"Previous wheel (Left arrow)"}) ||
+      (index > 0 && ui.ConsumeKey(VK_LEFT))) --index;
   if (ui.IconButton(Hash("community.preview.next"), next, icon::kRight,
-                    {.variant = ButtonVariant::Ghost, .enabled = index + 1 < profile.wheels.size(), .tooltip = L"Next wheel"})) ++index;
+                    {.enabled = index + 1 < profile.wheels.size(), .tooltip = L"Next wheel (Right arrow)"}) ||
+      (index + 1 < profile.wheels.size() && ui.ConsumeKey(VK_RIGHT))) ++index;
   if (page_.empty() || index != wheel_) SelectWheel(profile, index);
   const auto& wheel = profile.wheels[wheel_];
-  ui.Text(header, wheel.name, {FontRole::Heading, theme::kText});
+  ui.Text(header.CutLeft(header.w * 0.5f), wheel.name, {FontRole::Heading, theme::kText});
+  ui.Text(header, L"Pick a slice or press its number", {FontRole::Body, theme::kTextDim, Align::Center});
   ui.Text(page, page_, {FontRole::BodyStrong, theme::kTextDim, Align::Center});
   area.CutTop(10);
-  Rect diagram = area.CutLeft(std::min(std::floor(area.w * 0.42f), area.h));
-  area.CutLeft(16);
+  Rect diagram = area.CutLeft(std::min(std::floor(area.w * 0.49f), area.h));
+  area.CutLeft(20);
   size_t hovered = kWheelNone;
   if (wheel.slots.empty()) ui.EmptyState(area, icon::kChat, L"No slots on this wheel", L"");
   else hovered = DrawMessages(ui, area, wheel);
@@ -219,22 +240,66 @@ void CommunityPreview::DrawPack(Context& ui, Rect area, const Profile& profile) 
 }
 
 void CommunityPreview::DrawSkin(Context& ui, Rect area, const ControllerTexture& image) {
-  static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
-  Rect bar = area.CutTop(30);
-  ui.Segmented(Hash("community.preview.style"), bar.CutLeft(204), &style_, styles);
-  if (image.pixels)
-    ui.Text(bar, std::to_wstring(image.width) + L" × " + std::to_wstring(image.height) + L" px  ·  PNG",
-            {FontRole::Small, theme::kTextDim, Align::Right});
-  area.CutTop(8);
-  DrawSkin(ui, area, image, style_);
+  static const std::vector<std::wstring> styles{L"Full PNG", L"Xbox", L"PlayStation"};
+  Rect bar = area.CutTop(40);
+  if (ui.Segmented(Hash("community.preview.style"), bar.CutLeft(306), &view_, styles)) zoom_ = 100;
+  bar.CutLeft(12);
+  DrawImage(ui, area, bar, image, view_ - 1);
 }
 
 void CommunityPreview::DrawSkin(Context& ui, Rect area, const ControllerTexture& image, int style) {
+  static const std::vector<std::wstring> modes{L"Controller", L"Full PNG"};
+  Rect bar = area.CutTop(40);
+  if (ui.Segmented(Hash("community.preview.mode"), bar.CutLeft(220), &view_, modes)) zoom_ = 100;
+  bar.CutLeft(12);
+  DrawImage(ui, area, bar, image, view_ == 0 ? style : -1);
+}
+
+void CommunityPreview::DrawImage(Context& ui, Rect area, Rect bar, const ControllerTexture& image, int style) {
+  area.CutTop(8);
   if (area.empty()) return;
+  Rect reset = bar.CutRight(72);
+  bar.CutRight(8);
+  Rect slider = bar.CutRight(180);
+  if (zoom_ > 100) ui.Text(bar, L"Drag or use arrow keys", {FontRole::Small, theme::kTextDim});
+  else ui.Text(bar, std::to_wstring(image.width) + L" × " + std::to_wstring(image.height) + L" px",
+               {FontRole::Body, theme::kTextDim});
+  ui.Slider(Hash("community.preview.zoom"), slider, &zoom_, 100, 220, L"%");
+  if (ui.Button(Hash("community.preview.fit"), reset, L"Fit", {.enabled = zoom_ != 100, .tooltip = L"Reset zoom (0)"}) ||
+      ui.ConsumeKey('0')) zoom_ = 100;
   ui.Panel(area);
   ui.PushClip(area);
-  if (!image.pixels || !ui.ControllerPreview(skin_, area.inset(12), style, image))
-    ui.EmptyState(area, icon::kWarning, L"Skin preview unavailable", L"");
+  const auto& in = ui.input();
+  if (zoom_ == 100 || !ui.interactive() || !in.leftDown) dragging_ = false;
+  if (zoom_ > 100 && ui.interactive()) {
+    if (in.leftPressed && in.mouseInside && area.contains(in.mouseX, in.mouseY)) {
+      grabX_ = in.mouseX - panX_;
+      grabY_ = in.mouseY - panY_;
+      dragging_ = true;
+    }
+    if (dragging_) {
+      panX_ = in.mouseX - grabX_;
+      panY_ = in.mouseY - grabY_;
+    }
+    if (ui.ConsumeKey(VK_LEFT)) panX_ += 32;
+    if (ui.ConsumeKey(VK_RIGHT)) panX_ -= 32;
+    if (ui.ConsumeKey(VK_UP)) panY_ += 32;
+    if (ui.ConsumeKey(VK_DOWN)) panY_ -= 32;
+  }
+  bool painted = false;
+  if (image.pixels) {
+    const float w = style < 0 ? static_cast<float>(image.width) : 460.f;
+    const float h = style < 0 ? static_cast<float>(image.height) : 300.f;
+    const Rect canvas = area.inset(10);
+    const float scale = std::min(canvas.w / w, canvas.h / h) * (zoom_ / 100.f);
+    const float dx = std::max(0.f, (w * scale - canvas.w) / 2);
+    const float dy = std::max(0.f, (h * scale - canvas.h) / 2);
+    panX_ = std::clamp(panX_, -dx, dx);
+    panY_ = std::clamp(panY_, -dy, dy);
+    const Rect target{canvas.cx() - w * scale / 2 + panX_, canvas.cy() - h * scale / 2 + panY_, w * scale, h * scale};
+    painted = style < 0 ? ui.ImagePreview(fullImage_, target, image) : ui.ControllerPreview(skin_, target, style, image);
+  }
+  if (!painted) ui.EmptyState(area, icon::kWarning, L"Skin preview unavailable", L"");
   ui.PopClip();
 }
 

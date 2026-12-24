@@ -11,6 +11,8 @@ namespace chatter::ui {
 
 struct ControllerTexture;
 
+enum class SkinPart { Shell, Fade, Trim, Buttons, Sticks, Shoulders, Center, Lights, Live, Selected, Count };
+
 // Where an animated effect is in its cycle. While `moving` is false it holds a still frame.
 struct SkinMotion {
   SkinEffect effect = SkinEffect::None;
@@ -36,6 +38,8 @@ class ControllerArt {
   // True until the rings from recent presses have been painted away.
   bool Rippling(double seconds) const;
   static uint32_t HitTest(D2D1_RECT_F bounds, int style, float x, float y);
+  // Call after Draw. Uses the same paths, crop and control layout as the live artwork.
+  SkinPart HighlightPart(D2D1_RECT_F bounds, int style, float x, float y, D2D1_COLOR_F accent);
 
  private:
   struct Resources;

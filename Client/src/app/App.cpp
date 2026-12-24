@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "app/Messages.h"
 
 #include <shellapi.h>
 #include <algorithm>
@@ -69,7 +70,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
       DWORD processId = 0;
       GetWindowThreadProcessId(existing, &processId);
       AllowSetForegroundWindow(processId);
-      PostMessageW(existing, WM_APP + 0x110, 0, 0);
+      PostMessageW(existing, WM_CHATTER_ACTIVATE, 0, 0);
     } else {
       MessageBoxW(nullptr, L"Bindly is already starting. Open it from the notification area.",
                   kAppName, MB_OK | MB_ICONINFORMATION);
@@ -190,7 +191,7 @@ void App::RebindHotkeys() {
   if (s.enableRadialMenu && s.radialHotkey.valid())
     requests.push_back({HotkeyKind::RadialMenu, s.radialHotkey});
   hotkeys_.SetBindings(std::move(requests));
-  if (s.mappingsEnabled && !chat_.testMode()) {
+  if (s.mappingsEnabled && !chat_.testMode() && !window_->onboardingOpen()) {
     hotkeys_.SetButtonMappings(s.buttonMap, [this]() -> HWND {
       if (quitting_ || chat_.testMode() || (radialWindow_ && radialWindow_->IsOpen()) ||
           window_->bindingsSuspended() || chat_.Status().busy) return nullptr;
@@ -205,7 +206,8 @@ void App::RebindHotkeys() {
   }
   if (!bindingIssue_.empty() && bindingIssue_ != previous) {
     LogError(L"hotkey", L"%s", bindingIssue_.c_str());
-    if (!window_->onboardingOpen()) window_->Toast(bindingIssue_, ui::ToastKind::Error);
+    if (!window_->onboardingOpen() && window_->currentPage() != ui::PageId::Dashboard)
+      window_->Toast(L"A shortcut is unavailable. Check Chat & controls in Settings.", ui::ToastKind::Warning);
   }
   window_->RefreshTrayTooltip();
   window_->RequestRepaint();
@@ -284,18 +286,14 @@ void App::SwitchProfile(bool next) {
   if (target == current && profiles.size() == 1) return;
   chat_.CancelCurrent(false);
   config_.SetActiveProfile(profiles[target].id);
-  config_.MarkDirty();
-  RebindHotkeys();
   if (window_) {
-    window_->ObserveUsage();
+    window_->ConfigChanged(true);
     window_->Toast(L"Profile: " + profiles[target].name, ui::ToastKind::Info);
-    window_->RefreshTrayTooltip();
-    window_->RequestRepaint();
   }
 }
 
 void App::OpenRadialMenu(bool preview) {
-  if (quitting_) return;
+  if (quitting_ || window_->onboardingOpen()) return;
   if (!preview && !config_.settings().enableRadialMenu) return;
   if (!radialWindow_) return;
   hotkeys_.ReleaseMappings();

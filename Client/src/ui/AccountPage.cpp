@@ -96,7 +96,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
     ui.Text(inner.CutTop(24.0f), L"Profile storage", {FontRole::BodyStrong, theme::kText});
     ui.Text(inner.CutTop(42.0f),
-            L"Your profiles are stored on this device. Use Profiles to export or share them.",
+            L"Your profiles stay on this device. Go to My wheels → Profiles to export or share them.",
             {FontRole::Small, theme::kTextDim, Align::Left, true, true});
     inner.CutTop(14.0f);
 
@@ -137,7 +137,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     Rect inner = card.inset(24.0f);
     ui.Text(inner.CutTop(34.0f), L"Verify your email", {FontRole::Heading, theme::kText});
     ui.Text(inner.CutTop(58.0f),
-            L"Open the verification message from Bindly/Supabase. Once the link confirms your address, return here and sign in.",
+            L"Open the link in your verification email, then return here and sign in.",
             {FontRole::Body, theme::kTextDim, Align::Left, true, true});
     inner.CutTop(8.0f);
     ui.Text(inner.CutTop(22.0f), L"Email", {FontRole::Caption, theme::kTextMuted});
@@ -162,7 +162,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
       const auto address = auth.pendingEmail.empty() ? email_ : auth.pendingEmail;
       if (!ctx.auth.ResendVerification(address)) localError_ = L"Enter a valid email address first.";
     }
-    if (ui.Button(Hash("account.verify.back"), back, L"Back to Sign In", Ghost(ready))) {
+    if (ui.Button(Hash("account.verify.back"), back, L"Back to sign in", Ghost(ready)) || ui.ConsumeKey(VK_ESCAPE)) {
       mode_ = Mode::SignIn;
       localError_.clear();
       // The auth manager deliberately stays VerificationPending so the pending email is not
@@ -193,7 +193,7 @@ void AccountPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
     Rect buttons = form.CutTop(38.0f);
     Rect back = buttons.CutLeft(110.0f);
     buttons.CutLeft(10.0f);
-    if (ui.Button(Hash("account.forgot.back"), back, L"Back", Ghost(!auth.busy))) {
+    if (ui.Button(Hash("account.forgot.back"), back, L"Back", Ghost(!auth.busy)) || ui.ConsumeKey(VK_ESCAPE)) {
       mode_ = Mode::SignIn;
       localError_.clear();
     }

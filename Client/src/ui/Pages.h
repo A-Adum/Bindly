@@ -19,42 +19,71 @@ namespace chatter::ui {
 class DashboardPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+
+ private:
+  bool activity_ = false;
+  size_t wheel_ = 0;
+  std::wstring profileId_;
 };
 
 class QuickChatsPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
   void OpenEditor(uint32_t slotId);
-  bool modalOpen() const { return confirmDelete_ != 0 || wheelModal_ != WheelModal::None; }
-  // Identifies the sub-view on screen, so switching between them animates.
+  bool modalOpen() const { return modal_ != Modal::None || menu_ != Menu::None; }
   uint64_t view() const { return uint64_t{editing_} << 1 | (listView_ ? 1 : 0); }
 
  private:
+  enum class Menu { None, NewWheel, Manage, Advanced, Slot };
+  enum class Modal { None, Rename, Delete, CopyToProfile, SaveTemplate, ReplaceTemplate, ImportTemplate,
+                     RemoveSlot, ReplaceSlot, RemoveVariant, RemoveRule, RemoveRuleVariant, Preview, Shortcuts };
+  void DrawWheel(Context& ui, Rect area, PageContext& ctx);
+  void DrawPanel(Context& ui, Rect area, PageContext& ctx);
+  void DrawList(Context& ui, Rect area, PageContext& ctx);
   void DrawEditor(Context& ui, const Rect& body, PageContext& ctx);
-  // The visual wheel: click a sector to edit it, drag to move or swap.
-  void DrawWheel(Context& ui, const Rect& box, PageContext& ctx);
+  void OpenMenu(Context& ui, Menu menu, const Rect& anchor);
+  void DrawMenu(Context& ui, const Rect& body, PageContext& ctx);
+  void OpenModal(Context& ui, Modal modal, PageContext& ctx);
+  void DrawModal(Context& ui, const Rect& body, PageContext& ctx);
+  void Select(Context& ui, WheelSelection selection);
+  void Advanced(Context& ui, PageContext& ctx);
+  void Copy(Context& ui, PageContext& ctx);
+  void Paste(Context& ui, PageContext& ctx, bool confirmed = false);
+  void Duplicate(Context& ui, PageContext& ctx);
+  void AddWheel(Context& ui, PageContext& ctx, size_t index);
+  QuickChatSlot* EnsureSector(PageContext& ctx, size_t sector);
+  void Prepare(PageContext& ctx, Id text = 0, const Profile* destination = nullptr);
+  void Changed(PageContext& ctx, Id text = 0);
+  bool HistoryControls(Context& ui, Rect& bar, PageContext& ctx);
+  bool TextField(Context& ui, PageContext& ctx, Id id, Rect box, std::wstring& text,
+                 const TextBoxOpts& opts);
 
-  enum class WheelModal { None, Rename, Delete, CopyToProfile, SaveTemplate, ImportTemplate };
-
-  float        editorHeight_ = 0;
-  uint32_t     editing_ = 0;         // slot id, 0 = list view
-  uint32_t     confirmDelete_ = 0;
-  std::wstring filter_;
-  std::wstring editingProfile_;
-  int          targetMoveProfile_ = 0;
-  int          targetMoveWheel_ = 0;
-  // Wheel editor view state. Which page is on screen is view state, not config: it must
-  // not follow the user into the next session or across profiles.
-  size_t           visibleWheel_ = 0;
+  std::wstring profileId_;
+  uint64_t revision_ = 0;
+  WheelSelection selection_;
+  WheelHistory history_;
+  Id textGroup_ = 0;
   WheelEditorState drag_;
-  int              hoverSector_ = kWheelNoSector;
-  bool             listView_ = false;   // fall back to the flat list
-  WheelModal       wheelModal_ = WheelModal::None;
-  size_t           wheelModalTarget_ = kWheelNone;
-  std::wstring     wheelNameBuffer_;
-  std::wstring     wheelModalError_;
-  int              copyTargetProfile_ = 0;
-  int              templateChoice_ = 0;
+  QuickChatSlot clipboard_;
+  MessagePreview preview_;
+  uint32_t open_ = 0;
+  uint32_t editing_ = 0;
+  float editorHeight_ = 0;
+  int targetMoveProfile_ = 0;
+  int targetMoveWheel_ = 0;
+  std::wstring filter_;
+  bool listView_ = false;
+  Menu menu_ = Menu::None;
+  Rect menuAnchor_;
+  Modal modal_ = Modal::None;
+  size_t ruleIndex_ = 0;
+  size_t ruleVersion_ = 0;
+  std::wstring wheelNameBuffer_;
+  std::wstring wheelModalError_;
+  std::vector<std::wstring> wheelNames_;
+  std::vector<std::wstring> templates_;
+  int copyTargetProfile_ = 0;
+  int templateChoice_ = 0;
 };
 
 class ProfilesPage {
@@ -63,7 +92,7 @@ class ProfilesPage {
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
-  enum class Modal { None, Create, Rename, Delete, Import, Export };
+  enum class Modal { None, Create, Rename, Delete, Import, Export, ResetControls };
   Modal        modal_ = Modal::None;
   std::wstring nameBuffer_;
   std::wstring targetId_;
@@ -71,6 +100,13 @@ class ProfilesPage {
   std::wstring path_;
   // Which profile's radial overrides are expanded. View state only.
   std::wstring radialEditId_;
+  bool favoritesOnly_ = false;
+  Profile deleted_;
+  size_t deletedIndex_ = 0;
+  bool deletedFavorite_ = false;
+  bool deletedActive_ = false;
+  uint64_t deletionRevision_ = 0;
+  std::vector<int64_t> deletedPacks_;
 };
 
 
@@ -96,38 +132,64 @@ void DrawWheelControl(Context& ui, Rect control, PageContext& ctx, Id id, uint32
 
 class SettingsPage {
  public:
-  void DrawSearch(Context& ui, Rect bar);
-  bool modalOpen() const { return confirmReset_; }
+  void FocusSearch(Context& ui);
+  void OpenControls(Context& ui);
+  void OpenTroubleshooting(Context& ui);
+  void OpenUpdates(Context& ui);
+  bool modalOpen() const;
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
 
  private:
+  void Show(Context& ui, int section, std::wstring_view query = {});
   std::wstring query_;
   float contentHeight_ = 0;
-  bool confirmReset_ = false;
-  bool showAdvancedTiming_ = false;
-  bool showRadialAdvanced_ = false;
+  int section_ = 0;
+  int resetSection_ = -1;
 };
 
-// Live controller monitor, overlay placement and optional deadzone calibration.
 class CalibrationPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
-  // True while the page needs a repaint timer (live values / running calibration).
-  bool NeedsAnimation() const { return live_; }
+  bool DrawTabs(Context& ui, Rect& area, PageContext& ctx, bool mapping);
+  void OpenTab(ControllerTab tab);
+  void OnLeave();
+  bool NeedsAnimation() const { return true; }  // Live inputs on every tab.
+  bool modalOpen() const { return dialog_ != Dialog::None; }
 
  private:
+  enum class Dialog { None, Gallery, Save, Duplicate, Rename, Remove, Artwork, RemoveArtwork };
+  struct Change {
+    ControllerSkin skin;
+    SkinPart part;
+  };
+  struct History {
+    std::vector<Change> undo, redo;
+    ControllerSkin last;
+    bool dragging = false;
+  };
   void DrawSkins(Context& ui, Rect area, PageContext& ctx);
-  size_t skinPart_ = 0;
-  std::wstring skinHex_;
+  void DrawSkinDialog(Context& ui, PageContext& ctx);
+  void DrawGallery(Context& ui, PageContext& ctx);
+  void DrawCalibration(Context& ui, Rect area, PageContext& ctx, const ControllerDiagnostics& diag);
+  void ApplySkin(PageContext& ctx, const ControllerSkin& next, bool dragging = false);
+  void CloseDialog(Context& ui);
+  ControllerTab tab_ = ControllerTab::Appearance;
+  Dialog dialog_ = Dialog::None;
+  History history_[2];
+  SkinPart part_ = SkinPart::Shell;
+  bool colorValues_ = false;
+  std::wstring skinHex_, channels_[3], skinName_;
+  size_t savedIndex_ = 0;
+  std::vector<ControllerArt> thumbnails_;
   DeadzoneCalibrator calibrator_;
-  bool               live_ = true;      // sample the controller every repaint
-  bool               applied_ = false;  // recommendation accepted, show confirmation
-  bool               useLeftStickView_ = false;
+  GamepadDeviceId calibrationDevice_ = kNoDevice;
+  RadialStick calibrationStick_ = RadialStick::Right;
+  bool applied_ = false;
 };
 
 class MappingPage {
  public:
-  void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  void Draw(Context& ui, const Rect& body, PageContext& ctx, CalibrationPage& controller);
 
  private:
   size_t selected_ = 0;
@@ -137,11 +199,27 @@ class MappingPage {
 class TestPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  // The setup wizard supplies a controller selection. Only callers decide what a click does.
+  static uint32_t DrawWheel(Context& ui, const Rect& box, const QuickChatWheel& wheel,
+                            Id widgetId, int selected = -1, bool editing = false);
+  static const QuickChatWheel& PickWheel(Context& ui, Rect bar, const Profile& profile,
+                                         size_t& index, Id widgetId);
+
+ private:
+  bool advanced_ = false;
+  bool list_ = false;
+  size_t wheel_ = 0;
+  std::wstring profileId_;
 };
 
 class AboutPage {
  public:
+  bool modalOpen() const { return !pendingImport_.empty(); }
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  static void DrawUpdateRow(Context& ui, Rect area, PageContext& ctx, const net::UpdateInfo& update);
+
+ private:
+  std::wstring pendingImport_;
 };
 
 }  // namespace chatter::ui

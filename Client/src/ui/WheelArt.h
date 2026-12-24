@@ -8,6 +8,19 @@
 
 namespace chatter::ui {
 
+// Editors follow the app theme. The game overlay supplies its own colors.
+struct WheelPaint {
+  D2D1_COLOR_F rim = theme::kInput;
+  D2D1_COLOR_F rimEdge = theme::kBorderStrong;
+  D2D1_COLOR_F center = theme::kBackground;
+  D2D1_COLOR_F border = theme::kBorder;
+  D2D1_COLOR_F slice = theme::kCardHover;
+  D2D1_COLOR_F disabled = theme::kSurface;
+  D2D1_COLOR_F selected = theme::kAccentFill;
+  D2D1_COLOR_F highlight = theme::kAccent;
+  D2D1_COLOR_F warning = theme::kWarning;
+};
+
 // The editor and the overlay use different D2D devices. Each keeps one sector path,
 // rotated around the origin, and one brush for the lifetime of its render target.
 class WheelArt {
@@ -22,8 +35,9 @@ class WheelArt {
   };
   using Sectors = std::array<Sector, kRadialSectorCount>;
 
-  bool Draw(ID2D1RenderTarget* rt, float cx, float cy, float radius, const Sectors& sectors) {
-    if (!brush_ && FAILED(rt->CreateSolidColorBrush(theme::kBackground, brush_.put()))) return false;
+  bool Draw(ID2D1RenderTarget* rt, float cx, float cy, float radius, const Sectors& sectors,
+            const WheelPaint& paint = {}) {
+    if (!brush_ && FAILED(rt->CreateSolidColorBrush(paint.center, brush_.put()))) return false;
     if (!path_ && !BuildPath(rt)) return false;
     D2D1_MATRIX_3X2_F saved;
     rt->GetTransform(&saved);
@@ -31,11 +45,11 @@ class WheelArt {
                            D2D1::Matrix3x2F::Translation(cx, cy) * saved;
     rt->SetTransform(placement);
     auto disc = D2D1::Ellipse(D2D1::Point2F(), 240, 240);
-    rt->FillEllipse(disc, Brush(theme::kInput));
-    rt->DrawEllipse(disc, Brush(theme::kBorderStrong));
+    rt->FillEllipse(disc, Brush(paint.rim));
+    rt->DrawEllipse(disc, Brush(paint.rimEdge));
     disc.radiusX = disc.radiusY = 100;
-    rt->FillEllipse(disc, Brush(theme::kBackground));
-    rt->DrawEllipse(disc, Brush(theme::kBorder));
+    rt->FillEllipse(disc, Brush(paint.center));
+    rt->DrawEllipse(disc, Brush(paint.border));
     // Lit sectors go last so their heavier outline and pulse sit above the neighbours.
     for (size_t n = 0; n < 2 * sectors.size(); ++n) {
       const size_t i = n % sectors.size();
@@ -44,10 +58,9 @@ class WheelArt {
       const float grow = 1.0f + 0.035f * sector.flash;
       rt->SetTransform(D2D1::Matrix3x2F::Scale(grow, grow) *
                        D2D1::Matrix3x2F::Rotation(45.0f * i) * placement);
-      const auto base = sector.available ? theme::kCardHover :
-                        sector.occupied ? theme::kSurface : theme::kBackground;
-      const auto fill = Mix(Mix(base, theme::kAccentFill, sector.glow), theme::kAccent, 0.75f * sector.flash);
-      const auto edge = sector.cooling ? theme::kWarning : Mix(theme::kBorder, theme::kAccent, sector.glow);
+      const auto base = sector.available ? paint.slice : sector.occupied ? paint.disabled : paint.center;
+      const auto fill = Mix(Mix(base, paint.selected, sector.glow), paint.highlight, 0.75f * sector.flash);
+      const auto edge = sector.cooling ? paint.warning : Mix(paint.border, paint.highlight, sector.glow);
       rt->FillGeometry(path_.get(), Brush(fill));
       rt->DrawGeometry(path_.get(), Brush(edge), 1.0f + 1.5f * sector.glow);
       if (sector.glow > 0) {

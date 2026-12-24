@@ -2,6 +2,7 @@
 
 #include <iterator>
 #include <cstdint>
+#include <string>
 
 namespace chatter {
 
@@ -43,6 +44,7 @@ struct ControllerSkin {
   ControllerColors custom = kXboxColors;
   SkinEffect effect = SkinEffect::None;
   int effectSpeed = 1;  // index into kSkinEffectRates
+  bool operator==(const ControllerSkin&) const = default;
 
   const ControllerColors& Colors(int style) const {
     if (preset == -1) return custom;
@@ -50,6 +52,15 @@ struct ControllerSkin {
       return kControllerFinishes[preset - 1].colors;
     return style == 1 ? kPlayStationColors : kXboxColors;
   }
+};
+
+// Named copies are independent of the working palette and the style's local PNG.
+inline constexpr size_t kMaxControllerSkins = 32;
+inline constexpr size_t kMaxSkinName = 40;
+inline constexpr size_t kSkinSwatchCount = 6;
+struct SavedControllerSkin {
+  std::wstring name;
+  ControllerSkin skin;
 };
 
 }  // namespace chatter
