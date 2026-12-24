@@ -18,7 +18,7 @@ Build a quick chat wheel with your own lines. Hold a controller button, point th
 
 ## First game
 
-1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.5.1 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
+1. On Windows 10 or 11 x64, get **`Chatter.exe`** from [Bindly releases](https://github.com/A-Adum/Bindly/releases). **1.6.0 is unsigned.** Check the [checksum](RELEASE.md#install-or-update). If you require a verified publisher, wait for a signed release or try the [browser demo](https://bindly.org/#demo).
 2. Hold the left stick button (**LS / L3**) to open the wheel. Pick a different button in first-run setup or Settings if you already use it in-game.
 3. Match your Rocket League chat keys. The defaults are <kbd>T</kbd> for all, <kbd>Y</kbd> for team, and <kbd>U</kbd> for party.
 4. Rehearse in **Test mode** without typing into the game. Turn it off before playing.
@@ -49,7 +49,7 @@ Only **Publish** needs a bindly.org email code. Check the entire active profile 
 
 Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 
-Settings and profiles are local. Updates query GitHub. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
+Settings and profiles are local. Update checks query GitHub. A new version downloads only when you select **Update**. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Live stats & privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
 **Share usage analytics** defaults on starting in 1.2.1, including upgrades. Turn it off in Settings → Diagnostics & backup to stop future reports. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days and exclude chat text, keystrokes, account details and persistent device IDs. Starting in 1.5.1, active installs are counted from first-report-of-the-day, week and month flags, not an ID.
 

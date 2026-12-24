@@ -1,16 +1,15 @@
-# Bindly 1.5.1 for Windows x64
+# Bindly 1.6.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **Fixed chats with Caps Lock on:** Chat opened but nothing was typed. Messages now type normally and keep their capitalization.
-- **Animated controller skins:** In Controller, choose **RGB**, **Breathe**, **Sweep**, **Aurora**, **Sparkle**, **Embers** or **Ripple**, then a speed. Effects work with every preset, custom colors and imported skins. Turn off **Animation effects** in Windows to keep them still.
-- **3D controller:** The overlay’s shell, buttons and sticks look raised, and move when pressed.
-- **Team detection:** Live chats no longer mistake a match you are playing for spectating when the game reports car data.
+- **Update from inside Bindly:** When a new version is out, a red **Update** button appears in the sidebar. One click downloads it, checks it against GitHub's published checksum, and restarts Bindly. Your settings stay.
+- **Safe if something goes wrong:** A damaged or incomplete download is never installed, and your current version keeps working.
+- **Won't interrupt a game:** Bindly finishes any chat in progress first, and stays in the notification area if Rocket League is in front.
 
-Rank roasts, live stats and new opponent targets arrived in [1.5.0](https://github.com/A-Adum/Bindly/releases/tag/v1.5.0). They need Rocket League’s [Stats API](https://www.rocketleague.com/developer/stats-api) with `PacketSendRate=5` and TCP `Port=49123`, set before starting the game.
+**Install this version by hand one last time.** Versions before 1.6.0 don't have the button.
 
 ## Privacy
 
@@ -18,12 +17,14 @@ With the Stats API enabled, Bindly looks up opponents’ public player IDs throu
 
 **Usage analytics are on by default.** Turn off **Settings → Diagnostics & backup → Share usage analytics** to stop future reports. Your existing choice is preserved when updating.
 
-Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. **New in 1.5.1:** a report also says whether it is the first from your PC that day, week or month, so active installs can be counted without an ID. Only the date of the last counted report is saved, on your PC. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
+Reports include session duration, app version, feature usage, configuration counts and chat outcomes by channel. They exclude chat text, keystrokes, names, account details and persistent device IDs. A report also says whether it is the first from your PC that day, week or month, so active installs can be counted without an ID. Only the date of the last counted report is saved, on your PC. [Session statistics](https://bindly.org/docs/safety.html#usage-analytics) expire within 90 days.
 
 ## Install or update
 
 Download **Chatter.exe** and **Chatter.exe.sha256** from this release. In PowerShell, run `Get-FileHash .\Chatter.exe -Algorithm SHA256` and compare the hash with the checksum file. Do not run the file if the hashes differ.
 
-Exit any running copy from the notification area before replacing the executable. No installer or administrator access is needed. Settings remain in `%APPDATA%\Chatter`; export a backup before upgrading. Rehearse in Test mode before playing.
+**From 1.6.0 on,** select **Update** in the sidebar, or **Settings → Updates & welcome tour → Update now**. Bindly must be in a folder you can write to.
+
+**From an older version,** exit any running copy from the notification area before replacing the executable. No installer or administrator access is needed. Settings remain in `%APPDATA%\Chatter`; export a backup before upgrading. Rehearse in Test mode before playing.
 
 Bindly is independent of Epic Games and Psyonix. Check [Rocket League’s third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983) and any tournament restrictions before use. Compatibility is not an endorsement or a guarantee of future approval.

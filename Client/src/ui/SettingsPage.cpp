@@ -578,7 +578,11 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
   if (uInfo.status == net::UpdateStatus::Checking) {
     updateStatusText = L"Checking GitHub for updates…";
   } else if (uInfo.status == net::UpdateStatus::UpdateAvailable) {
-    updateStatusText = L"New version available: " + uInfo.latestVersion;
+    updateStatusText = uInfo.errorMessage.empty() ? L"New version available: " + uInfo.latestVersion : uInfo.errorMessage;
+  } else if (uInfo.status == net::UpdateStatus::Downloading) {
+    updateStatusText = L"Downloading Bindly " + uInfo.latestVersion + L"… " + std::to_wstring(uInfo.progress) + L"%";
+  } else if (uInfo.status == net::UpdateStatus::Ready) {
+    updateStatusText = L"Restarting into Bindly " + uInfo.latestVersion + L"…";
   } else if (uInfo.status == net::UpdateStatus::UpToDate) {
     updateStatusText = L"Bindly is up to date (" BINDLY_VERSION_STRING L")";
   } else if (uInfo.status == net::UpdateStatus::Failed) {
@@ -589,12 +593,15 @@ void SettingsPage::Draw(Context& ui, const Rect& body, PageContext& ctx) {
 
   Rect updateControl = row(L"Bindly updates", updateStatusText.c_str(), 150);
   if (uInfo.status == net::UpdateStatus::UpdateAvailable) {
-    if (ui.Button(Hash("settings.update.open"), updateControl, L"Download update", {.variant = ButtonVariant::Success})) {
-      ctx.updates.OpenDownloadPage();
+    const bool install = !uInfo.sha256.empty() && uInfo.errorMessage.empty();
+    if (ui.Button(Hash("settings.update.open"), updateControl, install ? L"Update now" : L"Download page",
+                  {.variant = ButtonVariant::Success})) {
+      if (install) ctx.updates.InstallAsync();
+      else ctx.updates.OpenDownloadPage();
     }
   } else {
     if (ui.Button(Hash("settings.update.check"), updateControl, L"Check now",
-                  {.enabled = uInfo.status != net::UpdateStatus::Checking})) {
+                  {.enabled = !ctx.updates.busy()})) {
       ctx.updates.CheckForUpdatesAsync(true);
     }
   }

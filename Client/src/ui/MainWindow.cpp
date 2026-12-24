@@ -560,7 +560,7 @@ void MainWindow::UpdateTimers() {
   // as an in-flight message; it reuses this timer rather than owning one.
   const bool liveController = (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
-  update(kAnimTimer, textures_.busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
+  update(kAnimTimer, textures_.busy() || app_.updateChecker().busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
       app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
       capturing_ || controllerEditorOpen_ || liveController || onboardingOpen_ || ui_.tooltipPending())), animTimerOn_, 33);
   update(kStatusTimer, shown || UsageAnalytics::Get().Enabled(), statusTimerOn_, 1000);
@@ -735,6 +735,16 @@ void MainWindow::DrawSidebar(Context& ui, const Rect& r) {
   }
   ui.Text(list.CutBottom(20).insetLTRB(6, 0, 0, 0), L"Version " BINDLY_VERSION_STRING,
           Style(FontRole::Small, theme::kTextDim));
+  const auto update = app_.updateChecker().GetInfo();
+  const bool available = update.status == net::UpdateStatus::UpdateAvailable;
+  if (available || update.status == net::UpdateStatus::Downloading || update.status == net::UpdateStatus::Ready) {
+    const std::wstring label = available ? L"Update to " + update.latestVersion :
+        update.status == net::UpdateStatus::Ready ? std::wstring(L"Restarting…") :
+        L"Updating… " + std::to_wstring(update.progress) + L"%";
+    if (ui.Button(Hash("sidebar.update"), list.CutBottom(36).centeredV(28), label,
+                  {.variant = ButtonVariant::Primary, .enabled = available}))
+      app_.updateChecker().InstallAsync();
+  }
   if (list.h >= 76 && ui.Button(Hash("sidebar.discord"), list.CutBottom(36).centeredV(28),
                                L"Join Discord", {.variant = ButtonVariant::Outline})) {
     constexpr wchar_t invite[] = L"https://discord.gg/P55K2KwMmy";
@@ -1391,6 +1401,10 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           if (error.empty()) overlay_.Sync();
           else Toast(std::move(error), ToastKind::Error);
         }
+      }
+      if (wParam == kAnimTimer) {
+        if (auto error = app_.updateChecker().TakeInstallError(); !error.empty()) Toast(std::move(error), ToastKind::Error);
+        if (app_.updateChecker().Status() == net::UpdateStatus::Ready) app_.FinishUpdate();
       }
       if (wParam == kSaveTimer) {
         KillTimer(hwnd, kSaveTimer);

@@ -13,6 +13,20 @@
 #include "ui/RadialWindow.h"
 namespace chatter {
 namespace {
+constexpr wchar_t kUpdatedArgument[] = L"--updated=";
+
+// The previous version starts this one before it exits. Let it save and release the instance lock.
+bool WaitForPreviousVersion(const std::wstring& commandLine) {
+  const size_t at = commandLine.find(kUpdatedArgument);
+  if (at == commandLine.npos) return false;
+  const DWORD pid = wcstoul(commandLine.c_str() + at + ARRAYSIZE(kUpdatedArgument) - 1, nullptr, 10);
+  if (HANDLE previous = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+    WaitForSingleObject(previous, 30000);
+    CloseHandle(previous);
+  }
+  return true;
+}
+
 bool StartupRequested(const std::wstring& commandLine) {
   int count = 0;
   const std::wstring full = L"Chatter.exe " + commandLine;
@@ -43,6 +57,7 @@ ui::PageContext App::pageContext() {
 }
 
 int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
+  const bool updated = WaitForPreviousVersion(commandLine);
   singleInstanceMutex_ = CreateMutexW(nullptr, FALSE, L"Local\\Chatter.SingleInstance");
   if (!singleInstanceMutex_) {
     MessageBoxW(nullptr, L"Unable to create the application instance lock.", kAppName, MB_ICONERROR);
@@ -126,6 +141,8 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
     LogError(L"hotkey", L"%s", bindingIssue_.c_str());
     window_->Toast(bindingIssue_, ui::ToastKind::Error);
   }
+  DeleteFileW((ExecutablePath() + L".old").c_str());
+  if (updated) window_->Toast(std::wstring(L"Updated to Bindly ") + kAppVersion + L".", ui::ToastKind::Success);
   if (settings.autoCheckUpdates) updateChecker_.CheckForUpdatesAsync(false);
   MSG msg{};
   int result = 0;
@@ -220,6 +237,35 @@ void App::RequestQuit() {
   chat_.Stop();
   opponents_.Stop();
   PostQuitMessage(0);
+}
+
+void App::FinishUpdate() {
+  if (quitting_ || chat_.Status().busy || (radialWindow_ && radialWindow_->IsOpen())) return;
+  if (config_.dirty() && !config_.SaveNow()) {
+    updateChecker_.InstallFailed(L"Your settings could not be saved, so the update was not installed.");
+    return;
+  }
+  const std::wstring exe = ExecutablePath();
+  if (!net::UpdateChecker::SwapExecutable(exe)) {
+    updateChecker_.InstallFailed(L"Windows did not allow Chatter.exe to be replaced. Your current version still works.");
+    return;
+  }
+  std::wstring command = L"\"" + exe + L"\" " + kUpdatedArgument + std::to_wstring(GetCurrentProcessId());
+  // Never bring the new window up over the game.
+  if (!window_->visible() || game_.Snapshot().foreground) command += L" --minimized";
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+    net::UpdateChecker::RestoreExecutable(exe);
+    updateChecker_.InstallFailed(L"The new version could not start, so your current version was restored.");
+    return;
+  }
+  AllowSetForegroundWindow(process.dwProcessId);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  LogInfo(L"update", L"Restarting into the new version");
+  RequestQuit();
 }
 
 void App::SwitchProfile(bool next) {

@@ -47,6 +47,8 @@ class App {
   void RebindHotkeys();
   void SetMasterEnabled(bool enabled);
   void RequestQuit();
+  // Swaps in the verified download and restarts. Does nothing yet while a chat is in progress.
+  void FinishUpdate();
   void SwitchProfile(bool next);
   void OpenRadialMenu(bool preview = false);
   void CloseRadialMenu();
