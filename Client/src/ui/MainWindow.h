@@ -20,7 +20,7 @@
 #include "ui/Renderer.h"
 #include "ui/Tray.h"
 #include "ui/Ui.h"
-#include "input/ControllerCalibration.h"
+#include "ui/WheelPractice.h"
 
 namespace chatter {
 class App;
@@ -146,9 +146,11 @@ class MainWindow : public IAppHost {
   uint32_t     originalChord_ = 0;
   int          controllerEditorStyle_ = 0;
   bool         onboardingOpen_ = false;
-  int          onboardingStep_ = 0;
-  DeadzoneCalibrator onboardingCalibrator_;
-  bool         onboardingTestRan_ = false;
+  SetupDraft   onboarding_;
+  GamepadDeviceId onboardingDevice_ = kNoDevice;
+  bool         onboardingChatKeys_ = false;
+  std::wstring onboardingIssue_;
+  WheelPractice onboardingPractice_;
   bool         paintedTestMode_ = false;
   bool         painting_ = false;
   UINT         taskbarCreatedMessage_ = 0;

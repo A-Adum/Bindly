@@ -28,6 +28,9 @@ bool ReadConfig(const std::wstring& path, Config& config, std::wstring& error) {
     return false;
   }
   Config parsed = MakeDefaultConfig();
+  // Configurations from before the wizard have no evidence of completion.
+  // An explicit false from the old wizard still counts as completed.
+  parsed.settings.firstRun = true;
   if (!FromJson(value, parsed)) {
     error = L"Configuration has an invalid structure or unsupported version.";
     return false;
@@ -63,6 +66,75 @@ std::wstring ConfigManager::Path() const {
   return configPathOverride_.empty() ? ConfigPath() : configPathOverride_;
 }
 
+SetupDraft ConfigManager::BeginSetup() const {
+  return settings().firstRun ? setup_ : SetupDraft(settings());
+}
+
+void ConfigManager::RestoreSetup(bool fresh) {
+  // The sidecar follows the installation's config path, never an imported
+  // config, automatic backup, or exported profile. A fresh install starts over.
+  const auto path = Path() + L".setup";
+  setup_ = SetupDraft(settings());
+  std::string bytes;
+  if (!fresh && ReadBinaryFile(path, bytes, 2048)) {
+    if (bytes == "done") {
+      settings().firstRun = false;
+      return;
+    }
+    const auto progress = json::parse(bytes);
+    const int step = progress[L"step"].asInt(-1);
+    if (step >= 0 && step <= 4 && step == progress[L"step"].asDouble()) {
+      settings().firstRun = true;
+      setup_.step = step;
+      setup_.style = progress[L"style"].asInt() == 1 ? 1 : 0;
+      FromJson(progress[L"open"], setup_.open);
+      for (size_t i = 0; i < setup_.chat.size(); ++i)
+        FromJson(progress[L"chat"][i], setup_.chat[i]);
+      return;
+    }
+  }
+  if (settings().firstRun) {
+    if (!SaveSetupProgress(setup_)) lastError_ = L"Could not save setup progress. Setup may restart next time.";
+  } else if (!WriteBinaryFileAtomic(path, "done")) {
+    lastError_ = L"Could not save setup status. A restored backup may reopen setup.";
+  }
+}
+
+bool ConfigManager::SaveSetupProgress(const SetupDraft& draft) {
+  if (persistenceBlocked_) return false;
+  if (!settings().firstRun) return true;  // Replay never reopens automatically.
+  auto data = json::Value::Object();
+  data.set(L"step", json::Value(draft.step));
+  data.set(L"style", json::Value(draft.style));
+  data.set(L"open", ToJson(draft.open));
+  auto chat = json::Value::Array();
+  for (const auto& key : draft.chat) chat.push(ToJson(key));
+  data.set(L"chat", std::move(chat));
+  if (!WriteBinaryFileAtomic(Path() + L".setup", json::serialize(data))) return false;
+  setup_ = draft;
+  return true;
+}
+
+bool ConfigManager::FinishSetup(const SetupDraft* changes) {
+  if (persistenceBlocked_) return false;
+  const bool firstRun = settings().firstRun;
+  if (!firstRun && !changes) return true;
+  const SetupDraft before(settings());
+  if (changes) changes->Apply(settings());
+  settings().firstRun = false;
+  MarkDirty();
+  if (!SaveNow()) {
+    before.Apply(settings());
+    settings().firstRun = firstRun;
+    return false;
+  }
+  // Commit controls first. If interrupted before this point, resume the
+  // draft rather than claiming that unsaved controls are ready to use.
+  if (firstRun && !WriteBinaryFileAtomic(Path() + L".setup", "done"))
+    lastError_ = L"Settings saved, but setup may reopen next time. Check your settings folder permissions.";
+  return true;
+}
+
 bool ConfigManager::Load() {
   dirty_ = false;
   persistenceBlocked_ = false;
@@ -75,7 +147,10 @@ bool ConfigManager::Load() {
     const auto path = Path();
     std::wstring configError;
     const bool configExists = FileExists(path);
-    if (configExists && ReadConfig(path, config_, configError)) return true;
+    if (configExists && ReadConfig(path, config_, configError)) {
+      RestoreSetup(false);
+      return true;
+    }
 
     const auto backup = path + L".bak";
     const bool backupExists = FileExists(backup);
@@ -91,6 +166,8 @@ bool ConfigManager::Load() {
       if (!SaveNow()) {
         persistenceBlocked_ = true;
         lastError_ = L"Could not create new configuration at " + path + L". " + lastError_;
+      } else {
+        RestoreSetup(true);
       }
       return false;
     }
@@ -202,6 +279,7 @@ bool ConfigManager::RecoverFromBackup(std::wstring* error) {
   validBackup_ = false;
   preservedConfigPath_ = std::move(preserved);
   lastError_.clear();
+  RestoreSetup(false);
   ++revision_;
   return true;
 }
@@ -313,6 +391,7 @@ bool ConfigManager::ImportFullBackup(const std::wstring& sourcePath, std::wstrin
     }
     // A shared backup cannot opt this player into sending their ID to a rank provider.
     imported.settings.compareOwnMmr = config_.settings.compareOwnMmr;
+    imported.settings.firstRun = config_.settings.firstRun;
 
     if (persistenceBlocked_) {
       if (error) *error = L"Settings are locked for recovery. Restore the validated backup first.";

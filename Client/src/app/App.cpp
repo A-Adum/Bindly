@@ -191,7 +191,7 @@ void App::RebindHotkeys() {
   if (s.enableRadialMenu && s.radialHotkey.valid())
     requests.push_back({HotkeyKind::RadialMenu, s.radialHotkey});
   hotkeys_.SetBindings(std::move(requests));
-  if (s.mappingsEnabled && !chat_.testMode()) {
+  if (s.mappingsEnabled && !chat_.testMode() && !window_->onboardingOpen()) {
     hotkeys_.SetButtonMappings(s.buttonMap, [this]() -> HWND {
       if (quitting_ || chat_.testMode() || (radialWindow_ && radialWindow_->IsOpen()) ||
           window_->bindingsSuspended() || chat_.Status().busy) return nullptr;
@@ -296,7 +296,7 @@ void App::SwitchProfile(bool next) {
 }
 
 void App::OpenRadialMenu(bool preview) {
-  if (quitting_) return;
+  if (quitting_ || window_->onboardingOpen()) return;
   if (!preview && !config_.settings().enableRadialMenu) return;
   if (!radialWindow_) return;
   hotkeys_.ReleaseMappings();

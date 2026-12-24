@@ -184,6 +184,17 @@ class MappingPage {
 class TestPage {
  public:
   void Draw(Context& ui, const Rect& body, PageContext& ctx);
+  // The setup wizard supplies a controller selection. Only callers decide what a click does.
+  static uint32_t DrawWheel(Context& ui, const Rect& box, const QuickChatWheel& wheel,
+                            Id widgetId, int selected = -1, bool editing = false);
+  static const QuickChatWheel& PickWheel(Context& ui, Rect bar, const Profile& profile,
+                                         size_t& index, Id widgetId);
+
+ private:
+  bool advanced_ = false;
+  bool list_ = false;
+  size_t wheel_ = 0;
+  std::wstring profileId_;
 };
 
 class AboutPage {

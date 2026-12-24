@@ -251,6 +251,14 @@ void MainWindow::ToggleVisible() { if (visible()) HideToTray(); else ShowAndFocu
 void MainWindow::NavigateTo(PageId page) {
   if (page < PageId::Dashboard || page >= PageId::Count || page == page_) return;
   if (page_ == PageId::Community) community_.Leave();
+  if (page_ == PageId::Calibration) calibration_.OnLeave();
+  if (toastKind_ == ToastKind::Info || toastKind_ == ToastKind::Success) toastText_.clear();
+  if (page == PageId::TestMode && !app_.chat().testMode()) {
+    app_.CloseRadialMenu();
+    app_.chat().CancelCurrent(false);
+    app_.chat().SetTestMode(true);
+    app_.RebindHotkeys();
+  }
   app_.hotkeys().CancelCapture();
   ui_.ClearFocus();
   input_.ClearTransient();
@@ -342,6 +350,7 @@ void MainWindow::ObserveUsage() {
 }
 
 void MainWindow::ConfigChanged(bool) {
+  if (paintedTestMode_ != app_.chat().testMode()) app_.CloseRadialMenu();
   app_.chat().CancelCurrent(false);
   auto& settings = app_.config().settings();
   app_.opponents().SetCompareOwnMmr(settings.compareOwnMmr);
@@ -482,11 +491,20 @@ void MainWindow::BeginControllerEditor(std::function<void(bool, Hotkey)> done, H
 }
 
 void MainWindow::ShowOnboarding() {
+  if (onboardingOpen_) return;
   onboardingOpen_ = true;
-  onboardingStep_ = 0;
-  onboardingCalibrator_.Cancel();
-  onboardingTestRan_ = false;
+  app_.CloseRadialMenu();
+  app_.chat().CancelCurrent(false);
+  app_.hotkeys().ReleaseMappings();
+  app_.hotkeys().ClearRadialOwner();
+  app_.RebindHotkeys();
+  onboarding_ = app_.config().BeginSetup();
+  onboardingDevice_ = kNoDevice;
+  onboardingChatKeys_ = onboarding_.chat != SetupDraft(Settings{}).chat;
+  onboardingIssue_.clear();
+  onboardingPractice_ = {};
   ui_.ClearFocus();
+  UpdateTimers();
   RequestRepaint();
 }
 
@@ -593,7 +611,8 @@ void MainWindow::UpdateTimers() {
   update(kCaretTimer, shown && !modalDialog_ && ui_.wantsCaretTimer(), caretTimerOn_, 500);
   // The Controller page renders live stick values, so it needs the same repaint cadence
   // as an in-flight message; it reuses this timer rather than owning one.
-  const bool liveController = (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
+  const bool liveController = page_ == PageId::TestMode ||
+                              (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
   update(kAnimTimer, textures_.busy() || app_.updateChecker().busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
       app_.chat().NeedsAnimation() || GetTickCount64() < toastUntilMs_ ||
@@ -613,6 +632,7 @@ void MainWindow::Paint() {
     renderer_.End();
     painting_ = false;
     if (paintedTestMode_ != app_.chat().testMode()) {
+      app_.CloseRadialMenu();
       paintedTestMode_ = app_.chat().testMode();
       app_.RebindHotkeys();
     }
@@ -823,6 +843,20 @@ void MainWindow::DrawFooter(Context& ui, const Rect& r) {
     bar.CutRight(12);
   }
 
+  if (app_.chat().testMode() && page_ != PageId::TestMode && page_ != PageId::Dashboard) {
+    if (ui.Button(Hash("footer.exitPractice"), bar.CutRight(128), L"Exit practice", {.variant=ButtonVariant::Outline})) {
+      app_.CloseRadialMenu();
+      app_.chat().SetTestMode(false);
+      ConfigChanged(true);
+    }
+    bar.CutRight(16);
+  } else {
+    const bool dirty = app_.config().dirty();
+    const bool failed = dirty && !app_.config().lastError().empty();
+    ui.Text(bar.CutRight(122), failed ? L"Not saved" : dirty ? L"Saving…" : L"Changes saved",
+            Style(FontRole::Small, failed ? theme::kDanger : theme::kTextMuted, Align::Right));
+    bar.CutRight(12);
+  }
   // Left: one status line, coloured by what it means for sending.
   std::wstring status;
   D2D1_COLOR_F color = theme::kTextMuted;
@@ -989,269 +1023,324 @@ void MainWindow::DrawControllerEditorModal(Context& ui, const Rect& bounds) {
 }
 
 void MainWindow::DrawOnboardingModal(Context& ui, const Rect& bounds) {
-  Rect inner = ui.Modal(bounds, 680, 510);
-  Rect steps = inner.CutTop(28);
-  ui.Text(steps, L"Setup   /   " + std::to_wstring(onboardingStep_ + 1) + L" of 6",
-          Style(FontRole::Caption, theme::kTextDim));
-  for (int step = 0; step < 6; ++step)
-    ui.FillRound({steps.right() - 114 + 20 * float(step), steps.cy() - 2, 14, 4}, 2,
-                 step <= onboardingStep_ ? theme::kAccent : theme::kBorderStrong);
-  Rect bot = inner.CutBottom(32);
-  ui.HLine(bot.x, bot.right(), bot.y - 14);
-  Rect nextBtn = bot.CutRight(160.0f);
-  Rect prevBtn = bot.CutLeft(100.0f);
-  auto& settings = app_.config().settings();
+  auto& config = app_.config();
+  const auto& settings = config.settings();
+  const auto* profile = config.activeProfile();
+  auto& draft = onboarding_;
+  const auto diag = draft.step == 0 ? ControllerDiagnostics{} : app_.hotkeys().GamepadDiagnostics();
+  static const SetupDraft defaults(Settings{});
 
-  if (onboardingStep_ > 0) {
-    if (ui.Button(Hash("onboard.prev"), prevBtn, L"Back")) {
-      if (onboardingStep_ == 2) onboardingCalibrator_.Cancel();
-      if (onboardingStep_ == 4) app_.chat().SetTestMode(false);
-      --onboardingStep_;
+  auto checkpoint = [this] {
+    if (!app_.config().SaveSetupProgress(onboarding_))
+      Toast(L"Could not save setup progress. You can still finish setup.", ToastKind::Warning);
+  };
+  auto go = [&](int step) {
+    draft.step = step;
+    onboardingPractice_ = {};
+    onboardingIssue_.clear();
+    ui.ClearFocus();
+    checkpoint();
+    ui.RequestRepaint();
+  };
+  auto close = [&](bool apply, bool edit) {
+    if (!config.FinishSetup(apply ? &draft : nullptr)) {
+      Toast(config.lastError(), ToastKind::Error);
+      return;
+    }
+    onboardingOpen_ = false;
+    onboardingPractice_ = {};
+    app_.hotkeys().ClearRadialOwner();
+    ui.ClearFocus();
+    input_ = {};
+    app_.RebindHotkeys();
+    if (apply) {
+      overlay_.Sync();
+      NavigateTo(edit ? PageId::QuickChats : PageId::Dashboard);
+    }
+    if (!config.lastError().empty()) Toast(config.lastError(), ToastKind::Warning);
+    ui.RequestRepaint();
+  };
+
+  // Detect on connection, not every frame: the player can correct the labels
+  // for a third-party pad without auto-detection immediately changing them back.
+  if (draft.step == 1 && diag.instanceId != onboardingDevice_) {
+    onboardingDevice_ = diag.instanceId;
+    if (diag.present) {
+      const auto named = [&](const wchar_t* text) { return StrStrIW(diag.name.c_str(), text) != nullptr; };
+      if (named(L"DualSense") || named(L"DualShock") || named(L"PlayStation") ||
+          named(L"PS4") || named(L"PS5") || named(L"PS3") || named(L"Sony") ||
+          _wcsicmp(diag.name.c_str(), L"Wireless Controller") == 0)
+        draft.style = 1;
+      else if (named(L"Xbox") || named(L"XInput")) draft.style = 0;
+      checkpoint();
     }
   }
-
-  auto ctx = app_.pageContext();
-  auto bind = [&](const wchar_t* title, Hotkey& key, Id id) {
-    DrawHotkeyControl(ui, ui.FieldRow(inner.CutTop(36), title, L"", 338), ctx, id, key);
+  const auto& open = draft.open;
+  const auto label = open == defaults.open ? std::wstring(draft.style ? L"the left stick button (L3)" : L"the left stick button (LS)")
+                   : open.isGamepad() ? GamepadButtonDisplay(open.gamepadButtons, draft.style)
+                                      : HotkeyDisplay(open);
+  auto conflict = [&]() -> std::wstring {
+    if (!open.valid()) return L"Choose a button to open the wheel.";
+    if (auto error = ValidateHotkey(open); !error.empty()) return error;
+    if (open == settings.cancelHotkey) return L"That button cancels a message. Choose another button.";
+    if (open == settings.nextProfileHotkey || open == settings.prevProfileHotkey)
+      return L"That button switches profiles. Choose another button.";
+    if (settings.mappingsEnabled) {
+      for (size_t i = 0; i < settings.buttonMap.size(); ++i) {
+        const auto vk = settings.buttonMap[i].vk;
+        if (vk && (open.isGamepad() ? open.gamepadButtons == kMappingButtons[i] : open == Hotkey{vk}))
+          return L"That button already has a mapping. Choose another or change it in Controller.";
+      }
+    }
+    const auto issue = ValidateRadialControls({open.isGamepad(), open.gamepadButtons,
+        ResolveRadialNextButtons(settings, profile), ResolveRadialPrevButtons(settings, profile),
+        settings.radialConfirmButtons, profile && profile->wheels.size() > 1});
+    if (issue == RadialControlIssue::NextIsActivation || issue == RadialControlIssue::PrevIsActivation)
+      return L"That button switches wheels. Choose another button to open the wheel.";
+    if (issue == RadialControlIssue::ConfirmIsActivation)
+      return L"That button confirms a message. Choose another button to open the wheel.";
+    if (issue != RadialControlIssue::None) return RadialControlIssueText(issue);
+    for (size_t i = 0; i < draft.chat.size(); ++i) {
+      const auto& key = draft.chat[i];
+      if (!key.valid() || key.isGamepad() || IsMouseVk(key.vk) || !ValidateHotkey(key).empty())
+        return L"Choose a keyboard key for each chat channel.";
+      if (key == open || key == settings.cancelHotkey || key == settings.nextProfileHotkey ||
+          key == settings.prevProfileHotkey)
+        return L"A chat key also controls Bindly. Change the key or choose a different wheel button.";
+      for (size_t j = 0; j < i; ++j)
+        if (draft.chat[j] == key) return L"Use a different key for each chat channel.";
+    }
+    return {};
   };
-  auto advance = [&](std::wstring_view warning) {
-    if (!warning.empty())
-      ui.Text(inner.CutTop(38), warning, {FontRole::Small, theme::kWarning, Align::Left, false, true, false});
-    if (ui.Button(Hash("onboard.continue"), nextBtn, L"Continue",
-                  {.variant = ButtonVariant::Primary, .enabled = warning.empty()}))
-      ++onboardingStep_;
+  const auto warning = draft.step >= 2 ? conflict() : std::wstring{};
+  if (draft.step > 2 && !warning.empty()) go(2);
+
+  // Check a newly chosen keyboard shortcut only on Continue or Finish. Don't
+  // disturb the user's live registrations while they're editing the draft.
+  auto available = [&] {
+    if (open.isGamepad() || IsMouseVk(open.vk)) return true;
+    for (const auto& active : app_.hotkeys().status())
+      if (active.registered && active.key == open) return true;
+    constexpr int probe = 0xBF01;
+    if (RegisterHotKey(hwnd_, probe, open.mods | MOD_NOREPEAT, open.vk)) {
+      UnregisterHotKey(hwnd_, probe);
+      return true;
+    }
+    go(2);
+    onboardingIssue_ = L"Windows or another app already uses that key. Choose a different one.";
+    return false;
   };
 
-  ui.Enter(Id2("onboard.step", static_cast<uint64_t>(onboardingStep_)), 16, 0);
-  if (onboardingStep_ == 0) {
-    ui.Text(inner.CutTop(32), L"Choose your binds", Style(FontRole::Title));
-    ui.Text(inner.CutTop(22), L"Use Set bind to record an input or the gamepad icon to pick buttons. Keep any defaults you like.",
-            Style(FontRole::Body, theme::kTextDim));
-    bind(L"Open quick chat wheel", settings.radialHotkey, Hash("setup.open"));
-    bind(L"Emergency cancel", settings.cancelHotkey, Hash("setup.cancel"));
-    bind(L"Next profile", settings.nextProfileHotkey, Hash("setup.next"));
-    bind(L"Previous profile", settings.prevProfileHotkey, Hash("setup.prev"));
+  Rect inner = ui.Modal(bounds, 792, 566);
+  Rect top = inner.CutTop(38);
+  ui.Text(top.CutLeft(106), L"Step " + std::to_wstring(draft.step + 1) + L" of 5",
+          {FontRole::BodyStrong, theme::kTextDim});
+  ui.ProgressBar(top.CutLeft(138).centeredV(5), float(draft.step + 1) / 5, theme::kAccent);
+  const bool skip = ui.Button(Hash("setup.skip"), top.CutRight(126), config.settings().firstRun
+      ? L"Skip setup" : L"Cancel", {.variant = ButtonVariant::Ghost,
+          .tooltip = L"Close without applying changes. You can run setup again from Home."});
+  if (skip || ui.ConsumeKey(VK_ESCAPE)) {
+    if (!skip && onboardingPractice_.holding()) onboardingPractice_ = {};
+    else close(false, false);
+    return;
+  }
 
-    ui.SectionLabel(inner.CutTop(26), L"While the wheel is open  /  Each listed button works separately");
-    auto wheel = [&](const wchar_t* title, uint32_t& buttons, Id id) {
-      DrawWheelControl(ui, ui.FieldRow(inner.CutTop(36), title, L"", 338), ctx, id, buttons);
+  Rect footer = inner.CutBottom(42);
+  inner.CutBottom(16);
+  ui.HLine(footer.x, footer.right(), footer.y - 14);
+  Rect next = footer.CutRight(196);
+  footer.CutRight(10);
+  const auto stepId = static_cast<uint64_t>(draft.step);
+  ui.Enter(Id2("setup.step", stepId), 8, 0);
+  const wchar_t* titles[] = {L"Welcome to Bindly", L"Connect your controller", L"Choose your wheel button",
+                             L"Try your wheel", L"Ready to play"};
+  ui.Text(inner.CutTop(54), titles[draft.step], {FontRole::Large});
+  inner.CutTop(4);
+  const float height = std::max(330.0f, inner.h);
+  const float scroll = ui.BeginScroll(Id2("setup.scroll", stepId), inner, height);
+  Rect body{inner.x, inner.y - scroll, inner.w - (height > inner.h ? 12.0f : 0.0f), height};
+  Rect picture = body.CutLeft(body.w * 0.49f);
+  body.CutLeft(22);
+  const TextStyle copy{FontRole::Body, theme::kTextDim, Align::Left, true, true};
+  auto controller = [&](Rect area, uint32_t* selection = nullptr) {
+    ui.Controller(area, draft.style, settings.controllerSkins[draft.style], textures_.Get(draft.style),
+                  diag, selection);
+  };
+  auto drawWheel = [&](int selected) {
+    const auto index = profile && !profile->wheels.empty()
+        ? std::clamp(ResolveRadialStartWheel(settings, profile), 0, int(profile->wheels.size()) - 1) : -1;
+    const auto* wheel = index < 0 ? nullptr : &profile->wheels[static_cast<size_t>(index)];
+    if (!wheel || std::none_of(wheel->slots.begin(), wheel->slots.end(),
+                              [](const auto& slot) { return slot.enabled && slot.hasMessage(); })) {
+      // Empty custom profiles can still practice without inserting sample slots.
+      static const auto sample = [] {
+        auto stock = MakeDefaultConfig();
+        return std::move(stock.profiles.front().wheels.front());
+      }();
+      wheel = &sample;
+    }
+    ui.BeginInert();
+    TestPage::DrawWheel(ui, picture, *wheel, Id2("setup.wheel", stepId), selected);
+    ui.EndInert();
+    return wheel;
+  };
+
+  const wchar_t* nextLabel = L"Continue";
+  bool success = false;
+  if (draft.step == 0) {
+    drawWheel(0);
+    Rect intro = body.centeredV(200);
+    ui.Text(intro.CutTop(64), L"Quick chat without typing", {FontRole::Title, theme::kText, Align::Left, true, true});
+    ui.Text(intro.CutTop(74), L"Hold a button, point at a message and release to send it in Rocket League.", copy);
+    ui.Text(intro.CutTop(58), L"Pick your button and try it here first. You don't need an account or a running game.", copy);
+    if (UsageAnalytics::Get().Enabled())
+      ui.Text(body.CutBottom(54),
+              L"Usage reports are on. Turn them off in Settings → Privacy.",
+              {FontRole::Small, theme::kTextDim, Align::Left, true, true});
+    nextLabel = L"Get started";
+  } else if (draft.step == 1) {
+    controller(picture.inset(2));
+    Rect info = body.centeredV(246);
+    Rect status = info.CutTop(32);
+    ui.StatusDot(status.x + 5, status.cy(), diag.present ? theme::kSuccess : theme::kWarning);
+    status.CutLeft(19);
+    ui.Text(status, diag.present ? L"Controller connected" : L"No controller detected", {FontRole::Heading});
+    ui.Text(info.CutTop(62), diag.present ? diag.name : L"Plug it in or pair it with Windows over Bluetooth.", copy);
+    ui.Text(info.CutTop(62), diag.present ? L"Press a button or move a stick to see it light up."
+                                          : L"You can connect it later and use your mouse to practice now.", copy);
+    ui.Text(info.CutTop(38), L"Button labels", {FontRole::BodyStrong});
+    static const std::vector<std::wstring> styles{L"Xbox", L"PlayStation"};
+    if (ui.Segmented(Hash("setup.style"), info.CutTop(40), &draft.style, styles)) checkpoint();
+    if (!diag.present) nextLabel = L"Continue without one";
+  } else if (draft.step == 2) {
+    auto changeKey = [this, checkpoint](Hotkey& target, bool chatKey) {
+      BeginBindCapture([this, checkpoint, &target, chatKey](bool ok, Hotkey key) {
+        if (!ok || !onboardingOpen_) return;
+        onboardingIssue_ = ValidateHotkey(key);
+        if (chatKey && (key.isGamepad() || IsMouseVk(key.vk)))
+          onboardingIssue_ = L"Press the keyboard key that opens this chat channel.";
+        if (!onboardingIssue_.empty()) return;
+        target = key;
+        checkpoint();
+      });
     };
-    wheel(L"Next wheel", settings.radialNextWheelButtons, Hash("setup.wheel.next"));
-    wheel(L"Previous wheel", settings.radialPrevWheelButtons, Hash("setup.wheel.prev"));
-    wheel(L"Confirm selection (optional)", settings.radialConfirmButtons, Hash("setup.wheel.confirm"));
-
-    const auto* profile = app_.config().activeProfile();
-    const auto issue = ValidateRadialControls({settings.radialHotkey.isGamepad(), settings.radialHotkey.gamepadButtons,
-        settings.radialNextWheelButtons, settings.radialPrevWheelButtons, settings.radialConfirmButtons,
-        profile && profile->wheels.size() > 1});
-    const auto& bindings = ctx.hotkeys.status();
-    const auto failed = std::find_if(bindings.begin(), bindings.end(), [](const auto& b) { return !b.registered; });
-    if (failed != bindings.end()) {
-      advance(HotkeyDisplay(failed->key, settings.controllerNamingStyle) + L": " + failed->error);
-    } else {
-      advance(RadialControlIssueText(issue));
+    Rect art = picture;
+    ui.Text(art.CutBottom(60), diag.present
+              ? L"Click a button in the picture or choose Record and press the button you want."
+              : L"No controller? Choose Record and press a keyboard key or a side button on your mouse.",
+            {FontRole::Body, theme::kTextDim, Align::Center, true, true});
+    uint32_t selected = open.gamepadButtons;
+    controller(art.inset(4), &selected);
+    if (selected != open.gamepadButtons) {
+      draft.open = {InputDevice::Gamepad, 0, 0, selected ^ open.gamepadButtons};
+      onboardingIssue_.clear();
+      checkpoint();
     }
-  } else if (onboardingStep_ == 1) {
-    ui.Text(inner.CutTop(32), L"Match your chat keys", Style(FontRole::Title));
-    ui.Text(inner.CutTop(22), L"Use the same keyboard keys that open each chat channel in Rocket League.",
-            Style(FontRole::Body, theme::kTextDim));
-    bind(L"All chat", settings.allChatKey, Hash("setup.all"));
-    bind(L"Team chat", settings.teamChatKey, Hash("setup.team"));
-    bind(L"Party chat", settings.partyChatKey, Hash("setup.party"));
 
-    inner.CutTop(8);
-    ui.Text(inner.CutTop(26), L"Choose a stick", Style(FontRole::Heading));
-    const auto diag = app_.hotkeys().GamepadDiagnostics();
-    ui.Text(inner.CutTop(22), diag.present ? L"Detected: " + diag.name : L"No controller connected. You can connect one later.",
-            Style(FontRole::Small, diag.present ? theme::kSuccess : theme::kTextDim));
-    Rect left = inner.CutTop(54);
-    if (ui.Card(Hash("onboard.stick.left"), left, true, settings.radial.stick == RadialStick::Left)) {
-      settings.radial.stick = RadialStick::Left;
-      app_.config().MarkDirty();
+    Rect choices = body.centeredV(330);
+    ui.Text(choices.CutTop(54), (open.isGamepad() ? L"Hold " : L"Press ") + label,
+            {FontRole::Heading, theme::kText, Align::Left, true, true});
+    Rect actions = choices.CutTop(40);
+    if (ui.Button(Hash("setup.capture"), actions.CutLeft(128), L"Record", {.icon = icon::kGame}))
+      changeKey(draft.open, false);
+    actions.CutLeft(8);
+    if (ui.Button(Hash("setup.default"), actions, L"Use left stick button", {.variant = ButtonVariant::Outline})) {
+      draft.open = defaults.open;
+      onboardingIssue_.clear();
+      checkpoint();
     }
-    Rect li = left.inset(14, 6);
-    ui.Text(li.CutTop(22), L"Left stick", Style(FontRole::BodyStrong));
-    ui.Text(li, L"Aim at a message with the left stick while the wheel is open.", Style(FontRole::Small, theme::kTextDim));
-
-    inner.CutTop(6);
-    Rect right = inner.CutTop(54);
-    if (ui.Card(Hash("onboard.stick.right"), right, true, settings.radial.stick == RadialStick::Right)) {
-      settings.radial.stick = RadialStick::Right;
-      app_.config().MarkDirty();
+    choices.CutTop(8);
+    if (ui.Checkbox(Hash("setup.chat"), choices.CutTop(42), &onboardingChatKeys_, L"I've changed my chat keys")) {
+      if (!onboardingChatKeys_) draft.chat = defaults.chat;
+      onboardingIssue_.clear();
+      checkpoint();
     }
-    Rect ri = right.inset(14, 6);
-    ui.Text(ri.CutTop(22), L"Right stick", Style(FontRole::BodyStrong));
-    ui.Text(ri, L"Keep steering with the left stick while the wheel is open.", Style(FontRole::Small, theme::kTextDim));
-
-    std::wstring_view warning;
-    if (settings.allChatKey == settings.teamChatKey || settings.teamChatKey == settings.partyChatKey ||
-        settings.allChatKey == settings.partyChatKey)
-      warning = L"Choose a different keyboard key for each chat channel.";
-    for (const auto& key : {settings.allChatKey, settings.teamChatKey, settings.partyChatKey}) {
-      if (!key.valid() || key.isGamepad() || IsMouseVk(key.vk))
-        warning = L"Each chat channel needs a keyboard key.";
-      else if (key == settings.radialHotkey || key == settings.cancelHotkey ||
-               key == settings.nextProfileHotkey || key == settings.prevProfileHotkey)
-        warning = L"A chat key is also a control bind. Change the key or go Back to change the bind.";
-    }
-    advance(warning);
-  } else if (onboardingStep_ == 2) {
-    ui.Text(inner.CutTop(34.0f), L"Calibrate your stick", Style(FontRole::Title));
-    ui.Text(inner.CutTop(24.0f), L"Optional. Bindly measures stick noise, then the travel you can reach.",
-            Style(FontRole::Body, theme::kTextDim));
-    inner.CutTop(14.0f);
-
-    const auto diag = app_.hotkeys().GamepadDiagnostics();
-    const bool useLeft = settings.radial.stick == RadialStick::Left;
-    const float x = useLeft ? diag.leftX : diag.rightX;
-    const float y = useLeft ? diag.leftY : diag.rightY;
-    const float mag = std::sqrt(x * x + y * y);
-    if (onboardingCalibrator_.running() && diag.present)
-      onboardingCalibrator_.Sample(mag, GetTickCount64());
-    else if (onboardingCalibrator_.running() && !diag.present)
-      onboardingCalibrator_.Cancel();
-
-    Rect status = inner.CutTop(150.0f);
-    ui.Card(Hash("onboard.cal.status"), status, false);
-    Rect si = status.inset(14.0f);
-    if (!diag.present) {
-      ui.Text(si.CutTop(26.0f), L"No controller detected", Style(FontRole::Heading, theme::kWarning));
-      ui.Text(si.CutTop(48.0f), L"Connect a controller to calibrate, or skip this step and keep the safe defaults.",
-              {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
-    } else if (onboardingCalibrator_.running()) {
-      const bool resting = onboardingCalibrator_.phase() == CalibrationPhase::Resting;
-      ui.Text(si.CutTop(26.0f), resting ? L"Hands off the stick" : L"Rotate the stick around its full edge",
-              Style(FontRole::Heading, theme::kAccent));
-      ui.Text(si.CutTop(24.0f), L"About " + std::to_wstring(onboardingCalibrator_.phaseSecondsLeft()) + L" second(s) remaining",
-              Style(FontRole::Body, theme::kTextDim));
-      ui.ProgressBar(si.CutTop(18.0f), onboardingCalibrator_.progress(), theme::kAccent);
-    } else if (onboardingCalibrator_.complete()) {
-      const auto rec = onboardingCalibrator_.Result();
-      if (rec.valid) {
-        ui.Text(si.CutTop(26.0f), L"Calibration complete", Style(FontRole::Heading, theme::kSuccess));
-        ui.Text(si.CutTop(24.0f), L"Recommended enter deadzone: " + std::to_wstring(rec.enterDeadzone),
-                Style(FontRole::Body, theme::kTextDim));
-        ui.Text(si.CutTop(24.0f), L"Recommended exit deadzone: " + std::to_wstring(rec.exitDeadzone),
-                Style(FontRole::Body, theme::kTextDim));
-        if (ui.Button(Hash("onboard.cal.apply"), si.CutTop(34.0f).withW(190.0f), L"Apply Recommendation",
-                      {.variant = ButtonVariant::Primary})) {
-          settings.radial.enterDeadzone = rec.enterDeadzone;
-          settings.radial.exitDeadzone = rec.exitDeadzone;
-          app_.config().MarkDirty();
-        }
-      } else {
-        ui.Text(si.CutTop(26.0f), L"Calibration needs another pass", Style(FontRole::Heading, theme::kWarning));
-        ui.Text(si.CutTop(48.0f), L"Not enough stick travel was measured. You can retry or keep the defaults.",
-                {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
+    if (onboardingChatKeys_) {
+      for (size_t i = 0; i < draft.chat.size(); ++i) {
+        Rect row = choices.CutTop(44);
+        ui.Text(row.CutLeft(108), ChannelDisplayName(static_cast<ChatChannel>(i)), {FontRole::BodyStrong});
+        if (ui.Button(Id2("setup.key", i), row.centeredV(38), HotkeyDisplay(draft.chat[i]),
+                      {.icon = icon::kKeyboard, .tooltip = L"Record the key you use in Rocket League."}))
+          changeKey(draft.chat[i], true);
       }
     } else {
-      ui.Text(si.CutTop(26.0f), L"Ready to measure", Style(FontRole::Heading));
-      ui.Text(si.CutTop(48.0f), L"The first phase measures resting drift. The second asks you to rotate the selected stick.",
-              {FontRole::Body, theme::kTextDim, Align::Left, false, true, false});
+      ui.Text(choices.CutTop(54), L"Rocket League defaults: T for all chat, Y for team and U for party.", copy);
     }
-
-    Rect actions = inner.CutTop(38.0f);
-    if (ui.Button(Hash("onboard.cal.start"), actions.CutLeft(160.0f),
-                  onboardingCalibrator_.complete() ? L"Run Again" : L"Start Calibration",
-                  {.enabled = diag.present}))
-      onboardingCalibrator_.Begin(GetTickCount64());
-
-    if (ui.Button(Hash("onboard.next2"), nextBtn, L"Continue", {.variant = ButtonVariant::Primary})) {
-      onboardingCalibrator_.Cancel();
-      ++onboardingStep_;
+    ui.Text(choices, !onboardingIssue_.empty() ? onboardingIssue_ : warning,
+            {FontRole::Body, theme::kWarning, Align::Left, true, true});
+    nextLabel = L"Try my wheel";
+  } else if (draft.step == 3) {
+    auto& practice = onboardingPractice_;
+    const auto tuning = ResolveRadialTuning(settings, profile);
+    if (GetForegroundWindow() == hwnd_)
+      practice.Update(ui, picture, inner, diag, open, tuning, Modifiers());
+    else practice = {};
+    const int selected = practice.selection();
+    const auto* wheel = drawWheel(selected);
+    const auto* slot = selected >= 0 && size_t(selected) < wheel->slots.size() ? &wheel->slots[size_t(selected)] : nullptr;
+    const bool usable = slot && slot->enabled && slot->hasMessage();
+    success = practice.released && usable;
+    Rect tips = body.centeredV(296);
+    if (open.isGamepad() && !diag.present) {
+      ui.Text(tips.CutTop(54), L"Try it with your mouse", {FontRole::Heading});
+      ui.Text(tips.CutTop(68), L"Drag from the middle of the wheel to a message and let go.", copy);
+      ui.Text(tips.CutTop(62), L"When you connect your controller, hold " + label + L" to open the wheel.", copy);
+    } else {
+      ui.Text(tips.CutTop(54), L"Hold " + label, {FontRole::Heading, theme::kText, Align::Left, true, true});
+      ui.Text(tips.CutTop(68), open.isGamepad()
+          ? (tuning.stick == RadialStick::Left ? L"Aim with the left stick, then release the button while pointing."
+                                               : L"Aim with the right stick, then release the button while pointing.")
+          : L"Point at a message with your mouse. Click to confirm, just like in the game.", copy);
+      ui.Text(tips.CutTop(62), L"Mouse only? Drag from the middle of the wheel to a message and let go.", copy);
     }
-  } else if (onboardingStep_ == 3) {
-    ui.Text(inner.CutTop(34.0f), L"Choose a starter layout", Style(FontRole::Title));
-    ui.Text(inner.CutTop(24.0f), L"This only chooses which built-in profile starts active. You can edit everything later.",
-            Style(FontRole::Body, theme::kTextDim));
-    inner.CutTop(18.0f);
-
-    auto choose = [&](const char* id, const wchar_t* title, const wchar_t* desc, const wchar_t* profileId) {
-      Rect c = inner.CutTop(72.0f);
-      const bool active = app_.config().config().activeProfileId == profileId;
-      if (ui.Card(Hash(id), c, true, active)) {
-        app_.config().SetActiveProfile(profileId);
-        app_.config().MarkDirty();
-        ObserveUsage();
-      }
-      Rect ci = c.inset(13.0f);
-      ui.Text(ci.CutTop(24.0f), title, Style(FontRole::Heading, active ? theme::kAccent : theme::kText));
-      ui.Text(ci, desc, Style(FontRole::Small, theme::kTextDim));
-      inner.CutTop(10.0f);
-    };
-    choose("onboard.layout.standard", L"Standard", L"Compliments + callouts, mixed All/Team chat defaults.", L"stock-1");
-    choose("onboard.layout.team", L"Team-focused", L"Starts with the Team profile so every stock slot is team-oriented.", L"stock-6");
-
-    if (ui.Button(Hash("onboard.next3"), nextBtn, L"Continue", {.variant = ButtonVariant::Primary}))
-      ++onboardingStep_;
-  } else if (onboardingStep_ == 4) {
-    ui.Text(inner.CutTop(34.0f), L"Try a simulated send", Style(FontRole::Title));
-    ui.Text(inner.CutTop(24.0f), L"This exercises the full Bindly queue and typing pipeline without sending Windows input.",
-            Style(FontRole::Body, theme::kTextDim));
-    inner.CutTop(18.0f);
-
-    Rect testCard = inner.CutTop(156.0f);
-    ui.Card(Hash("onboard.test.card"), testCard, false);
-    Rect ti = testCard.inset(14.0f);
-    const auto snap = app_.chat().TestState();
-    ui.Text(ti.CutTop(24.0f), onboardingTestRan_ ? L"Test result" : L"Ready", Style(FontRole::Heading));
-    std::wstring result = L"No test has run yet.";
-    if (onboardingTestRan_) {
-      if (snap.active) result = L"Simulating: " + snap.text;
-      else if (snap.aborted) result = L"The simulation was aborted. Check Settings or the Test bench for details.";
-      else result = L"Simulation completed without producing game input.";
-    }
-    ui.Text(ti.CutTop(54.0f), result, {FontRole::Body, onboardingTestRan_ && !snap.aborted ? theme::kSuccess : theme::kTextDim,
-                                      Align::Left, false, true, false});
-
-    if (ui.Button(Hash("onboard.test.run"), ti.CutTop(36.0f).withW(180.0f), L"Run Safe Test",
-                  {.variant = ButtonVariant::Primary})) {
-      app_.chat().SetTestMode(true);
-      const auto* p = app_.config().activeProfile();
-      if (p && !p->wheels.empty() && !p->wheels.front().slots.empty()) {
-        onboardingTestRan_ = true;
-        app_.chat().Trigger(p->wheels.front().slots.front().id, TriggerSource::Ui);
-      } else {
-        Toast(L"The active profile has no message to test.", ToastKind::Warning);
-      }
-    }
-
-    if (ui.Button(Hash("onboard.next4"), nextBtn, L"Finish Setup", {.variant = ButtonVariant::Primary})) {
-      app_.chat().SetTestMode(false);
-      ++onboardingStep_;
-    }
+    ui.HLine(tips.x, tips.right(), tips.y + 6);
+    tips.CutTop(16);
+    ui.Text(tips.CutTop(48), usable ? (slot->primaryMessage().empty() ? slot->name : slot->primaryMessage())
+        : practice.released ? L"No message selected. Try again." : practice.holding() ? L"Point at a message" : L"Practice only",
+        {FontRole::Heading, success ? theme::kSuccess : theme::kText, Align::Left, true, true});
+    ui.Text(tips, success ? L"That worked! Nothing was sent to the game." : L"Bindly won't type in the game during setup.", copy);
+    if (!success) nextLabel = L"Skip practice";
   } else {
-    ui.Text(inner.CutTop(34.0f), L"Setup Complete", Style(FontRole::Title));
-    ui.Text(inner.CutTop(24.0f), L"Review your controls. You can change them later in Settings.", Style(FontRole::Body, theme::kTextDim));
-    inner.CutTop(20.0f);
-    Rect summary = inner.CutTop(228);
-    ui.Card(Hash("onboard.summary"), summary, false);
-    Rect si = summary.inset(14.0f);
-    ui.Text(si.CutTop(24.0f), L"What was configured", Style(FontRole::BodyStrong));
-    ui.Text(si.CutTop(25), L"• Open wheel: " + HotkeyDisplay(settings.radialHotkey, settings.controllerNamingStyle),
-            Style(FontRole::Small, theme::kTextDim));
-    ui.Text(si.CutTop(25), L"• All / Team / Party: " + HotkeyDisplay(settings.allChatKey) + L" / " +
-            HotkeyDisplay(settings.teamChatKey) + L" / " + HotkeyDisplay(settings.partyChatKey),
-            Style(FontRole::Small, theme::kTextDim));
-    ui.Text(si.CutTop(25.0f), L"• Selection stick: " + std::wstring(RadialStickName(settings.radial.stick)), Style(FontRole::Small, theme::kTextDim));
-    ui.Text(si.CutTop(25.0f), L"• Enter deadzone: " + std::to_wstring(settings.radial.enterDeadzone), Style(FontRole::Small, theme::kTextDim));
-    const auto* p = app_.config().activeProfile();
-    ui.Text(si.CutTop(25.0f), L"• Starter profile: " + (p ? p->name : std::wstring(L"Default")), Style(FontRole::Small, theme::kTextDim));
-    ui.Text(si.CutTop(25.0f), L"• Sender: adaptive pacing + guarded keystroke retry enabled", Style(FontRole::Small, theme::kTextDim));
+    const auto* wheel = drawWheel(kRadialNoSector);
+    Rect summary = body.centeredV(306);
+    ui.Text(summary.CutTop(32), profile ? profile->name : L"My wheels", {FontRole::Heading});
+    const bool sample = !profile || std::none_of(profile->wheels.begin(), profile->wheels.end(),
+                                                [wheel](const auto& page) { return &page == wheel; });
+    ui.Text(summary.CutTop(58), sample ? L"The sample is for practice. Add messages to your wheel in My wheels."
+                                      : L"Opening wheel: " + wheel->name, copy);
+    ui.Text(summary.CutTop(72), open.isGamepad()
+        ? L"Hold " + label + (ResolveRadialTuning(settings, profile).stick == RadialStick::Left
+            ? L", aim with the left stick and release." : L", aim with the right stick and release.")
+        : L"Press " + label + L", point at a message and click to send it.",
+        {FontRole::BodyStrong, theme::kText, Align::Left, true, true});
+    ui.Text(summary.CutTop(54), L"All: " + HotkeyDisplay(draft.chat[0]) + L"     Team: " + HotkeyDisplay(draft.chat[1]) +
+            L"     Party: " + HotkeyDisplay(draft.chat[2]), copy);
+    ui.Text(summary.CutTop(48), L"Keep Bindly running while you play. You can minimize the window.", copy);
+    if (!settings.quickChatEnabled || !settings.enableRadialMenu)
+      ui.Text(summary, L"Quick chat is off. Turn it on before playing.", {FontRole::Body, theme::kWarning, Align::Left, true, true});
+    else if (open.isGamepad() && !diag.present)
+      ui.Text(summary, L"Connect your controller before playing, or go back and record a keyboard shortcut.",
+              {FontRole::Body, theme::kWarning, Align::Left, true, true});
+    nextLabel = L"Finish";
+  }
+  ui.EndScroll();
 
-    if (ui.Button(Hash("onboard.finish"), nextBtn, L"Open Bindly", {.variant = ButtonVariant::Primary})) {
-      app_.chat().SetTestMode(false);
-      const bool wasFirstRun = settings.firstRun;
-      settings.firstRun = false;
-      app_.config().MarkDirty();
-      if (!app_.config().SaveNow()) {
-        settings.firstRun = wasFirstRun;
-        Toast(app_.config().lastError(), ToastKind::Error);
-        return;
-      }
-      onboardingOpen_ = false;
-      app_.RebindHotkeys();
-    }
+  const bool idle = !onboardingPractice_.holding();
+  if (draft.step > 0 && ui.Button(Hash("setup.back"), footer.CutLeft(104), L"Back", {.enabled = idle})) {
+    go(draft.step - 1);
+    return;
+  }
+  if (draft.step == 4 && ui.Button(Hash("setup.edit"), footer.CutRight(182), L"Edit my messages",
+                                  {.variant = ButtonVariant::Outline})) {
+    if (available()) close(true, true);
+    return;
+  }
+  const auto variant = draft.step == 3 && !success ? ButtonVariant::Outline : ButtonVariant::Primary;
+  if (ui.Button(Id2("setup.next", stepId), next, nextLabel,
+                {.variant = variant, .enabled = idle && warning.empty()})) {
+    if (draft.step == 4) {
+      if (available()) close(true, false);
+    } else if (draft.step != 2 || available()) go(draft.step + 1);
   }
 }
 
@@ -1430,10 +1519,12 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_PAINT: Paint(); return 0;
     case WM_ACTIVATE:
       if (LOWORD(wParam) == WA_INACTIVE) {
+        onboardingPractice_ = {};
         app_.hotkeys().CancelCapture(); ui_.ClearFocus(); input_ = {};
       } else app_.chat().CancelCurrent(false);
       app_.RebindHotkeys(); UpdateTimers(); RequestRepaint(); return 0;
     case WM_KILLFOCUS:
+      onboardingPractice_ = {};
       app_.hotkeys().CancelCapture(); ui_.ClearFocus(); input_ = {}; UpdateTimers(); return 0;
     case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
     case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_MOUSEWHEEL:

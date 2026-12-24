@@ -22,5 +22,6 @@
 auth.dat*
 config.json
 config.json.bak
+config.json.setup
 config.corrupt-*.json
 *.log
