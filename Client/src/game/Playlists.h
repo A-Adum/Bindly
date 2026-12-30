@@ -15,6 +15,7 @@ struct PlaylistInfo {
   bool hasOpponents;  // false: solo modes (training, workshop) never have an opponent roster
   bool ruleChoice;    // offered in the smart-rule playlist dropdowns, in table order
   int rankPlaylist;   // competitive playlist whose rank/MMR describes players here; 0 = none
+  bool matchmade = true;  // reached by searching, so Rocket League can requeue it after the match
 };
 
 inline constexpr PlaylistInfo kPlaylists[] = {
@@ -33,22 +34,22 @@ inline constexpr PlaylistInfo kPlaylists[] = {
     {2, L"Casual 2v2", true, true, 11},
     {3, L"Casual 3v3", true, true, 13},
     {4, L"Casual Chaos", true, true, 61},
-    {6, L"Private Match", true, true, 0},
-    {34, L"Tournament", true, true, 0},
-    {7, L"Season", true, false, 0},
-    {8, L"Exhibition", true, false, 0},
-    {9, L"Training", false, false, 0},
+    {6, L"Private Match", true, true, 0, false},
+    {34, L"Tournament", true, true, 0, false},
+    {7, L"Season", true, false, 0, false},
+    {8, L"Exhibition", true, false, 0, false},
+    {9, L"Training", false, false, 0, false},
     {15, L"Casual Snow Day", true, false, 30},
     {16, L"Rocket Labs", true, false, 0},
     {17, L"Casual Hoops", true, false, 27},
     {18, L"Casual Rumble", true, false, 28},
-    {19, L"Workshop", false, false, 0},
-    {20, L"Custom Training Editor", false, false, 0},
-    {21, L"Custom Training", false, false, 0},
-    {22, L"Custom Tournament", true, false, 0},
+    {19, L"Workshop", false, false, 0, false},
+    {20, L"Custom Training Editor", false, false, 0, false},
+    {21, L"Custom Training", false, false, 0, false},
+    {22, L"Custom Tournament", true, false, 0, false},
     {23, L"Casual Dropshot", true, false, 29},
-    {24, L"Local Match", true, false, 0},
-    {26, L"External Match", true, false, 0},
+    {24, L"Local Match", true, false, 0, false},
+    {26, L"External Match", true, false, 0, false},
     {31, L"Ghost Hunt", true, false, 0},
     {32, L"Beach Ball", true, false, 0},
     {33, L"Spike Rush", true, false, 0},
@@ -68,7 +69,7 @@ inline constexpr PlaylistInfo kPlaylists[] = {
     {62, L"Magnus Futball", true, false, 0},
     {68, L"G-Force Frenzy", true, false, 0},
     {72, L"Territory", true, false, 0},
-    {73, L"Online Freeplay", false, false, 0},
+    {73, L"Online Freeplay", false, false, 0, false},
     {74, L"Territory Doubles", true, false, 0},
     {80, L"Run It Back", true, false, 0},
     {81, L"Car Wars", true, false, 0},
@@ -94,6 +95,12 @@ inline std::wstring PlaylistName(int id) {
 inline bool PlaylistHasOpponents(int id) {
   const auto* playlist = FindPlaylist(id);
   return !playlist || playlist->hasOpponents;
+}
+
+// Unknown ids are new limited-time modes, which are matchmade; 0 means not reported yet.
+inline bool PlaylistIsMatchmade(int id) {
+  const auto* playlist = FindPlaylist(id);
+  return playlist ? playlist->matchmade : id > 0;
 }
 
 inline int RankPlaylist(int id) {

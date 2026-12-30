@@ -101,6 +101,9 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
   r += L"Retry Rejected Keystroke: " + std::wstring(s.retryFailedKeystroke ? L"Enabled" : L"Disabled") + L"\n";
   r += L"Global Cooldown: " + std::to_wstring(s.globalCooldownMs) + L" ms\n";
   r += L"Per-Message Cooldown: " + std::to_wstring(s.perMessageCooldownMs) + L" ms\n";
+  r += L"Auto-Queue: " + (s.autoQueue ? HotkeyDisplay(s.autoQueueKey) + L" after " +
+                                         std::to_wstring(s.autoQueueDelayMs) + L" ms"
+                                       : std::wstring(L"Disabled")) + L"\n";
   r += L"\n";
 
   // Radial menu (resolved through the active profile's overrides)
@@ -144,11 +147,14 @@ std::wstring BuildDiagnosticsReport(PageContext& ctx) {
 void DrawHotkeyControl(Context& ui, Rect control, PageContext& ctx, Id id, Hotkey& key) {
   if (control.empty()) return;
   const auto& s = ctx.config.settings();
-  const bool chat = &key == &s.allChatKey || &key == &s.teamChatKey || &key == &s.partyChatKey;
-  auto apply = [&key, &host = ctx.host, chat](bool captured, Hotkey value) {
+  const bool requeue = &key == &s.autoQueueKey;
+  // Bindly presses these in the game, so they must be keyboard keys.
+  const bool chat = requeue || &key == &s.allChatKey || &key == &s.teamChatKey || &key == &s.partyChatKey;
+  auto apply = [&key, &host = ctx.host, chat, requeue](bool captured, Hotkey value) {
     if (!captured || value == key) return;
     if (chat && (value.isGamepad() || IsMouseVk(value.vk))) {
-      host.Toast(L"Choose the keyboard key that opens this chat in Rocket League.", ToastKind::Warning);
+      host.Toast(requeue ? L"Choose the keyboard key bound to Post Match Requeue in Rocket League."
+                         : L"Choose the keyboard key that opens this chat in Rocket League.", ToastKind::Warning);
       return;
     }
     if (auto error = ValidateHotkey(value); !error.empty()) {
@@ -453,6 +459,20 @@ void DrawChat(Rows& rows) {
   rows.Bind(3, L"Party", L"Match the Party Chat key in Rocket League. Default: U.", s.partyChatKey);
   rows.Bind(4, L"Emergency cancel", L"Stop typing and clear the queue. Default: Ctrl+Shift+X.", s.cancelHotkey, L"abort stop panic cancel hotkey");
 
+  rows.Group(L"After a match", L"auto queue autoqueue requeue play again matchmaking search next game");
+  rows.Toggle(Hash("settings.autoqueue"), L"Queue again automatically",
+              L"Press Rocket League's requeue key for you when an online match ends. Off by default.", s.autoQueue);
+  if (s.autoQueue) {
+    rows.Bind(8, L"Requeue key", L"Match Post Match Requeue in Rocket League's keyboard bindings. Default: Tab.",
+              s.autoQueueKey, L"play again binding");
+    rows.Number(Hash("settings.autoqueue.delay"), L"Wait before queueing", L"Time after the match ends. Recommended: 2000 ms.",
+                s.autoQueueDelayMs, 500, 10000, 250);
+    if (!rows.pending)
+      rows.Paragraph(L"Bindly presses the key once, only after matches you searched for and only while Rocket League is in front. "
+                     L"It waits while you type or use the wheel, and skips the press if you queue yourself with the key or Y / Triangle. "
+                     L"Pressing keys for you can break Epic's rules. Use it at your own risk.", theme::kWarning);
+  }
+
   rows.Group(L"Messages", L"variant selection mode order cycle repeat");
   static const std::vector<std::wstring> orders{L"Random", L"Shuffle", L"In order"};
   int order = static_cast<int>(s.variantMode);
@@ -706,6 +726,9 @@ void ResetSection(PageContext& ctx, int section) {
     s.teamChatKey = d.teamChatKey;
     s.partyChatKey = d.partyChatKey;
     s.cancelHotkey = d.cancelHotkey;
+    s.autoQueue = d.autoQueue;
+    s.autoQueueKey = d.autoQueueKey;
+    s.autoQueueDelayMs = d.autoQueueDelayMs;
     s.nextProfileHotkey = d.nextProfileHotkey;
     s.prevProfileHotkey = d.prevProfileHotkey;
     s.radialNextWheelButtons = d.radialNextWheelButtons;
@@ -763,11 +786,11 @@ void ResetSection(PageContext& ctx, int section) {
 
 constexpr const wchar_t* resetNotes[] = {
     L"Restore the default startup, tray, notification and update settings. Bindly will no longer start with Windows.",
-    L"Reset wheel buttons, chat keys, shortcuts, stick tuning, message order and vibration. Bindly will choose a controller automatically. Your profiles and messages stay the same.",
+    L"Reset wheel buttons, chat keys, shortcuts, stick tuning, message order and vibration, and turn off auto-queue. Bindly will choose a controller automatically. Your profiles and messages stay the same.",
     L"Restore the app theme and wheel style, size and position. Keep your saved looks, controller skins and profile settings.",
     L"Turn off usage reports and comparisons using your player ID. This won't delete past reports or stop opponent rank lookups.",
     L"Restore the default typing speed, stick sensitivity, sending limits, game detection and logging settings. Keep your selected stick and shortcuts.",
-    L"Reset all five sections, including shortcuts, wheel style and timing. Turn off Windows startup and MMR comparison. Keep your profiles, messages, saved looks, controller mappings and usage reporting choice."
+    L"Reset all five sections, including shortcuts, wheel style and timing. Turn off Windows startup, MMR comparison and auto-queue. Keep your profiles, messages, saved looks, controller mappings and usage reporting choice."
 };
 
 }  // namespace

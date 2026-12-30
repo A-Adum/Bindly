@@ -321,6 +321,8 @@ Value ToJson(const Settings& settings) {
   v.set(L"maxQueueLength", Value(s.maxQueueLength)); v.set(L"maxMessageLength", Value(s.maxMessageLength));
   v.set(L"requireForeground", Value(true)); v.set(L"quickChatEnabled", Value(s.quickChatEnabled));
   v.set(L"compareOwnMmr", Value(s.compareOwnMmr));
+  v.set(L"autoQueue", Value(s.autoQueue)); v.set(L"autoQueueKey", ToJson(s.autoQueueKey));
+  v.set(L"autoQueueDelayMs", Value(s.autoQueueDelayMs));
   v.set(L"startWithWindows", Value(s.startWithWindows)); v.set(L"startMinimized", Value(s.startMinimized));
   v.set(L"minimizeToTray", Value(s.minimizeToTray)); v.set(L"notifyOnSend", Value(s.notifyOnSend));
   v.set(L"typingMode", Value(static_cast<int>(s.typingMode))); v.set(L"processName", Value(L"RocketLeague.exe"));
@@ -597,6 +599,8 @@ void FromJson(const Value& v, Settings& out) {
     Read(v,L"queueMessages",out.queueMessages); Read(v,L"maxQueueLength",out.maxQueueLength);
     Read(v,L"maxMessageLength",out.maxMessageLength); Read(v,L"quickChatEnabled",out.quickChatEnabled);
     Read(v,L"compareOwnMmr",out.compareOwnMmr);
+    Read(v,L"autoQueue",out.autoQueue); Read(v,L"autoQueueKey",out.autoQueueKey);
+    Read(v,L"autoQueueDelayMs",out.autoQueueDelayMs);
     Read(v,L"startWithWindows",out.startWithWindows); Read(v,L"startMinimized",out.startMinimized);
     Read(v,L"minimizeToTray",out.minimizeToTray); Read(v,L"notifyOnSend",out.notifyOnSend);
     Read(v,L"detectIntervalMs",out.detectIntervalMs); Read(v,L"logToFile",out.logToFile); Read(v,L"logLevel",out.logLevel);
@@ -744,6 +748,7 @@ void ClampSettings(Settings& s) {
   s.maxQueueLength = std::clamp(s.maxQueueLength, 1, 20);
   s.maxMessageLength = std::clamp(s.maxMessageLength, 1, 500);
   s.detectIntervalMs = std::clamp(s.detectIntervalMs, 100, 10000);
+  s.autoQueueDelayMs = std::clamp(s.autoQueueDelayMs, 500, 10000);
   ClampRadialTuning(s.radial);
   s.rumbleStrengthPercent = std::clamp(s.rumbleStrengthPercent, 5, 100);
   if (static_cast<int>(s.variantMode) < 0 || static_cast<int>(s.variantMode) > 2)
@@ -777,6 +782,9 @@ void ClampSettings(Settings& s) {
   repair(s.nextProfileHotkey, defaults.nextProfileHotkey, false);
   repair(s.prevProfileHotkey, defaults.prevProfileHotkey, false);
   repair(s.radialHotkey, defaults.radialHotkey, false);
+  // Bindly sends this key, so it must be a keyboard key.
+  if (s.autoQueueKey.isGamepad()) s.autoQueueKey = defaults.autoQueueKey;
+  repair(s.autoQueueKey, defaults.autoQueueKey, true);
 }
 void SanitizeProfile(Profile& p) {
   p.name = Trim(SanitizeMessage(p.name));

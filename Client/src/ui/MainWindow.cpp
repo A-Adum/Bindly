@@ -626,6 +626,7 @@ void MainWindow::OnBackgroundEvent(WPARAM tag, LPARAM slotId) {
       break;
     case ChatterEvent::AuthChanged: break;
     case ChatterEvent::OpponentContextChanged: break;
+    case ChatterEvent::MatchEnded: app_.OnMatchEnded(); break;
     default: break;
   }
   UpdateTimers();
@@ -1808,6 +1809,10 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       break;
     case WM_TIMER:
+      if (wParam == App::kAutoQueueTimer) {
+        app_.TickAutoQueue();
+        return 0;
+      }
       if (wParam == kAnimTimer && textures_.busy()) {
         std::wstring error;
         if (textures_.Poll(error)) {

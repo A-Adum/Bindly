@@ -392,6 +392,10 @@ struct Settings {
   ButtonMap  buttonMap{};
   bool       quickChatEnabled = true;   // master switch
   bool       compareOwnMmr = false;     // opt in to looking up our own MMR for comparisons
+  // Opt-in: after a matchmade match ends, press Rocket League's Post Match Requeue key once.
+  bool       autoQueue = false;
+  Hotkey     autoQueueKey{0x09 /*Tab*/, Mod::None};  // keyboard only; Rocket League's default
+  int        autoQueueDelayMs = 2000;
   bool       startWithWindows = false;
   bool       startMinimized = false;
   bool       minimizeToTray = true;

@@ -492,7 +492,8 @@ void OpponentContext::ProcessPacket(std::string_view text) {
   const auto event = root[L"Event"].asString();
   if (event != L"UpdateState" && event != L"GoalScored" && event != L"CrossbarHit" &&
       event != L"ClockUpdatedSeconds" && event != L"MatchCreated" && event != L"MatchDestroyed" &&
-      event != L"GoalReplayStart" && event != L"GoalReplayEnd" && event != L"PlayerLeft") return;
+      event != L"GoalReplayStart" && event != L"GoalReplayEnd" && event != L"PlayerLeft" &&
+      event != L"MatchEnded") return;
   // Avoid a deep DOM copy on each telemetry tick; only encoded Data needs decoding.
   const auto& raw = root[L"Data"];
   json::Value decoded;
@@ -527,6 +528,15 @@ void OpponentContext::ProcessPacket(std::string_view text) {
   }
   if (event == L"GoalReplayStart" || event == L"GoalReplayEnd") {
     replay_ = event == L"GoalReplayStart";
+    return;
+  }
+  if (event == L"MatchEnded") {
+    // Offline matches carry no id, and only the first report for this match counts.
+    if (guid.empty() || guid != state_.matchGuid || state_.matchEnded) return;
+    state_.matchEnded = true;
+    PublishLocked();
+    if (notifyWindow_) PostMessageW(notifyWindow_, WM_CHATTER_EVENT,
+                                   static_cast<WPARAM>(ChatterEvent::MatchEnded), 0);
     return;
   }
   if (!state_.localTeamKnown) return;

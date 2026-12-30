@@ -305,6 +305,30 @@ void CheckReset() {
   assert(disconnected.opponents.empty() && !disconnected.localTeamKnown && disconnected.matchGuid.empty());
   assert(disconnected.timeSeconds == -1 && disconnected.localMmr == -1 && disconnected.goalSpeedKph == -1);
 }
+
+// Auto-queue arms from matchEnded, so it must belong to the live online match only.
+void CheckMatchEnded() {
+  OpponentContext c;
+  Feed(c, "UpdateState", Frame());
+  Feed(c, "MatchEnded", R"({"MatchGuid":"other","WinnerTeamNum":1})");
+  assert(!c.Snapshot().matchEnded);
+  Feed(c, "MatchEnded", R"({"MatchGuid":"A","WinnerTeamNum":1})", true);
+  const auto ended = c.Snapshot();
+  assert(ended.matchEnded && ended.matchGuid == L"A" && ended.localTeamKnown && ended.playlistId == 11);
+  Feed(c, "MatchEnded", R"({"MatchGuid":"A","WinnerTeamNum":1})");
+  assert(c.Snapshot().revision == ended.revision);  // reported once
+  Feed(c, "UpdateState", Frame());  // the podium keeps streaming the same match
+  assert(c.Snapshot().matchEnded);
+  Feed(c, "MatchDestroyed", R"({"MatchGuid":"A"})");
+  assert(!c.Snapshot().matchEnded);
+  Feed(c, "UpdateState", Frame(roster, 11, "next"));
+  assert(!c.Snapshot().matchEnded);
+  // Offline matches report no id and have nothing to requeue.
+  OpponentContext offline;
+  Feed(offline, "UpdateState", Frame(roster, 8, ""));
+  Feed(offline, "MatchEnded", R"({"MatchGuid":"","WinnerTeamNum":0})");
+  assert(!offline.Snapshot().matchEnded);
+}
 }  // namespace
 
 int main() {
@@ -313,4 +337,5 @@ int main() {
   CheckEvents();
   CheckPrivacyAndCache();
   CheckReset();
+  CheckMatchEnded();
 }

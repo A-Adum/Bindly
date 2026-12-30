@@ -53,12 +53,28 @@ class App {
   void OpenRadialMenu(bool preview = false);
   void CloseRadialMenu();
   const std::wstring& bindingIssue() const { return bindingIssue_; }
+  // Auto-queue: armed by the Stats API's MatchEnded, then driven by kAutoQueueTimer on the
+  // main window until it presses the requeue key once or gives up.
+  void OnMatchEnded();
+  void TickAutoQueue();
 
   inline static constexpr wchar_t kAppName[] = L"Bindly";
   inline static constexpr wchar_t kWindowClass[] = L"Chatter.MainWindow";
+  inline static constexpr UINT_PTR kAutoQueueTimer = 0xA0;
 
  private:
   void OnHotkey(HotkeyKind kind);
+  void StopAutoQueue(const wchar_t* outcome);
+
+  struct AutoQueueRun {
+    bool armed = false;
+    std::wstring matchGuid;
+    uint64_t endedAtMs = 0;
+    bool padDown = false;  // requeue controller button held on the previous tick
+    bool keyDown = false;  // requeue key held on the previous tick
+    int lastReason = -1;
+  };
+  AutoQueueRun autoQueue_;
 
   ConfigManager                       config_;
   ProfileManager                      profiles_{config_};

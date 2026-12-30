@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "core/CrashHandler.h"
+#include "game/AutoQueue.h"
+#include "input/InputSender.h"
 #include "core/Logger.h"
 #include "core/PathUtil.h"
 #include "input/KeyNames.h"
@@ -15,6 +17,10 @@
 namespace chatter {
 namespace {
 constexpr wchar_t kUpdatedArgument[] = L"--updated=";
+constexpr UINT kAutoQueueTickMs = 50;
+// Rocket League's default Post Match Requeue button on a controller (Y / Triangle). A fresh
+// press means the player already queued, and a second requeue would cancel that search.
+constexpr uint32_t kRequeuePadButton = Pad::Y;
 
 // The previous version starts this one before it exits. Let it save and release the instance lock.
 bool WaitForPreviousVersion(const std::wstring& commandLine) {
@@ -219,7 +225,11 @@ void App::OnHotkey(HotkeyKind kind) {
   if (window_->currentPage() == ui::PageId::Mapping && GetForegroundWindow() == window_->hwnd() &&
       kind != HotkeyKind::Cancel) return;
   switch (kind) {
-    case HotkeyKind::Cancel:      hotkeys_.ReleaseMappings(); chat_.CancelCurrent(true); break;
+    case HotkeyKind::Cancel:
+      hotkeys_.ReleaseMappings();
+      chat_.CancelCurrent(true);
+      StopAutoQueue(L"cancelled by the emergency cancel shortcut");
+      break;
     case HotkeyKind::NextProfile: SwitchProfile(true); break;
     case HotkeyKind::PrevProfile: SwitchProfile(false); break;
     case HotkeyKind::RadialMenu:  OpenRadialMenu(); break;
@@ -303,5 +313,86 @@ void App::OpenRadialMenu(bool preview) {
 
 void App::CloseRadialMenu() {
   if (radialWindow_) radialWindow_->Hide();
+}
+
+void App::OnMatchEnded() {
+  if (quitting_ || !window_) return;
+  const auto& s = config_.settings();
+  const auto live = opponents_.Snapshot();
+  const auto reason = game::AutoQueueArmReason({s.autoQueue, chat_.testMode(), live.matchEnded,
+                                                !live.matchGuid.empty(), live.localTeamKnown, live.playlistId});
+  if (reason != game::AutoQueueReason::None) {
+    if (s.autoQueue) LogInfo(L"game", L"Auto-queue skipped: %ls", game::AutoQueueReasonText(reason));
+    return;
+  }
+  // Presses already in progress when the match ends are not a request to queue.
+  autoQueue_ = {true, live.matchGuid, GetTickCount64(),
+                (hotkeys_.GamepadButtons() & kRequeuePadButton) != 0,
+                (GetAsyncKeyState(static_cast<int>(s.autoQueueKey.vk)) & 0x8000) != 0};
+  if (!SetTimer(window_->hwnd(), kAutoQueueTimer, kAutoQueueTickMs, nullptr)) {
+    autoQueue_ = {};
+    LogWarn(L"game", L"Auto-queue unavailable: Windows refused the timer");
+    return;
+  }
+  LogInfo(L"game", L"Auto-queue armed after %ls", game::PlaylistName(live.playlistId).c_str());
+}
+
+void App::TickAutoQueue() {
+  if (!autoQueue_.armed) {
+    if (window_) KillTimer(window_->hwnd(), kAutoQueueTimer);
+    return;
+  }
+  const auto& s = config_.settings();
+  const auto live = opponents_.Snapshot();
+  const int vk = static_cast<int>(s.autoQueueKey.vk);
+  const bool padDown = (hotkeys_.GamepadButtons() & kRequeuePadButton) != 0;
+  const bool keyDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
+  const bool playerQueued = (padDown && !autoQueue_.padDown) || (keyDown && !autoQueue_.keyDown);
+  autoQueue_.padDown = padDown;
+  autoQueue_.keyDown = keyDown;
+  LASTINPUTINFO lastInput{sizeof(lastInput), 0};
+  const bool recentInput = GetLastInputInfo(&lastInput) &&
+                           GetTickCount() - lastInput.dwTime < game::kAutoQueueQuietMs;
+  game::AutoQueueTick tick;
+  tick.elapsedMs = GetTickCount64() - autoQueue_.endedAtMs;
+  tick.delayMs = static_cast<uint64_t>(s.autoQueueDelayMs);
+  tick.enabled = s.autoQueue;
+  tick.practice = chat_.testMode();
+  tick.sameMatch = live.matchEnded && live.matchGuid == autoQueue_.matchGuid;
+  tick.playerQueued = playerQueued;
+  tick.gameForeground = game_.IsForeground();
+  tick.busy = chat_.Status().busy || (radialWindow_ && radialWindow_->IsOpen());
+  tick.playerActive = recentInput || keyDown || InputSender::PhysicalModifiersDown();
+  const auto step = game::NextAutoQueueStep(tick);
+  switch (step.action) {
+    case game::AutoQueueAction::Wait:
+      if (autoQueue_.lastReason != static_cast<int>(step.reason)) {
+        autoQueue_.lastReason = static_cast<int>(step.reason);
+        LogDebug(L"game", L"Auto-queue waiting: %ls", game::AutoQueueReasonText(step.reason));
+      }
+      return;
+    case game::AutoQueueAction::Cancel:
+      StopAutoQueue(game::AutoQueueReasonText(step.reason));
+      return;
+    case game::AutoQueueAction::Press: {
+      // Exactly one attempt: a second requeue press would cancel the search.
+      autoQueue_ = {};
+      KillTimer(window_->hwnd(), kAutoQueueTimer);
+      InputSender sender;
+      sender.SetTarget(game_.Window(), nullptr);
+      if (sender.TapKey(s.autoQueueKey.vk, s.autoQueueKey.mods))
+        LogInfo(L"game", L"Auto-queue pressed the requeue key");
+      else
+        LogWarn(L"game", L"Auto-queue could not press the requeue key: %ls", sender.lastError().c_str());
+      return;
+    }
+  }
+}
+
+void App::StopAutoQueue(const wchar_t* outcome) {
+  if (!autoQueue_.armed) return;
+  autoQueue_ = {};
+  if (window_) KillTimer(window_->hwnd(), kAutoQueueTimer);
+  LogInfo(L"game", L"Auto-queue skipped: %ls", outcome);
 }
 }  // namespace chatter

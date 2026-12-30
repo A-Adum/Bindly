@@ -23,6 +23,7 @@
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
 #include "game/Playlists.h"
+#include "game/AutoQueue.h"
 #include "game/StatsApiPayload.h"
 #include "chat/SmartChatRules.h"
 #include "input/ButtonMapping.h"
@@ -592,6 +593,9 @@ void TestFullBackupExportImport() {
   cm.config().favoriteProfileIds.insert(cm.config().activeProfileId);
   cm.settings().firstRun = true;
   cm.settings().compareOwnMmr = true;
+  cm.settings().autoQueue = true;
+  cm.settings().autoQueueKey = {VK_F5, Mod::None};
+  cm.settings().autoQueueDelayMs = 3500;
   cm.settings().radialPositionMode = 2;
   cm.settings().radialOffsetX = -50;
   cm.settings().radialOffsetY = 80;
@@ -633,6 +637,9 @@ void TestFullBackupExportImport() {
   assert(cm2.settings().savedControllerSkins[0].front().skin == skins[0]);
   assert(cm2.settings().favoriteSkinColors == cm.settings().favoriteSkinColors);
   assert(!cm2.settings().compareOwnMmr);  // Imported settings never grant lookup consent.
+  // Nor do they switch on key presses, though the chosen key and delay come along.
+  assert(!cm2.settings().autoQueue);
+  assert(cm2.settings().autoQueueKey == Hotkey(VK_F5, Mod::None) && cm2.settings().autoQueueDelayMs == 3500);
   assert(cm2.settings().radialPositionMode == 2);
   assert(cm2.settings().radialOffsetX == -50);
   assert(cm2.settings().radialOffsetY == 80);
@@ -2965,6 +2972,83 @@ static void TestReleaseResponse() {
   assert(ParseReleaseResponse(200, std::string(net::kMaxReleaseBytes, ' ') + latest).status == UpdateStatus::Failed);
 }
 
+void TestAutoQueue() {
+  std::cout << "[Test] Auto-queue...\n";
+  using game::AutoQueueAction;
+  using game::AutoQueueReason;
+  // Arming: only an online, matchmade match the player was in.
+  const game::AutoQueueMatch ranked{true, false, true, true, true, 11};
+  assert(game::AutoQueueArmReason(ranked) == AutoQueueReason::None);
+  auto match = ranked;
+  match.playlistId = 2;  // Casual 2v2
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::None);
+  match.playlistId = 999;  // a new limited-time mode
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::None);
+  for (int noSearch : {0, 6, 22, 34, 73}) {  // unknown yet, private, custom tournament, tournament, online freeplay
+    match.playlistId = noSearch;
+    assert(game::AutoQueueArmReason(match) == AutoQueueReason::Playlist);
+  }
+  match = ranked; match.enabled = false;
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::Disabled);
+  match = ranked; match.practice = true;
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::Practice);
+  match = ranked; match.ended = false;  // MatchDestroyed overtook the queued notification
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::MatchLeft);
+  match = ranked; match.online = false;
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::NotOnline);
+  match = ranked; match.playing = false;  // spectating
+  assert(game::AutoQueueArmReason(match) == AutoQueueReason::NotPlaying);
+
+  // Pressing: one press once the delay passed, the game is in front and the player is idle.
+  game::AutoQueueTick tick;
+  tick.delayMs = 2000;
+  tick.gameForeground = true;
+  tick.elapsedMs = 1999;
+  assert(game::NextAutoQueueStep(tick).action == AutoQueueAction::Wait);
+  tick.elapsedMs = 2000;
+  assert(game::NextAutoQueueStep(tick).action == AutoQueueAction::Press);
+  // A player who queued themselves must never get a second press: it would cancel the search.
+  for (uint64_t elapsed : {500ull, 2000ull}) {
+    auto queued = tick;
+    queued.elapsedMs = elapsed;
+    queued.playerQueued = true;
+    const auto step = game::NextAutoQueueStep(queued);
+    assert(step.action == AutoQueueAction::Cancel && step.reason == AutoQueueReason::PlayerQueued);
+  }
+  // Blocked presses wait, then give up instead of pressing over the player later.
+  for (auto block : {&game::AutoQueueTick::busy, &game::AutoQueueTick::playerActive}) {
+    auto blocked = tick;
+    blocked.*block = true;
+    assert(game::NextAutoQueueStep(blocked).action == AutoQueueAction::Wait);
+    blocked.elapsedMs = tick.delayMs + game::kAutoQueueGiveUpMs;
+    assert(game::NextAutoQueueStep(blocked).action == AutoQueueAction::Cancel);
+  }
+  auto away = tick;
+  away.gameForeground = false;
+  assert(game::NextAutoQueueStep(away).reason == AutoQueueReason::NotFocused);
+  assert(game::NextAutoQueueStep(away).action == AutoQueueAction::Wait);
+  auto left = tick;
+  left.sameMatch = false;
+  assert(game::NextAutoQueueStep(left).action == AutoQueueAction::Cancel);
+  auto off = tick;
+  off.enabled = false;
+  assert(game::NextAutoQueueStep(off).action == AutoQueueAction::Cancel);
+  auto practice = tick;
+  practice.practice = true;
+  assert(game::NextAutoQueueStep(practice).action == AutoQueueAction::Cancel);
+
+  // Settings: Bindly sends this key, so a controller or mouse binding falls back to Tab.
+  Settings settings;
+  assert(!settings.autoQueue && settings.autoQueueKey == Hotkey(VK_TAB, Mod::None));
+  settings.autoQueueKey = {InputDevice::Gamepad, 0, 0, Pad::Y};
+  settings.autoQueueDelayMs = 50;
+  ClampSettings(settings);
+  assert(settings.autoQueueKey == Hotkey(VK_TAB, Mod::None) && settings.autoQueueDelayMs == 500);
+  settings.autoQueueKey = {VK_XBUTTON1, Mod::None};
+  ClampSettings(settings);
+  assert(settings.autoQueueKey == Hotkey(VK_TAB, Mod::None));
+}
+
 int wmain() {
   std::cout << "=== Bindly Smoke Test Suite ===\n";
   TestReleaseResponse();
@@ -3000,6 +3084,7 @@ int wmain() {
   TestDeadzoneCalibration();
   TestWheelEditorInteraction();
   TestProfileRadialOverrides();
+  TestAutoQueue();
   std::cout << "=== ALL TESTS PASSED! ===\n";
   return 0;
 }

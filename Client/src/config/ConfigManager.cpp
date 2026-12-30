@@ -391,6 +391,8 @@ bool ConfigManager::ImportFullBackup(const std::wstring& sourcePath, std::wstrin
     }
     // A shared backup cannot opt this player into sending their ID to a rank provider.
     imported.settings.compareOwnMmr = config_.settings.compareOwnMmr;
+    // Nor can it switch on automatic key presses.
+    imported.settings.autoQueue = config_.settings.autoQueue;
     imported.settings.firstRun = config_.settings.firstRun;
 
     if (persistenceBlocked_) {

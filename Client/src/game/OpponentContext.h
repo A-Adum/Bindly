@@ -70,6 +70,7 @@ struct OpponentSnapshot {
   int goalSpeedKph = -1;
   int localMmr = -1;
   bool overtime = false;
+  bool matchEnded = false;  // MatchEnded arrived for matchGuid; cleared when the match changes
 };
 
 class OpponentContext {
