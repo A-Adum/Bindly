@@ -73,6 +73,9 @@ constexpr PageInfo kPages[] = {
   {PageId::About, L"About & logs", L"Version, backups and support."},
   {PageId::Mapping, L"Controller", L"Assign keys or mouse buttons across all profiles."},
   {PageId::Community, L"Community", L"Explore shared wheels and controller skins."},
+#ifdef BINDLY_FLIPKIT
+  {PageId::Mechanics, L"Mechanics", L"Flipkit sequences for offline and online Free Play."},
+#endif
 };
 static_assert(std::size(kPages) == static_cast<size_t>(PageId::Count));
 
@@ -83,6 +86,9 @@ struct NavItem {
 const NavItem kNav[] = {
   {PageId::Dashboard, icon::kHome}, {PageId::QuickChats, icon::kChat},
   {PageId::Calibration, icon::kGame}, {PageId::TestMode, icon::kPlay},
+#ifdef BINDLY_FLIPKIT
+  {PageId::Mechanics, icon::kBolt},
+#endif
   {PageId::Community, icon::kPeople}, {PageId::Settings, icon::kSettings}
 };
 PageId ParentPage(PageId page) {
@@ -265,6 +271,9 @@ void MainWindow::NavigateTo(PageId page) {
   if (page < PageId::Dashboard || page >= PageId::Count || page == page_) return;
   if (page_ == PageId::Community) community_.Leave();
   if (page_ == PageId::Calibration) calibration_.OnLeave();
+#ifdef BINDLY_FLIPKIT
+  if (page_ == PageId::Mechanics) mechanics_.OnLeave();
+#endif
   if (toastKind_ == ToastKind::Info || toastKind_ == ToastKind::Success) toastText_.clear();
   if (page == PageId::TestMode && !app_.chat().testMode()) {
     app_.CloseRadialMenu();
@@ -435,10 +444,12 @@ bool MainWindow::PickFile(bool save, const wchar_t* title, const std::wstring& s
     dialog->SetOptions(flags | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                        (save ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST));
     const bool png = kind == FileKind::SkinPng;
+    const bool flipkit = kind == FileKind::FlipkitSettings;
     const COMDLG_FILTERSPEC filter = png ? COMDLG_FILTERSPEC{L"Controller skin (*.png)", L"*.png"}
-                                       : COMDLG_FILTERSPEC{L"Bindly profile (*.json)", L"*.json"};
+                                   : flipkit ? COMDLG_FILTERSPEC{L"Flipkit settings (*.settings)", L"*.settings"}
+                                             : COMDLG_FILTERSPEC{L"Bindly profile (*.json)", L"*.json"};
     dialog->SetFileTypes(1, &filter);
-    dialog->SetDefaultExtension(png ? L"png" : L"json");
+    dialog->SetDefaultExtension(png ? L"png" : flipkit ? L"settings" : L"json");
     dialog->SetTitle(title ? title : (save ? L"Export profile" : L"Import profile"));
     if (!suggestedName.empty()) dialog->SetFileName(suggestedName.c_str());
     hr = dialog->Show(hwnd_);
@@ -644,7 +655,11 @@ void MainWindow::UpdateTimers() {
   update(kCaretTimer, shown && !modalDialog_ && ui_.wantsCaretTimer(), caretTimerOn_, 500);
   // The Controller page renders live stick values, so it needs the same repaint cadence
   // as an in-flight message; it reuses this timer rather than owning one.
+  // Mechanics shows the worker's live status, a preview playhead and polled key capture.
   const bool liveController = page_ == PageId::TestMode ||
+#ifdef BINDLY_FLIPKIT
+                              page_ == PageId::Mechanics ||
+#endif
                               (page_ == PageId::Calibration && calibration_.NeedsAnimation()) ||
                               (page_ == PageId::Mapping && app_.hotkeys().ConnectedGamepadCount() > 0);
   update(kAnimTimer, textures_.busy() || app_.updateChecker().busy() || (shown && ((page_ == PageId::Community && community_.busy()) ||
@@ -684,6 +699,9 @@ bool MainWindow::PageModalOpen() const {
     case PageId::Calibration: return calibration_.modalOpen();
     case PageId::Community: return community_.modalOpen();
     case PageId::About: return about_.modalOpen();
+#ifdef BINDLY_FLIPKIT
+    case PageId::Mechanics: return mechanics_.modalOpen();
+#endif
     default: return false;
   }
 }
@@ -729,6 +747,9 @@ void MainWindow::DrawFrame(Context& ui) {
     case PageId::Mapping: mapping_.Draw(ui, content, ctx, calibration_); break;
     case PageId::TestMode: test_.Draw(ui, content, ctx); break;
     case PageId::About: about_.Draw(ui, content, ctx); break;
+#ifdef BINDLY_FLIPKIT
+    case PageId::Mechanics: mechanics_.Draw(ui, content, ctx, app_.mechanics()); break;
+#endif
     default: break;
   }
   ui.EndFx(fx);

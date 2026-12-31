@@ -220,6 +220,7 @@ inline const wchar_t* kList = L"\uEA37";
 inline const wchar_t* kGrid = L"\uF0E2";
 inline const wchar_t* kMore = L"\uE712";
 inline const wchar_t* kImport = L"\uE8B5";
+inline const wchar_t* kBolt = L"\uE945";
 inline const wchar_t* kExport = L"\uEDE1";
 inline const wchar_t* kDrag = L"\uE76F";
 }  // namespace icon

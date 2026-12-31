@@ -12,6 +12,9 @@
 #include "game/RocketLeagueWindow.h"
 #include "game/OpponentContext.h"
 #include "input/HotkeyManager.h"
+#ifdef BINDLY_FLIPKIT
+#include "mechanics/Trainer.h"
+#endif
 #include "net/AuthManager.h"
 #include "net/UpdateChecker.h"
 #include "ui/Host.h"
@@ -57,6 +60,9 @@ class App {
   // main window until it presses the requeue key once or gives up.
   void OnMatchEnded();
   void TickAutoQueue();
+#ifdef BINDLY_FLIPKIT
+  mechanics::Trainer& mechanics() { return mechanics_; }
+#endif
 
   inline static constexpr wchar_t kAppName[] = L"Bindly";
   inline static constexpr wchar_t kWindowClass[] = L"Chatter.MainWindow";
@@ -90,6 +96,11 @@ class App {
   bool                                quitting_ = false;
   std::wstring                        bindingIssue_;
   bool                                hotkeysReady_ = false;
+#ifdef BINDLY_FLIPKIT
+  mechanics::Trainer::Hooks MechanicsHooks();
+  // Last member: its worker reads hotkeys_, chat_ and radialWindow_, so it must stop first.
+  mechanics::Trainer                  mechanics_{MechanicsHooks()};
+#endif
 };
 
 }  // namespace chatter

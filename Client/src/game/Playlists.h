@@ -80,6 +80,8 @@ inline constexpr PlaylistInfo kPlaylists[] = {
     {88, L"Jump Jam", true, false, 0},
 };
 
+inline constexpr int kOnlineFreePlay = 73;
+
 inline const PlaylistInfo* FindPlaylist(int id) {
   for (const auto& playlist : kPlaylists)
     if (playlist.id == id) return &playlist;

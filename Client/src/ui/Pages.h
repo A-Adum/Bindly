@@ -5,11 +5,15 @@
 // duplicated state to keep in sync.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "ui/Host.h"
+#ifdef BINDLY_FLIPKIT
+#include "mechanics/Trainer.h"
+#endif
 #include "ui/Ui.h"
 #include "ui/WheelEditor.h"
 #include "input/ControllerCalibration.h"
@@ -211,6 +215,47 @@ class TestPage {
   size_t wheel_ = 0;
   std::wstring profileId_;
 };
+
+#ifdef BINDLY_FLIPKIT
+// Flipkit mechanics trainer. Private builds only.
+class MechanicsPage {
+ public:
+  void Draw(Context& ui, const Rect& body, PageContext& ctx, mechanics::Trainer& trainer);
+  bool modalOpen() const { return modal_ != Modal::None; }
+  void OnLeave();
+
+ private:
+  enum class Modal { None, Arm, Reset, RestoreBinds, Capture, Import };
+  void DrawHeader(Context& ui, Rect& area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawEditor(Context& ui, Rect area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawMoveList(Context& ui, Rect area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawTimeline(Context& ui, Rect area, const Rect& view, const mechanics::Move& move, int previewAt);
+  void DrawSteps(Context& ui, Rect area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawInspector(Context& ui, Rect area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawBinds(Context& ui, Rect area, mechanics::Trainer& trainer);
+  void DrawSetup(Context& ui, Rect area, PageContext& ctx, mechanics::Trainer& trainer);
+  void DrawModal(Context& ui, const Rect& body, PageContext& ctx, mechanics::Trainer& trainer);
+  void PollCapture(Context& ui, const Rect& box, PageContext& ctx, mechanics::Trainer& trainer);
+  void Assign(const Hotkey& key, PageContext& ctx, mechanics::Trainer& trainer);
+  void OpenModal(Context& ui, Modal modal);
+  void OpenCapture(Context& ui, int listen, mechanics::Trainer& trainer);
+  void Pick(size_t index);
+  void SetDuration(int ms, PageContext& ctx, mechanics::Trainer& trainer);
+
+  int tab_ = 0;
+  size_t index_ = 0;
+  int side_ = 0;
+  int selected_ = 0;
+  bool previewing_ = false;
+  uint64_t previewStart_ = 0;
+  Modal modal_ = Modal::None;
+  int listen_ = -1;  // -1 = the selected move's trigger, else a game bind
+  std::array<bool, 256> heldAtOpen_{};
+  uint32_t padAtOpen_ = 0;
+  std::wstring warning_;
+  std::wstring importPath_;
+};
+#endif
 
 class AboutPage {
  public:

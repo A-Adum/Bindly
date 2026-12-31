@@ -2,6 +2,7 @@
 #include "game/OpponentContext.h"
 #include "core/Json.h"
 #include "core/StringUtil.h"
+#include "game/Playlists.h"
 
 #include <cassert>
 #include <chrono>
@@ -329,6 +330,77 @@ void CheckMatchEnded() {
   Feed(offline, "MatchEnded", R"({"MatchGuid":"","WinnerTeamNum":0})");
   assert(!offline.Snapshot().matchEnded);
 }
+
+// The mechanics trainer unlocks Online Free Play and live online matches from this id, so it
+// must never outlive the session or stay unlocked for offline matches and the podium.
+void CheckLivePlaylist() {
+  using namespace std::chrono_literals;
+  OpponentContext c;
+  assert(!c.LiveOnlinePlaylist(1h));
+  Feed(c, "UpdateState", Frame(me, kOnlineFreePlay, "F"));
+  assert(c.LiveOnlinePlaylist(1h) == kOnlineFreePlay);
+  assert(!c.LiveOnlinePlaylist(-1ns));  // updates stopped
+  Feed(c, "MatchDestroyed", R"({"MatchGuid":"F"})");
+  assert(!c.LiveOnlinePlaylist(1h));
+  Feed(c, "UpdateState", Frame(me, kOnlineFreePlay, "F"));
+  Feed(c, "UpdateState", Frame(roster, 11, "R"));
+  assert(c.LiveOnlinePlaylist(1h) == 11);
+  // Offline matches carry no match id.
+  Feed(c, "UpdateState", Frame(roster, 8, ""));
+  assert(!c.LiveOnlinePlaylist(1h));
+  // The podium keeps streaming after MatchEnded; the next match unlocks again.
+  Feed(c, "UpdateState", Frame(roster, 11, "R"));
+  Feed(c, "MatchEnded", R"({"MatchGuid":"R","WinnerTeamNum":1})");
+  assert(!c.LiveOnlinePlaylist(1h));
+  Feed(c, "UpdateState", Frame(roster, 11, "S"));
+  assert(c.LiveOnlinePlaylist(1h) == 11);
+  // A replay of another match is not a live online session.
+  Feed(c, "UpdateState", Frame(roster, 11, "T", target, true));
+  assert(!c.LiveOnlinePlaylist(1h));
+  Feed(c, "UpdateState", Frame(me, kOnlineFreePlay, "F"));
+  Access::Disconnect(c);
+  assert(!c.LiveOnlinePlaylist(1h));
+}
+// Kickoff bot arms from RoundStarted, so it must belong to a live online match only.
+void CheckKickoff() {
+  using namespace std::chrono_literals;
+  OpponentContext c;
+  assert(!c.TakeKickoff(1h));
+  Feed(c, "UpdateState", Frame());
+  Feed(c, "RoundStarted", R"({"MatchGuid":"A"})");
+  assert(c.TakeKickoff(1h));
+  assert(!c.TakeKickoff(1h));  // reported once
+  Feed(c, "RoundStarted", R"({"MatchGuid":"other"})");
+  assert(!c.TakeKickoff(1h));
+  // Offline matches carry no match id.
+  Feed(c, "UpdateState", Frame(roster, 8, ""));
+  Feed(c, "RoundStarted", R"({"MatchGuid":""})");
+  assert(!c.TakeKickoff(1h));
+  // Online Free Play is not a kickoff match.
+  Feed(c, "UpdateState", Frame(me, kOnlineFreePlay, "F"));
+  Feed(c, "RoundStarted", R"({"MatchGuid":"F"})");
+  assert(!c.TakeKickoff(1h));
+  // The podium and replays are not live kickoffs.
+  Feed(c, "UpdateState", Frame());
+  Feed(c, "MatchEnded", R"({"MatchGuid":"A","WinnerTeamNum":1})");
+  Feed(c, "RoundStarted", R"({"MatchGuid":"A"})");
+  assert(!c.TakeKickoff(1h));
+  Feed(c, "UpdateState", Frame(roster, 11, "B"));
+  Feed(c, "GoalReplayStart", R"({"MatchGuid":"B"})");
+  Feed(c, "RoundStarted", R"({"MatchGuid":"B"})");
+  assert(!c.TakeKickoff(1h));
+  Feed(c, "GoalReplayEnd", "{}");
+  Feed(c, "RoundStarted", R"({"MatchGuid":"B"})");
+  assert(c.TakeKickoff(1h));
+  Feed(c, "RoundStarted", R"({"MatchGuid":"B"})");
+  assert(!c.TakeKickoff(-1ns));  // aged out
+  assert(!c.TakeKickoff(1h));
+  // A destroyed match clears a pending kickoff.
+  Feed(c, "UpdateState", Frame(roster, 11, "C"));
+  Feed(c, "RoundStarted", R"({"MatchGuid":"C"})");
+  Feed(c, "MatchDestroyed", R"({"MatchGuid":"C"})");
+  assert(!c.TakeKickoff(1h));
+}
 }  // namespace
 
 int main() {
@@ -338,4 +410,6 @@ int main() {
   CheckPrivacyAndCache();
   CheckReset();
   CheckMatchEnded();
+  CheckLivePlaylist();
+  CheckKickoff();
 }

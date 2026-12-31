@@ -1,5 +1,9 @@
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
+#ifdef BINDLY_FLIPKIT
+#include "chat/DirectChat.h"
+#include "core/PathUtil.h"
+#endif
 #include "config/Serialize.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
@@ -510,7 +514,8 @@ void QuickChatManager::WorkerMain() {
 struct QuickChatManager::DispatchTrace {
   Clock::time_point start = Clock::now();
   DispatchResult result = DispatchResult::Prepare;
-  enum class Stop { Cancelled, Input, Modifier, Worker } stop = Stop::Cancelled;
+  enum class Stop { Cancelled, Input, Modifier, Worker, Direct } stop = Stop::Cancelled;
+  bool direct = false;  // handed to the game's Stats API instead of typed
   unsigned retries = 0;
   unsigned recovered = 0;
   unsigned unicode = 0;
@@ -531,6 +536,38 @@ void QuickChatManager::Execute(const Job& job) {
   // One cleanup and outcome even on an interrupted wait or a worker error.
   Finish(job, trace);
 }
+
+#ifdef BINDLY_FLIPKIT
+// True when the job is finished, sent or not. False means nothing left Bindly, so type it.
+bool QuickChatManager::SendDirect(const Job& job, DispatchTrace& trace) {
+  const auto install = direct::Load(AppDataDir());
+  const auto command = direct::Command(install, job.channel, job.message);
+  if (command.empty()) {
+    if (install.state == direct::State::Ready || install.state == direct::State::Outdated)
+      LogInfo(L"chat", L"#%llu typing instead of direct chat: %ls", job.id,
+              install.state == direct::State::Ready ? L"the game wouldn't accept this line"
+                                                    : L"TAGame.upk changed since it was patched");
+    return false;
+  }
+  if (!StillSafe(job, nullptr)) return true;
+  SetPhase(ExecPhase::Sending);
+  switch (direct::Send(install.port, command)) {
+    case direct::SendResult::Unavailable:
+      LogWarn(L"chat", L"#%llu direct chat unavailable on port %d; typing instead", job.id, install.port);
+      return false;
+    case direct::SendResult::Interrupted:
+      trace.result = DispatchResult::Enter;
+      trace.stop = DispatchTrace::Stop::Direct;
+      return true;
+    case direct::SendResult::Sent:
+      break;
+  }
+  { std::lock_guard lock(mutex_); typed_ = total_; }
+  trace.direct = true;
+  trace.result = DispatchResult::Completed;
+  return true;
+}
+#endif
 
 void QuickChatManager::Dispatch(const Job& job, DispatchTrace& trace) {
   auto senderFailure = [&] {
@@ -556,6 +593,9 @@ void QuickChatManager::Dispatch(const Job& job, DispatchTrace& trace) {
     if (it != slotCooldownUntil_.end()) wait = std::max(wait, Remaining(it->second));
   }
   if (!WaitOrAbort(wait, job)) return;
+#ifdef BINDLY_FLIPKIT
+  if (!job.test && SendDirect(job, trace)) return;
+#endif
   if (!job.test && InputSender::PhysicalModifiersDown()) {
     const auto started = Clock::now();
     do {
@@ -655,14 +695,17 @@ void QuickChatManager::Finish(const Job& job, const DispatchTrace& trace) {
   const bool cancelled = !success && trace.stop == Stop::Cancelled;
   const bool modifier = !success && trace.stop == Stop::Modifier;
   sender_.ReleaseHeldModifiers();
-  const wchar_t* reason = L"Windows input dispatched; game receipt unknown";
+  const wchar_t* reason = trace.direct ? L"Handed to Rocket League without typing; game receipt unknown"
+                                       : L"Windows input dispatched; game receipt unknown";
   if (cancelled) {
     reason = L"Message cancelled";
     StillSafe(job, &reason);
   } else if (modifier) {
     reason = L"Modifier held too long";
   } else if (!success) {
-    reason = trace.stop == Stop::Worker ? L"Input worker error" : sender_.lastError().c_str();
+    reason = trace.stop == Stop::Worker   ? L"Input worker error"
+             : trace.stop == Stop::Direct ? L"Direct chat was cut off; check the game before sending again"
+                                          : sender_.lastError().c_str();
   }
   auto& usage = UsageAnalytics::Get();
   if (job.test) {

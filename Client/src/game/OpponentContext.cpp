@@ -481,6 +481,9 @@ void OpponentContext::ResetMatchLocked() {
   localPrimaryId_.clear();
   localTargetKnown_ = false;
   replay_ = false;
+  stateAt_ = {};
+  kickoffPending_ = false;
+  kickoffAt_ = {};
   ++rankGeneration_;
   rankPending_ = false;
 }
@@ -493,7 +496,7 @@ void OpponentContext::ProcessPacket(std::string_view text) {
   if (event != L"UpdateState" && event != L"GoalScored" && event != L"CrossbarHit" &&
       event != L"ClockUpdatedSeconds" && event != L"MatchCreated" && event != L"MatchDestroyed" &&
       event != L"GoalReplayStart" && event != L"GoalReplayEnd" && event != L"PlayerLeft" &&
-      event != L"MatchEnded") return;
+      event != L"MatchEnded" && event != L"RoundStarted") return;
   // Avoid a deep DOM copy on each telemetry tick; only encoded Data needs decoding.
   const auto& raw = root[L"Data"];
   json::Value decoded;
@@ -537,6 +540,15 @@ void OpponentContext::ProcessPacket(std::string_view text) {
     PublishLocked();
     if (notifyWindow_) PostMessageW(notifyWindow_, WM_CHATTER_EVENT,
                                    static_cast<WPARAM>(ChatterEvent::MatchEnded), 0);
+    return;
+  }
+  if (event == L"RoundStarted") {
+    // The active state begins after a kickoff countdown; only live online matches count.
+    if (guid.empty() || guid != state_.matchGuid || state_.matchEnded || replay_ ||
+        !state_.localTeamKnown || state_.playlistId == 0 || state_.playlistId == kOnlineFreePlay)
+      return;
+    kickoffPending_ = true;
+    kickoffAt_ = std::chrono::steady_clock::now();
     return;
   }
   if (!state_.localTeamKnown) return;
@@ -590,7 +602,8 @@ void OpponentContext::UpdateStateLocked(const json::Value& data) {
   if (!players.isArray() || !game.isObject()) return;
   auto guid = data[L"MatchGuid"].asString();
   const bool replay = game[L"bReplay"].asBool();
-  const int playlistId = game[L"PlaylistId"].asInt(replay && guid == state_.matchGuid ? state_.playlistId : 0);
+  // Goal replays during a live match keep its id; a replay of another match is not live.
+  const int playlistId = replay && guid != state_.matchGuid ? 0 : game[L"PlaylistId"].asInt(0);
   bool changed = state_.matchGuid != guid || state_.playlistId != playlistId;
   if (changed) {
     ResetMatchLocked();
@@ -598,6 +611,7 @@ void OpponentContext::UpdateStateLocked(const json::Value& data) {
     state_.playlistId = playlistId;
     state_.status = L"Waiting to identify your team";
   }
+  stateAt_ = std::chrono::steady_clock::now();
   // Goal replays can rewind the scoreboard and switch POV. Keep the last live frame.
   replay_ = replay;
   if (replay_) {

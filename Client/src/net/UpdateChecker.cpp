@@ -86,6 +86,11 @@ bool UpdateChecker::busy() const {
 }
 
 void UpdateChecker::InstallAsync() {
+#ifdef BINDLY_FLIPKIT
+  // A release download is the public build, which has no mechanics trainer.
+  InstallFailed(L"This build includes the mechanics trainer, so it doesn't install public releases. "
+                L"Pull the new source and rebuild with build-mingw.bat flipkit.");
+#else
   if (checking_.exchange(true)) return;
   if (thread_.joinable()) thread_.join();
   bool installable = false;
@@ -104,6 +109,7 @@ void UpdateChecker::InstallAsync() {
     checking_ = false;
     OpenDownloadPage();
   }
+#endif
 }
 
 void UpdateChecker::InstallFailed(std::wstring message) {

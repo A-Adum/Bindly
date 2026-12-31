@@ -1,0 +1,19 @@
+[package]
+name = "bindly-direct-chat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Private: adds Bindly's direct chat command to Rocket League's TAGame.upk"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+flate2 = "1"
+getrandom = "0.3"
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+strip = true
+
+[workspace]

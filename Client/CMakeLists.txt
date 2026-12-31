@@ -63,6 +63,25 @@ add_executable(Chatter
     res/Chatter.rc
 )
 
+# Private builds only: the Flipkit mechanics trainer plays gameplay inputs, which the public
+# Bindly promises never to do. The output gets its own name so it can't be shipped by mistake.
+option(BINDLY_FLIPKIT "Build Bindly-Flipkit.exe with the private mechanics trainer" OFF)
+if(BINDLY_FLIPKIT)
+    target_sources(Chatter PRIVATE
+        src/mechanics/Mechanics.cpp
+        src/mechanics/Playback.cpp
+        src/mechanics/FreePlayGuard.cpp
+        src/mechanics/Runtime.cpp
+        src/mechanics/Trainer.cpp
+        src/ui/MechanicsPage.cpp
+        src/chat/DirectChat.cpp
+    )
+    target_compile_definitions(Chatter PRIVATE BINDLY_FLIPKIT)
+    set(BINDLY_OUTPUT_NAME Bindly-Flipkit)
+else()
+    set(BINDLY_OUTPUT_NAME Bindly)
+endif()
+
 # windres does not always track nested includes on incremental builds.
 set_property(SOURCE res/Chatter.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Version.h"
@@ -70,7 +89,7 @@ set_property(SOURCE res/Chatter.rc APPEND PROPERTY OBJECT_DEPENDS
 )
 target_compile_features(Chatter PRIVATE cxx_std_20)
 set_target_properties(Chatter PROPERTIES
-    OUTPUT_NAME Bindly
+    OUTPUT_NAME ${BINDLY_OUTPUT_NAME}
     CXX_EXTENSIONS OFF
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
@@ -201,6 +220,18 @@ target_link_libraries(test_live_roster PRIVATE ole32 shell32 uuid wininet ws2_32
 if(MINGW)
     target_link_options(test_live_roster PRIVATE -static -pthread)
 endif()
+# The mechanics code is tested in every configuration, even though only BINDLY_FLIPKIT
+# builds link it into the app.
+add_executable(test_mechanics tools/test_mechanics.cpp src/mechanics/Mechanics.cpp src/mechanics/Runtime.cpp
+    src/input/KeyNames.cpp src/core/Json.cpp src/core/StringUtil.cpp)
+# Direct chat is private too, and tested everywhere for the same reason.
+add_executable(test_direct_chat tools/test_direct_chat.cpp src/chat/DirectChat.cpp
+    src/core/Json.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp)
+target_compile_definitions(test_direct_chat PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(test_direct_chat PRIVATE ole32 shell32 uuid ws2_32)
+if(MINGW)
+    target_link_options(test_direct_chat PRIVATE -static -pthread)
+endif()
 add_executable(test_input_sender tools/test_input_sender.cpp src/input/InputSender.cpp src/core/StringUtil.cpp)
 add_executable(test_chat_pipeline tools/test_chat_pipeline.cpp
     src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp
@@ -210,14 +241,22 @@ add_executable(test_chat_pipeline tools/test_chat_pipeline.cpp
     src/chat/VariantSelector.cpp src/net/UsageAnalytics.cpp)
 target_compile_definitions(test_chat_pipeline PRIVATE BINDLY_CHAT_TEST)
 target_link_libraries(test_chat_pipeline PRIVATE ole32 shell32 uuid wininet ws2_32 winhttp bcrypt)
-foreach(target IN ITEMS test_input_sender test_chat_pipeline)
+add_executable(test_direct_pipeline tools/test_direct_pipeline.cpp
+    src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp
+    src/config/Model.cpp src/config/Serialize.cpp src/config/ConfigManager.cpp src/config/ProfileManager.cpp
+    src/input/KeyNames.cpp src/input/InputSender.cpp src/game/OpponentContext.cpp
+    src/chat/QuickChatManager.cpp src/chat/OpponentTemplate.cpp src/chat/SmartChatRules.cpp
+    src/chat/VariantSelector.cpp src/net/UsageAnalytics.cpp)
+target_compile_definitions(test_direct_pipeline PRIVATE BINDLY_CHAT_TEST BINDLY_FLIPKIT)
+target_link_libraries(test_direct_pipeline PRIVATE ole32 shell32 uuid wininet ws2_32 winhttp bcrypt)
+foreach(target IN ITEMS test_input_sender test_chat_pipeline test_direct_pipeline)
     target_compile_definitions(${target} PRIVATE BINDLY_INPUT_TEST _WIN32_WINNT=0x0A00 WINVER=0x0A00)
     target_link_libraries(${target} PRIVATE user32)
     if(MINGW)
         target_link_options(${target} PRIVATE -static -pthread)
     endif()
 endforeach()
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_live_roster test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community test_update)
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_live_roster test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community test_update test_mechanics test_direct_chat test_direct_pipeline)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

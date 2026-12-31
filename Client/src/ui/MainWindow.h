@@ -142,6 +142,9 @@ class MainWindow : public IAppHost {
   MappingPage     mapping_;
   TestPage       test_;
   AboutPage      about_;
+#ifdef BINDLY_FLIPKIT
+  MechanicsPage  mechanics_;
+#endif
 
   bool         capturing_ = false;
   std::wstring toastText_;

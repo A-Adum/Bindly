@@ -5,6 +5,7 @@
 #include <dwrite.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -31,7 +32,8 @@ class RadialWindow {
 
   void Show(HWND gameWindow, bool previewMode = false);
   void Hide();
-  bool IsOpen() const { return visible_; }
+  // Read by the mechanics worker thread in Flipkit builds, hence atomic.
+  bool IsOpen() const { return visible_.load(std::memory_order_relaxed); }
   bool isPreview() const { return previewMode_; }
 
   void NextPage();
@@ -77,7 +79,7 @@ class RadialWindow {
   App&                         app_;
   HWND                         hwnd_ = nullptr;
   HINSTANCE                    instance_ = nullptr;
-  bool                         visible_ = false;
+  std::atomic<bool>            visible_{false};
   bool                         previewMode_ = false;
   bool                         practice_ = false;
   HWND                         previewOwner_ = nullptr;

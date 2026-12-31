@@ -90,6 +90,24 @@ class OpponentContext {
     std::lock_guard lock(mutex_);
     return state_.statsConnected;
   }
+  // True once per RoundStarted for the live online match; clears after it is taken or ages out.
+  bool TakeKickoff(std::chrono::steady_clock::duration maxAge) {
+    std::lock_guard lock(mutex_);
+    const bool pending =
+        kickoffPending_ && std::chrono::steady_clock::now() - kickoffAt_ <= maxAge;
+    kickoffPending_ = false;
+    return pending;
+  }
+  // Playlist of the online session the Stats API last streamed, or 0 when none is live: no
+  // UpdateState arrived for maxAge, the session has no match id (offline), or the match ended.
+  // Updates stop outside a session and the podium keeps streaming after MatchEnded.
+  int LiveOnlinePlaylist(std::chrono::steady_clock::duration maxAge) const {
+    std::lock_guard lock(mutex_);
+    return state_.playlistId && !state_.matchGuid.empty() && !state_.matchEnded &&
+                   std::chrono::steady_clock::now() - stateAt_ <= maxAge
+               ? state_.playlistId
+               : 0;
+  }
   // Random has no fixed answer here (nullopt): callers draw it with PickRandomOpponent.
   std::optional<OpponentPlayer> Resolve(OpponentTarget target) const;
   static std::optional<OpponentPlayer> ResolveFromSnapshot(const OpponentSnapshot& snapshot,
@@ -146,6 +164,9 @@ class OpponentContext {
   std::atomic<bool> stopping_{false};
   std::atomic<uintptr_t> activeSocket_{static_cast<uintptr_t>(~uintptr_t{0})};
   bool replay_ = false;
+  std::chrono::steady_clock::time_point stateAt_{};  // last UpdateState for state_.playlistId
+  bool kickoffPending_ = false;  // RoundStarted arrived for the live online match
+  std::chrono::steady_clock::time_point kickoffAt_{};
   bool compareOwnMmr_ = false;
   std::wstring localPrimaryId_;  // never exposed via Snapshot or queued without consent
   bool localTargetKnown_ = false;  // this live view unambiguously identifies the same account

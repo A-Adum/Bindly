@@ -1,0 +1,6 @@
+/target/
+# Game package keys stay out of the repository. The patcher needs both files to build:
+# copy them from Hebnix (hebnix-patcher/src/upk_keys.rs, hebnix-app/assets/upk_keys.txt)
+# and point the include_str! path in upk_keys.rs at "upk_keys.txt".
+/src/hebnix/upk_keys.rs
+/src/hebnix/upk_keys.txt

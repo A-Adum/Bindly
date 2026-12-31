@@ -51,6 +51,9 @@ bool StartupRequested(const std::wstring& commandLine) {
 App::App() = default;
 App::~App() {
   auth_.SetNotifyWindow(nullptr);
+#ifdef BINDLY_FLIPKIT
+  mechanics_.Shutdown();
+#endif
   hotkeys_.Shutdown();
   chat_.Stop();
   opponents_.Stop();
@@ -58,6 +61,16 @@ App::~App() {
   if (window_) window_->Destroy();
   if (singleInstanceMutex_) CloseHandle(singleInstanceMutex_);
 }
+
+#ifdef BINDLY_FLIPKIT
+mechanics::Trainer::Hooks App::MechanicsHooks() {
+  return {[this] { return hotkeys_.GamepadButtons(); },
+          [this] { return chat_.Status().busy || (radialWindow_ && radialWindow_->IsOpen()); },
+          // PacketSendRate is at least 1 per second while a session runs.
+          [this] { return opponents_.LiveOnlinePlaylist(std::chrono::milliseconds(1500)); },
+          [this] { return opponents_.TakeKickoff(std::chrono::milliseconds(1500)); }};
+}
+#endif
 
 ui::PageContext App::pageContext() {
   return {config_, profiles_, chat_, hotkeys_, game_, opponents_, *window_, updateChecker_, auth_};
@@ -139,6 +152,9 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   chat_.Start(window_->hwnd());
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
+#ifdef BINDLY_FLIPKIT
+  mechanics_.Start();
+#endif
   window_->RestoreUsageConsent();
   window_->MoveStartupEntry();
   if (restoredBackup || !config_.lastError().empty())
@@ -163,6 +179,9 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   }
   hotkeysReady_ = false;
   window_->ObserveUsage();
+#ifdef BINDLY_FLIPKIT
+  mechanics_.Shutdown();
+#endif
   hotkeys_.Shutdown();
   chat_.Stop();
   UsageAnalytics::Get().Shutdown();
@@ -229,6 +248,9 @@ void App::OnHotkey(HotkeyKind kind) {
       hotkeys_.ReleaseMappings();
       chat_.CancelCurrent(true);
       StopAutoQueue(L"cancelled by the emergency cancel shortcut");
+#ifdef BINDLY_FLIPKIT
+      mechanics_.Cancel(L"Stopped by the emergency cancel shortcut.");
+#endif
       break;
     case HotkeyKind::NextProfile: SwitchProfile(true); break;
     case HotkeyKind::PrevProfile: SwitchProfile(false); break;
@@ -246,6 +268,9 @@ void App::RequestQuit() {
   if (quitting_) return;
   quitting_ = true;
   hotkeysReady_ = false;
+#ifdef BINDLY_FLIPKIT
+  mechanics_.Shutdown();
+#endif
   if (radialWindow_) radialWindow_->Destroy();
   hotkeys_.Shutdown();
   chat_.Stop();
@@ -307,6 +332,9 @@ void App::OpenRadialMenu(bool preview) {
   if (quitting_ || (window_->onboardingOpen() && (preview || !window_->checkingSend()))) return;
   if (!preview && !config_.settings().enableRadialMenu) return;
   if (!radialWindow_) return;
+#ifdef BINDLY_FLIPKIT
+  if (!preview && mechanics_.playing()) return;  // its held keys would end up in the chat box
+#endif
   hotkeys_.ReleaseMappings();
   radialWindow_->Show(game_.Window(), preview);
 }
