@@ -74,7 +74,6 @@ if(BINDLY_FLIPKIT)
         src/mechanics/Runtime.cpp
         src/mechanics/Trainer.cpp
         src/ui/MechanicsPage.cpp
-        src/chat/DirectChat.cpp
     )
     target_compile_definitions(Chatter PRIVATE BINDLY_FLIPKIT)
     set(BINDLY_OUTPUT_NAME Bindly-Flipkit)
@@ -82,8 +81,34 @@ else()
     set(BINDLY_OUTPUT_NAME Bindly)
 endif()
 
+target_sources(Chatter PRIVATE src/chat/DirectChat.cpp src/chat/DirectInstall.cpp)
+
+# The instant chat patcher is a Rust program carried inside the executable as a resource,
+# because the updater replaces only that one file.
+find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin")
+if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "Rust is required to build Bindly's instant chat patcher. Install it from https://rustup.rs.")
+endif()
+set(DIRECT_CHAT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools/direct-chat")
+set(DIRECT_CHAT_TARGET "${CMAKE_CURRENT_BINARY_DIR}/direct-chat")
+set(DIRECT_CHAT_EXE "${DIRECT_CHAT_TARGET}/release/bindly-direct-chat.exe")
+file(GLOB_RECURSE DIRECT_CHAT_SOURCES CONFIGURE_DEPENDS "${DIRECT_CHAT_DIR}/src/*")
+add_custom_command(OUTPUT "${DIRECT_CHAT_EXE}"
+    COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${DIRECT_CHAT_TARGET}"
+            "${CARGO_EXECUTABLE}" build --release --locked
+    COMMAND "${CMAKE_COMMAND}" -E touch "${DIRECT_CHAT_EXE}"
+    DEPENDS ${DIRECT_CHAT_SOURCES} "${DIRECT_CHAT_DIR}/Cargo.toml" "${DIRECT_CHAT_DIR}/Cargo.lock"
+            "${DIRECT_CHAT_DIR}/.cargo/config.toml"
+    WORKING_DIRECTORY "${DIRECT_CHAT_DIR}"
+    COMMENT "Building the instant chat patcher"
+    VERBATIM)
+add_custom_target(direct_chat_patcher DEPENDS "${DIRECT_CHAT_EXE}")
+add_dependencies(Chatter direct_chat_patcher)
+target_include_directories(Chatter PRIVATE "${DIRECT_CHAT_TARGET}/release")
+
 # windres does not always track nested includes on incremental builds.
 set_property(SOURCE res/Chatter.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${DIRECT_CHAT_EXE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app/Version.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/res/Chatter.manifest"
 )
@@ -155,6 +180,7 @@ add_executable(smoke_test
     src/chat/OpponentTemplate.cpp
     src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp
+    src/chat/DirectChat.cpp
     src/net/UsageAnalytics.cpp
     src/ui/RadialPresentation.cpp
     src/ui/WheelEditor.cpp
@@ -224,14 +250,17 @@ endif()
 # builds link it into the app.
 add_executable(test_mechanics tools/test_mechanics.cpp src/mechanics/Mechanics.cpp src/mechanics/Runtime.cpp
     src/input/KeyNames.cpp src/core/Json.cpp src/core/StringUtil.cpp)
-# Direct chat is private too, and tested everywhere for the same reason.
 add_executable(test_direct_chat tools/test_direct_chat.cpp src/chat/DirectChat.cpp
     src/core/Json.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp)
-target_compile_definitions(test_direct_chat PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(test_direct_chat PRIVATE ole32 shell32 uuid ws2_32)
-if(MINGW)
-    target_link_options(test_direct_chat PRIVATE -static -pthread)
-endif()
+add_executable(test_direct_install tools/test_direct_install.cpp src/chat/DirectChat.cpp src/chat/DirectInstall.cpp
+    src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp)
+foreach(target IN ITEMS test_direct_chat test_direct_install)
+    target_compile_definitions(${target} PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_libraries(${target} PRIVATE ole32 shell32 uuid user32 ws2_32)
+    if(MINGW)
+        target_link_options(${target} PRIVATE -static -pthread)
+    endif()
+endforeach()
 add_executable(test_input_sender tools/test_input_sender.cpp src/input/InputSender.cpp src/core/StringUtil.cpp)
 add_executable(test_chat_pipeline tools/test_chat_pipeline.cpp
     src/core/Json.cpp src/core/Logger.cpp src/core/PathUtil.cpp src/core/StringUtil.cpp
@@ -247,7 +276,7 @@ add_executable(test_direct_pipeline tools/test_direct_pipeline.cpp
     src/input/KeyNames.cpp src/input/InputSender.cpp src/game/OpponentContext.cpp
     src/chat/QuickChatManager.cpp src/chat/OpponentTemplate.cpp src/chat/SmartChatRules.cpp
     src/chat/VariantSelector.cpp src/net/UsageAnalytics.cpp)
-target_compile_definitions(test_direct_pipeline PRIVATE BINDLY_CHAT_TEST BINDLY_FLIPKIT)
+target_compile_definitions(test_direct_pipeline PRIVATE BINDLY_CHAT_TEST)
 target_link_libraries(test_direct_pipeline PRIVATE ole32 shell32 uuid wininet ws2_32 winhttp bcrypt)
 foreach(target IN ITEMS test_input_sender test_chat_pipeline test_direct_pipeline)
     target_compile_definitions(${target} PRIVATE BINDLY_INPUT_TEST _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -256,7 +285,7 @@ foreach(target IN ITEMS test_input_sender test_chat_pipeline test_direct_pipelin
         target_link_options(${target} PRIVATE -static -pthread)
     endif()
 endforeach()
-foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_live_roster test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community test_update test_mechanics test_direct_chat test_direct_pipeline)
+foreach(test IN ITEMS smoke_test test_smart_rules test_stats_api_payload test_live_roster test_usage_analytics test_controller_textures test_input_sender test_chat_pipeline test_community test_update test_mechanics test_direct_chat test_direct_install test_direct_pipeline)
     target_compile_features(${test} PRIVATE cxx_std_20)
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

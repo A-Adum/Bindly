@@ -57,6 +57,7 @@ App::~App() {
   hotkeys_.Shutdown();
   chat_.Stop();
   opponents_.Stop();
+  directChat_.Stop();
   if (radialWindow_) radialWindow_->Destroy();
   if (window_) window_->Destroy();
   if (singleInstanceMutex_) CloseHandle(singleInstanceMutex_);
@@ -73,7 +74,23 @@ mechanics::Trainer::Hooks App::MechanicsHooks() {
 #endif
 
 ui::PageContext App::pageContext() {
-  return {config_, profiles_, chat_, hotkeys_, game_, opponents_, *window_, updateChecker_, auth_};
+  return {config_, profiles_, chat_, hotkeys_, game_, opponents_, *window_, updateChecker_, auth_, directChat_};
+}
+
+void App::OfferDirectChat() {
+  if (directChatOffered_ || quitting_ || window_->onboardingOpen() || game_.Snapshot().foreground ||
+      directChat_.Snapshot().choice != direct::Choice::Unasked) return;
+  directChatOffered_ = true;
+  const int answer = MessageBoxW(window_->hwnd(),
+      L"Bindly can now send chat instantly, without opening the chat box or typing.\n\n"
+      L"To do that, it modifies one of Rocket League's files (TAGame.upk). This can break Epic's rules and "
+      L"could get your account banned.\n\n"
+      L"If you turn it on, Bindly installs the change the next time Rocket League is closed and reapplies it after "
+      L"game updates. Turning it off in Settings restores the original file.\n\n"
+      L"Choose No to keep typing as before.\n\nTurn on instant chat?",
+      L"Bindly — Instant chat", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+  if (quitting_ || (answer != IDYES && answer != IDNO)) return;
+  directChat_.Choose(answer == IDYES);
 }
 
 int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
@@ -150,6 +167,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   opponents_.SetCompareOwnMmr(settings.compareOwnMmr);
   opponents_.Start(window_->hwnd());
   chat_.Start(window_->hwnd());
+  directChat_.Start(AppDataDir(), window_->hwnd(), direct::WindowsInstallEnv(AppDataDir()));
   hotkeysReady_ = hotkeys_.Initialize(instance, [this](HotkeyKind kind) { OnHotkey(kind); });
   RebindHotkeys();
 #ifdef BINDLY_FLIPKIT
@@ -186,6 +204,7 @@ int App::Run(HINSTANCE instance, const std::wstring& commandLine) {
   chat_.Stop();
   UsageAnalytics::Get().Shutdown();
   opponents_.Stop();
+  directChat_.Stop();
   if (config_.dirty() && !config_.SaveNow())
     MessageBoxW(window_->hwnd(), config_.lastError().c_str(), L"Bindly — save failed", MB_ICONERROR);
   auth_.SetNotifyWindow(nullptr);

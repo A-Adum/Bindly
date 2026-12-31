@@ -56,7 +56,7 @@ Open **Community** to search approved uploads and official packs. **Preview** sh
 
 Only **Publish** needs a bindly.org email code. Check the entire active profile or original PNG before sending it for review. Approved submissions are public. Use **Preview → Report** on a community upload to send a private concern to staff without signing in. Community downloads count toward popularity; previews don't.
 
-Bindly sends chat only when you select a message. It uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
+Bindly sends chat only when you select a message. By default it uses Windows keyboard input while Rocket League is focused, without injecting code, reading game memory, or modifying game files. **Instant chat** is optional and off until you agree to it: it modifies `TAGame.upk` so lines reach the game without typing, reapplies the change after game updates and restores the original when you turn it off in **Settings**. Modifying game files can break Epic's rules and could get your account banned. Read the [third-party software rules](https://www.epicgames.com/help/en-US/c-202300000001622/a202300000015983). External software is not officially supported.
 
 Settings and profiles are local. Update checks query GitHub. A new version downloads only when you select **Update**. Enabling the game's Stats API can send opponents' public player IDs to the configured rank provider (default `mmr.kmdw.dev`). **Settings → Privacy → Compare my MMR** also sends your player ID for MMR gap comparisons. It is off by default and importing a backup does not enable it. See [Safety & privacy](https://bindly.org/docs/safety.html). Keep crash dumps and private settings out of public issues.
 
@@ -65,7 +65,7 @@ Settings and profiles are local. Update checks query GitHub. A new version downl
 <details>
 <summary><strong>Build from source</strong></summary>
 
-Run the commands below inside `Client` on Windows x64. Place the matching [SDL 2.30.12](https://github.com/libsdl-org/SDL/releases/tag/release-2.30.12) library in `Client\third_party\sdl2\lib\` first. The repository includes the headers, not the compiled library.
+Run the commands below inside `Client` on Windows x64. Place the matching [SDL 2.30.12](https://github.com/libsdl-org/SDL/releases/tag/release-2.30.12) library in `Client\third_party\sdl2\lib\` first. The repository includes the headers, not the compiled library. [Rust](https://rustup.rs) is also required for the instant chat patcher.
 
 | Toolchain | SDL library | Command |
 | --- | --- | --- |

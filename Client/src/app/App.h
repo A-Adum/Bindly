@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "chat/DirectInstall.h"
 #include "chat/QuickChatManager.h"
 #include "config/ConfigManager.h"
 #include "config/ProfileManager.h"
@@ -60,6 +61,8 @@ class App {
   // main window until it presses the requeue key once or gives up.
   void OnMatchEnded();
   void TickAutoQueue();
+  // Asks once, while the main window is open, whether Bindly may patch the game for instant chat.
+  void OfferDirectChat();
 #ifdef BINDLY_FLIPKIT
   mechanics::Trainer& mechanics() { return mechanics_; }
 #endif
@@ -92,6 +95,8 @@ class App {
   std::unique_ptr<ui::RadialWindow>   radialWindow_;
   net::UpdateChecker                  updateChecker_;
   net::AuthManager                    auth_;
+  direct::Installer                   directChat_;
+  bool                                directChatOffered_ = false;
   HANDLE                              singleInstanceMutex_ = nullptr;
   bool                                quitting_ = false;
   std::wstring                        bindingIssue_;

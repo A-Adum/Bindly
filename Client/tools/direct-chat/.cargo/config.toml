@@ -1,0 +1,3 @@
+# Bindly carries this program to PCs that may not have the Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

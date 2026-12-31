@@ -1,4 +1,5 @@
 // Run the live radial path without installing hooks, looking for a game or sending desktop input.
+#include "chat/DirectChat.h"
 #include "chat/QuickChatManager.h"
 #include "core/Logger.h"
 #include <cassert>
@@ -32,6 +33,12 @@ namespace chatter {
 RocketLeagueWindow::~RocketLeagueWindow() = default;
 HWND RocketLeagueWindow::Window() { return gameWindow; }
 HWND TestForegroundWindow() { return focused ? gameWindow : nullptr; }
+// This test covers typing. The real functions would read this PC's install and reach its game.
+namespace direct {
+Install Load(const std::wstring&) { return {}; }
+std::string Command(const Install&, ChatChannel, std::wstring_view) { return {}; }
+SendResult Send(int, std::string_view) { return SendResult::Unavailable; }
+}
 namespace input_api {
 HKL Layout(HWND) { return nullptr; }
 bool Foreground(HWND target) { return target == TestForegroundWindow(); }

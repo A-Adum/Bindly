@@ -1,4 +1,3 @@
-// Private builds only (BINDLY_FLIPKIT).
 #include "chat/DirectChat.h"
 
 #include <winsock2.h>

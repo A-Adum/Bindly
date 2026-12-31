@@ -1,4 +1,4 @@
-// Private build: when a live send uses direct chat, when it types, and that it never does both.
+// When a live send uses direct chat, when it types, and that it never does both.
 // Direct chat and Windows input are link-time substitutes; nothing reaches the game or the desktop.
 #include "chat/DirectChat.h"
 #include "chat/QuickChatManager.h"

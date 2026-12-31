@@ -1,9 +1,7 @@
 #include "chat/QuickChatManager.h"
 #include "chat/OpponentTemplate.h"
-#ifdef BINDLY_FLIPKIT
 #include "chat/DirectChat.h"
 #include "core/PathUtil.h"
-#endif
 #include "config/Serialize.h"
 #include "core/Logger.h"
 #include "core/StringUtil.h"
@@ -537,7 +535,6 @@ void QuickChatManager::Execute(const Job& job) {
   Finish(job, trace);
 }
 
-#ifdef BINDLY_FLIPKIT
 // True when the job is finished, sent or not. False means nothing left Bindly, so type it.
 bool QuickChatManager::SendDirect(const Job& job, DispatchTrace& trace) {
   const auto install = direct::Load(AppDataDir());
@@ -567,7 +564,6 @@ bool QuickChatManager::SendDirect(const Job& job, DispatchTrace& trace) {
   trace.result = DispatchResult::Completed;
   return true;
 }
-#endif
 
 void QuickChatManager::Dispatch(const Job& job, DispatchTrace& trace) {
   auto senderFailure = [&] {
@@ -593,9 +589,7 @@ void QuickChatManager::Dispatch(const Job& job, DispatchTrace& trace) {
     if (it != slotCooldownUntil_.end()) wait = std::max(wait, Remaining(it->second));
   }
   if (!WaitOrAbort(wait, job)) return;
-#ifdef BINDLY_FLIPKIT
   if (!job.test && SendDirect(job, trace)) return;
-#endif
   if (!job.test && InputSender::PhysicalModifiersDown()) {
     const auto started = Clock::now();
     do {

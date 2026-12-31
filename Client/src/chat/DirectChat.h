@@ -1,5 +1,5 @@
 // Bindly - direct chat: sends a line through Rocket League's local Stats API instead of typing it.
-// Private builds only (BINDLY_FLIPKIT). Works only after tools/direct-chat patched TAGame.upk.
+// Works only after the player agreed and DirectInstall patched TAGame.upk.
 #pragma once
 
 #include <cstdint>

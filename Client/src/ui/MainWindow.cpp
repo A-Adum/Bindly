@@ -1860,6 +1860,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             state.pid != lastGameStatus_.pid || state.title != lastGameStatus_.title || revision != lastLogRevision_) {
           lastGameStatus_ = state; lastLogRevision_ = revision; RequestRepaint();
         }
+        app_.OfferDirectChat();
       } else if ((wParam == kCaretTimer || wParam == kAnimTimer) && visible()) RequestRepaint();
       UpdateTimers(); return 0;
     case WM_CHATTER_EVENT: OnBackgroundEvent(wParam, lParam); return 0;

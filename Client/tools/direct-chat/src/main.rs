@@ -157,9 +157,11 @@ fn remove_at(data: &Path, closed: &dyn Fn() -> Result<()>) -> Result<&'static st
     let state: serde_json::Value =
         serde_json::from_slice(&io(&config, fs::read(&config))?).map_err(|e| e.to_string())?;
     let live = PathBuf::from(state["package"].as_str().ok_or("direct-chat.json has no package path")?);
-    let current = io(&live, fs::read(&live))?;
+    // An uninstalled game has nothing left to restore.
+    let current = if live.exists() { io(&live, fs::read(&live))? } else { Vec::new() };
     let restored = state["patched"] == hash(&current);
-    if restored {
+    if current.is_empty() {
+    } else if restored {
         let original = io(&backup, fs::read(&backup))?;
         if state["original"] != hash(&original) {
             return Err("The saved original is damaged. Verify Rocket League in its launcher instead.".into());
@@ -269,6 +271,11 @@ mod tests {
         fs::write(&live, &original).unwrap();
         remove_at(&data, &|| Ok(())).unwrap();
         assert_eq!(hash(&fs::read(&live).unwrap()), hash(&original));
+        // the game was uninstalled
+        install_at(&live, &data, &|| Ok(())).unwrap();
+        fs::remove_file(&live).unwrap();
+        remove_at(&data, &|| Ok(())).unwrap();
+        assert!(!live.exists() && !data.join("direct-chat.json").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

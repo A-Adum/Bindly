@@ -8,6 +8,7 @@
 #include "config/ConfigManager.h"
 #include "config/Model.h"
 #include "config/ProfileManager.h"
+#include "chat/DirectInstall.h"
 #include "chat/QuickChatManager.h"
 #include "game/RocketLeagueWindow.h"
 #include "game/OpponentContext.h"
@@ -91,6 +92,7 @@ struct PageContext {
   IAppHost&           host;
   net::UpdateChecker& updates;
   net::AuthManager&    auth;
+  direct::Installer&   directChat;
 };
 
 }  // namespace chatter::ui

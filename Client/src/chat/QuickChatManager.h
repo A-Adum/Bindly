@@ -214,9 +214,7 @@ class QuickChatManager {
   void Execute(const Job& job);
   struct DispatchTrace;
   void Dispatch(const Job& job, DispatchTrace& trace);
-#ifdef BINDLY_FLIPKIT
   bool SendDirect(const Job& job, DispatchTrace& trace);
-#endif
   void Finish(const Job& job, const DispatchTrace& trace);
   void DropQueuedJobs();  // mutex_ held; these never reached dispatch
   bool WaitOrAbort(int ms, const Job& job, int pollMs = 8);

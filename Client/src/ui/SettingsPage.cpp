@@ -5,9 +5,6 @@
 #include <vector>
 
 #include "app/App.h"
-#ifdef BINDLY_FLIPKIT
-#include "chat/DirectChat.h"
-#endif
 #include "config/Serialize.h"
 #include "core/PathUtil.h"
 #include "core/StringUtil.h"
@@ -462,34 +459,21 @@ void DrawChat(Rows& rows) {
   rows.Bind(3, L"Party", L"Match the Party Chat key in Rocket League. Default: U.", s.partyChatKey);
   rows.Bind(4, L"Emergency cancel", L"Stop typing and clear the queue. Default: Ctrl+Shift+X.", s.cancelHotkey, L"abort stop panic cancel hotkey");
 
-#ifdef BINDLY_FLIPKIT
+  rows.Group(L"Instant chat", L"direct send without typing patch stats api game file");
   {
-    // The page redraws every frame; the files behind this only change outside it.
-    static direct::State state = direct::State::NotInstalled;
-    static uint64_t checked = 0;
-    if (const uint64_t tick = GetTickCount64(); !checked || tick - checked > 2000) {
-      state = direct::Load(AppDataDir()).state;
-      checked = tick;
+    const auto instant = ctx.directChat.Snapshot();
+    const bool chosen = instant.choice == direct::Choice::Yes;
+    bool on = chosen;
+    rows.Toggle(Hash("settings.directchat"), L"Send without typing",
+                L"Hand lines straight to the game. Bindly types them if that isn't possible.", on);
+    if (on != chosen) ctx.directChat.Choose(on);
+    if (!rows.pending) {
+      if (!instant.note.empty()) rows.Paragraph(instant.note);
+      rows.Paragraph(L"This modifies a Rocket League file (TAGame.upk) and reapplies the change after game updates. "
+                     L"It can break Epic's rules and could get your account banned. Turning it off restores the original.",
+                     theme::kWarning);
     }
-    constexpr std::wstring_view title = L"Send without typing";
-    constexpr std::wstring_view keywords = L"instant patch stats api socket tagame";
-    rows.Group(L"Direct chat", L"instant send private");
-    if (state == direct::State::NotInstalled) {
-      rows.Field(title, L"Not installed. Close Rocket League and run bindly-direct-chat.exe install.", 48, keywords);
-    } else if (state == direct::State::Outdated) {
-      rows.Field(title, L"Rocket League updated. Bindly types until you run remove, then install again.", 48, keywords);
-    } else {
-      bool on = state == direct::State::Ready;
-      rows.Toggle(Hash("settings.directchat"), title,
-                  L"Hand lines to the game at once. Bindly still types if the game can't be reached.", on, keywords);
-      if (on != (state == direct::State::Ready) && direct::SetEnabled(AppDataDir(), on))
-        state = on ? direct::State::Ready : direct::State::Off;
-    }
-    if (!rows.pending)
-      rows.Paragraph(L"This uses a modified game file, which can break Epic's rules and get an account banned. "
-                     L"Use it at your own risk.", theme::kWarning);
   }
-#endif
 
   rows.Group(L"After a match", L"auto queue autoqueue requeue play again matchmaking search next game");
   rows.Toggle(Hash("settings.autoqueue"), L"Queue again automatically",
