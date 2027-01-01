@@ -1,19 +1,23 @@
-# Bindly 1.7.0 for Windows x64
+# Bindly 1.8.0 for Windows x64
 
 > [!WARNING]
 > **Unsigned Windows build.** Windows may show “Unknown publisher.” A checksum verifies the file, not the publisher. If you require a verified publisher, wait for a signed release.
 
 ## What's new
 
-- **New look:** Home shows what needs attention, and Settings has five searchable sections. Press F1 for help with a problem.
-- **Easier setup:** Pick your wheel button, practice without sending anything, then send one real chat. If you close it partway, it picks up where you left off.
-- **Send check:** If a chat doesn't show up in the game, Bindly helps you match your chat keys or slow down typing. Run it anytime from **Settings → General → Send check**.
-- **Favorites wheel:** After you send three different lines, the ones you use most get their own wheel. With two or more wheels, press LB or L1 on the first one to open it.
-- **More controllers:** If your controller has no left stick button, setup picks one it does have.
-- **My wheels:** Edit messages beside the wheel, choose a starter layout and undo changes.
-- **Colors:** Click a controller part to pick its color. Save looks for each layout, or change the app and in-game wheel in Settings → Appearance.
-- **Window sizing:** Maximized windows keep controls inside the monitor's work area. Narrow windows use a compact sidebar.
-- **Profiles and Community:** Favorite the profiles you switch to most, undo deleting a profile, and see your past installs in Community.
+- **Instant chat (optional):** Send lines straight to the game without opening the chat box or typing. Bindly asks once after you update, and it stays off unless you choose Yes.
+- **Queue again automatically (optional):** Bindly can press Rocket League's requeue key once when an online match ends. Turn it on in **Settings** under **After a match**. Off by default. Pressing keys for you can break Epic's rules.
+
+## Before you turn on instant chat
+
+> [!WARNING]
+> **Instant chat modifies a Rocket League file, `TAGame.upk`.** This can break Epic's rules and could get your account banned. Use it at your own risk. If you choose No, Bindly keeps typing as before and never touches your game files.
+
+- Bindly installs the change while Rocket League is closed and keeps a copy of the original file.
+- After a game update, Bindly types until it can reapply the change.
+- To undo it, turn off **Settings → Instant chat** and close Rocket League. Bindly restores the original file, so do this before you delete Bindly.
+- Don't use it together with Hebnix, which changes the same part of the game.
+- If your game folder needs administrator access, instant chat can't be installed and Bindly keeps typing.
 
 Your profiles, messages, skins and settings carry over.
 
@@ -29,7 +33,7 @@ Reports include session duration, app version, feature usage, configuration coun
 
 Download **Bindly.exe** and **Bindly.exe.sha256** from this release. In PowerShell, run `Get-FileHash .\Bindly.exe -Algorithm SHA256` and compare the hash with the checksum file. Do not run the file if the hashes differ.
 
-**From 1.6.0,** select the red **Update** button in the sidebar. Bindly checks the download against GitHub's published checksum, then restarts. It must be in a folder you can write to. From 1.7.0 on, choose **Settings → General → Update now**.
+**From 1.7.0,** choose **Settings → General → Update now**. **From 1.6.0,** select the red **Update** button in the sidebar. Bindly checks the download against GitHub's published checksum, then restarts. It must be in a folder you can write to.
 
 **From an older version,** exit any running copy from the notification area, open **Bindly.exe** and delete the old **Chatter.exe**. No installer or administrator access is needed. Settings remain in `%APPDATA%\Chatter`; export a backup before upgrading. Try a message in Practice and exit practice before playing.
 
